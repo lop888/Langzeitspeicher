@@ -192,6 +192,10 @@ ohne Neustart.
   ausgewählte Entitäten/Labels/Muster, Index-Gedächtnis.
 - **Vorschau:** wie viele Entitäten mit den Regeln gespeichert werden.
 
+**Im Dashboard:** Die Card [Energie-Atlas](https://github.com/lop888/energie-atlas) bringt fertige
+Module mit (`lzs-filter`, `lzs-luecken`, `lzs-attribute`, `lzs-pruefen`, `lzs-logbuch`), die die
+Regeln anzeigen und über die Dienste ändern – ganz ohne die Optionsdialoge.
+
 **Profile** (Dienste `profil_*`) schalten Regeln zeitabhängig, z. B. „Ausfälle eines
 Wechselrichters nachts nicht erfassen“ (Fenster nach Sonnenauf-/-untergang, Mindestdauer,
 Priorität).
