@@ -1,0 +1,370 @@
+# Langzeitspeicher (lzs)
+
+Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
+**PostgreSQL + TimescaleDB** auf einem eigenen Server speichert – als Ersatz für
+[LTSS](https://github.com/freol35241/ltss). Der Server verdichtet und räumt selbst auf,
+die Integration filtert, puffert und liefert. Alles wird über die HA-Oberfläche
+eingestellt.
+
+> **Status: Vorabversion (0.1.x).** Seit Ende 2026 im täglichen Einsatz mit rund
+> 2.000 Entitäten und ~1,5 Mio. Zeilen am Tag. Schnittstellen und Skripte können sich
+> noch ändern. Vor dem Einsatz bitte [Einrichtung](#einrichtung) ganz lesen.
+
+*English summary: see [below](#english-summary).*
+
+---
+
+## Inhalt
+
+- [Was es kann](#was-es-kann)
+- [Grundsätze](#grundsätze)
+- [Aufbau](#aufbau)
+- [Voraussetzungen](#voraussetzungen)
+- [Einrichtung](#einrichtung)
+- [Bedienung](#bedienung)
+- [Sensoren](#sensoren)
+- [Dienste](#dienste)
+- [Daten abfragen](#daten-abfragen)
+- [Ausfallsicherheit](#ausfallsicherheit)
+- [Diagnose und Logs](#diagnose-und-logs)
+- [Werkzeuge für den Server](#werkzeuge-für-den-server)
+- [Entwicklung und Tests](#entwicklung-und-tests)
+- [Bekannte Grenzen](#bekannte-grenzen)
+- [Entstehung](#entstehung)
+- [English summary](#english-summary)
+- [Lizenz](#lizenz)
+
+Ausführliches zu Speicherstufen, Fehlerverhalten und Altdaten: [docs/BETRIEB.md](docs/BETRIEB.md).
+Änderungen je Version: [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## Was es kann
+
+**Speichern**
+- Rohwerte 10 Tage, danach verdichtet in **15 min / 60 min / Tag** (Continuous Aggregates,
+  Kompression nach Entität). Stunden- und Tageswerte bleiben unbegrenzt.
+- **Zeitgewichtete Mittelwerte** (ein lange gleicher Wert zählt so lange, wie er galt) und
+  für Zähler, Schalter, Windrichtung usw. automatisch der **letzte Wert** je Raster.
+- **Lücken bleiben sichtbar:** Ausfälle werden markiert und nie interpoliert.
+  `werte()` liefert je Raster einen Status `wert`, `unveraendert`, `ausfall` oder `keine_daten`.
+- Attribute nur für ausgewählte Entitäten und nur bei Änderung (dedupliziert).
+- Einzelne Entitäten können ihre **Rohdaten dauerhaft behalten** (z. B. Zählerablesungen).
+- **Ausfall-Erfassung** je Sensor (Fehler-Entitäten `<entity_id>#f1g`) mit Rangliste,
+  Ausnahmen und zeitabhängigen Profilen.
+- Optional ein **Index-Gedächtnis** (eigene DB): wann sich Einheit, Art, Name einer Entität
+  geändert hat.
+
+**Liefern**
+- Gebündelt per `COPY` mit Lieferungs-UUID und fünf Kontrollsummen: Entweder kommt eine
+  Lieferung ganz an oder gar nicht, und eine wiederholte Lieferung wird erkannt – **nichts
+  doppelt, nichts halb**.
+- **Puffer** bei Ausfall des Servers, ab 60 s **Warteschlange auf der HA-Platte**
+  (übersteht Neustarts), Nachsenden gebündelt.
+- **Startet auch ohne Server** (offline) und liefert alles nach, sobald er da ist.
+- **Quarantäne** für Lieferungen, die die DB ablehnt – nichts wird stillschweigend gelöscht.
+- **Schema-Prüfung** beim Start und alle 10 Minuten: passt Integration und SQL-Stand nicht
+  zusammen, wird nicht geschrieben (Werte bleiben im Puffer) und eine Reparatur-Meldung erscheint.
+
+**Bedienen**
+- Ein-/Ausschluss nach Entität, Label, Gerät, Bereich, Domain und Muster, mit Vorschau.
+- Regeln auch per Dienst (für eigene Dashboards), Erklärung „warum wird X (nicht) gespeichert?“.
+- 13 Diagnose-Sensoren, Diagnose-Download, Reparatur-Meldungen.
+
+## Grundsätze
+
+1. **Zählerstände sind heilig** – sie werden nie verworfen, auch nicht bei vollem Puffer.
+2. **Lücken bleiben sichtbar** – nie interpolieren, nie schönrechnen.
+3. **Nichts stillschweigend verwerfen** – was nicht geschrieben werden kann, liegt in der
+   Quarantäne oder wird gezählt und gemeldet.
+4. **Datenintegrität vor Geschwindigkeit.**
+
+## Aufbau
+
+| Ort | Zuständig für |
+| --- | --- |
+| **Server** (SQL-Skripte) | Schema, Stufen, Kompression, Haltedauer, Jobs, Views, Rechte |
+| **Integration** | Filtern, Wertprüfung, Puffern, Liefern, Register, Diagnose |
+
+Der Writer-Benutzer der Integration kann keine Tabellen anlegen, ändern oder löschen.
+
+```
+custom_components/lzs/    die Integration
+  schreiber.py            Event-Bus, Filter, Puffer, Lieferungen, Warteschlange
+  db.py                   asyncpg, Schema-Prüfung, Register, Lieferung
+  logik.py                reine Entscheidungslogik (ohne HA, einzeln getestet)
+  warteschlange.py        Pakete auf der HA-Platte bei Ausfall
+  logbuch.py              Index-Gedächtnis (optional, eigene DB)
+  config_flow.py          Einrichtung und Optionen
+  sensor.py               Diagnose-Sensoren
+sql/                      Skripte für den Server (001–014 in Reihenfolge, Rest Werkzeuge)
+tests/                    pytest (mit und ohne PostgreSQL)
+tools/build_beta.py       baut einen parallelen Beta-Kanal (Domain lzs_beta) aus demselben Code
+docs/BETRIEB.md           Speicherstufen, Fehlerverhalten, Altdaten im Detail
+```
+
+## Voraussetzungen
+
+- Home Assistant (getestet mit 2026.2)
+- PostgreSQL mit **TimescaleDB ≥ 2.13** (im Einsatz: PostgreSQL 17, TimescaleDB 2.32)
+- Netzwerkzugang von HA zum Server auf Port 5432 – **direkt, nicht über PgBouncer**
+  (die Lieferung nutzt eine temporäre Tabelle je Verbindung)
+- Python-Paket `asyncpg` (installiert HA selbst)
+
+## Einrichtung
+
+### 1. Server
+
+Alle Skripte nehmen das Ziel-Schema als Variable. Beispiel für Schema `lzs` in der DB
+`homeassistant` (beliebige DB möglich):
+
+```bash
+cd sql
+psql -d homeassistant -v schema=lzs -f 001_grundschema.sql
+psql -d homeassistant -v schema=lzs -f 002_stufen.sql
+psql -d homeassistant -v schema=lzs -f 003_abfrage.sql
+psql -d homeassistant -v schema=lzs -v writer_pw='…' -v reader_pw='…' -f 004_rechte.sql
+for n in 005 006 007 008 009 010 011 012 013 014; do
+  psql -d homeassistant -v schema=lzs -v ON_ERROR_STOP=1 -f ${n}_*.sql || break
+done
+```
+
+`004` legt die Rollen `<schema>_writer` (für HA) und `<schema>_reader` (für Abfragen,
+z. B. SQL-Sensoren oder Grafana) an. In `pg_hba.conf` den Writer aus dem HA-Netz erlauben,
+z. B.:
+
+```
+host  homeassistant  lzs_writer  192.168.1.0/24  scram-sha-256
+```
+
+Optional (empfohlen): Ausfall-Liste und Board-Funktionen `842`–`845`, Job-Wächter `860`.
+
+**Vorher testen** – die Skripte brauchen Funktionen neuerer TimescaleDB-Versionen. Der
+Selbsttest spielt alles in ein Wegwerf-Schema `lzs_probe`, prüft und räumt wieder auf:
+
+```bash
+sudo -u postgres bash sql/980_selbsttest_probe.sh   # Ende: SELBSTTEST BESTANDEN
+```
+
+### 2. Home Assistant
+
+**HACS:** *HACS → Integrationen → ⋮ → Benutzerdefinierte Repositories* →
+`https://github.com/lop888/langzeitspeicher`, Kategorie *Integration*, installieren.
+**Manuell:** Ordner `custom_components/lzs` nach `/config/custom_components/` kopieren.
+
+HA neu starten, dann *Einstellungen → Geräte & Dienste → Integration hinzufügen →
+Langzeitspeicher*:
+
+| Feld | Bedeutung |
+| --- | --- |
+| Server, Port | Adresse des DB-Servers, Standard 5432 |
+| Datenbank, Schema | wie oben eingespielt, z. B. `homeassistant` / `lzs` |
+| Benutzer, Passwort | der Writer aus `004` (`lzs_writer`) |
+| Verschlüsselung | `bevorzugt` (Standard), `erforderlich` oder `aus` |
+
+Die Verbindung und das Schema werden vor dem Anlegen geprüft. Danach schreibt die
+Integration sofort mit der Standardregel – also zuerst unter **Konfigurieren** festlegen,
+was gespeichert werden soll.
+
+### Update
+
+Neue Versionen nennen im [CHANGELOG](CHANGELOG.md), ob ein SQL-Skript dazukommt. Reihenfolge
+dann: **erst die Integration**, danach das SQL – die Integration kennt die neue
+Schema-Version schon, umgekehrt würde sie wegen der Schema-Prüfung das Schreiben anhalten.
+
+## Bedienung
+
+*Einstellungen → Geräte & Dienste → Langzeitspeicher → Konfigurieren*. Alles wirkt sofort,
+ohne Neustart.
+
+- **Einschließen / Ausschließen:** Entitäten, Labels (auch am Gerät), Geräte, Bereiche,
+  Domains, Muster (`sensor.*_energie`), dazu Standard „alles“ oder „nichts“. Rangfolge:
+  Entität → Label/Gerät/Bereich → Domain/Muster → Standard; Ausschluss gewinnt auf
+  gleicher Ebene.
+- **Ungültige Werte** (`unknown`, `unavailable` …): verwerfen, als NULL schreiben oder nur
+  den Übergang markieren – global, je Entität oder Label. Dazu die
+  **Ausfall-Liste: ausblenden** (Muster für Sensoren, deren Lücken keine Geräteausfälle sind,
+  z. B. Funk-Wetterstationen).
+- **Art der Verdichtung:** automatisch („letzter Wert“ für Zähler, Schalter, Winkel, Energie
+  und Volumen; sonst Mittelwert), je Entität festlegbar.
+- **Allgemein:** Lieferintervall (5–30 s), Puffergrenze, Warteschlange auf der Platte (MB,
+  Standard 100), Startsperre nach dem HA-Start, Fehler-Entitäten, Attribute nur für
+  ausgewählte Entitäten/Labels/Muster, Index-Gedächtnis.
+- **Vorschau:** wie viele Entitäten mit den Regeln gespeichert werden.
+
+**Profile** (Dienste `profil_*`) schalten Regeln zeitabhängig, z. B. „Ausfälle eines
+Wechselrichters nachts nicht erfassen“ (Fenster nach Sonnenauf-/-untergang, Mindestdauer,
+Priorität).
+
+## Sensoren
+
+Alle unter dem Gerät „Langzeitspeicher (<schema>)“:
+
+| Sensor | Inhalt |
+| --- | --- |
+| Version | Integrationsversion, Schema-Stand (Skript, eingespielt) |
+| Schema-Status | `ok`, `offline`, `zu_alt`, `zu_neu`, `unvollstaendig`, `fehlt`, `leer`; Attribute u. a. `liefern_angehalten`, `schema_version_server`, `fehlt` |
+| Letzte Lieferung | Zeitpunkt der letzten bestätigten Lieferung |
+| Puffer | Zeilen im Speicher |
+| Werte in Warteschlange | alles noch nicht Gelieferte; `davon_zaehler`, `auf_platte_mb`, `pakete`, `aeltester_wert`, `verworfen_momentanwerte` |
+| Schreibfehler | Anzahl; Attribut `letzter_fehler` und die letzten Fehler |
+| Geschriebene Zeilen | seit Start |
+| Gespeicherte Entitäten | laut Regeln |
+| Quarantäne | Zeilen in abgelehnten Lieferungen |
+| DB-Jobs mit Fehler | Timescale-Jobs des Schemas mit Fehler |
+| Zeilen 24 h (DB) | was der Server in 24 h bekommen hat |
+| Regeln | aktuelle Regeln und Profile (für Dashboards) |
+| Letzte Index-Änderung | nur mit Index-Gedächtnis |
+
+## Dienste
+
+| Dienst | Zweck |
+| --- | --- |
+| `lzs.quarantaene_wiederholen` | Lieferungen aus der Quarantäne erneut senden (prüft je Datensatz, nichts doppelt; `auch_alte` nur bis zur Rohdatengrenze) |
+| `lzs.regel_aendern` / `lzs.regel_setzen` | Einträge einer Regel-Liste hinzufügen/entfernen bzw. Einzelwert setzen |
+| `lzs.regel_erklaeren` | warum eine Entität (nicht) gespeichert wird, welche Art, welcher Lücken-Modus |
+| `lzs.profil_setzen` / `lzs.profil_loeschen` / `lzs.profil_ziel` / `lzs.profil_pruefen` | Profile verwalten und testen |
+
+Änderungsdienste sind nur für Administratoren.
+
+## Daten abfragen
+
+Mit dem Reader-Benutzer, z. B. in SQL-Sensoren, Grafana oder `psql`:
+
+```sql
+SET search_path TO lzs;
+
+-- Werte mit automatischer Stufenwahl; max_punkte begrenzt die Anzahl
+SELECT * FROM werte('sensor.netzbezug', now() - interval '7 days', now());
+SELECT * FROM werte('sensor.netzbezug', now() - interval '1 year', now(), NULL, 500);
+--  -> zeit, wert, text_wert, status (wert | unveraendert | ausfall | keine_daten)
+
+SELECT * FROM aktuell WHERE entity_id LIKE 'sensor.wechselrichter%';   -- letzter Stand
+SELECT * FROM system_zustand;                                         -- Jobs, Rückstand
+SELECT * FROM groessen();                                             -- Größe je Stufe
+SELECT * FROM ausfaelle(now() - interval '30 days', now());           -- Ausfälle (ab 013)
+```
+
+`ltss_kompat` liefert die Spalten von LTSS (`time, entity_id, state, attributes`) für den
+Übergang bestehender Abfragen – für neue Abfragen besser `werte()` oder `aktuell` nehmen.
+
+## Ausfallsicherheit
+
+| Fall | Verhalten |
+| --- | --- |
+| Server kurz weg (< 60 s) | Werte bleiben im Puffer, Wiederholung mit wachsendem Abstand (5 s … 5 min) |
+| Server länger weg | ab 60 s jede Minute ein Paket mit fester UUID auf die HA-Platte (`.storage/lzs_<entry>_warteschlange/`); danach gebündelt nachgesendet, älteste zuerst |
+| HA startet ohne Server | Integration startet **offline**, puffert und versiegelt wie oben; Register wird geladen und alles geliefert, sobald Verbindung **und** Schema passen |
+| Warteschlange voll (Grenze MB) | erst Momentanwerte auf einen Wert je Minute ausdünnen, dann älteste Momentanwerte verwerfen; Zähler und Ausfälle nie; jedes Verwerfen wird gezählt |
+| Bestätigung geht verloren | dieselbe Lieferung wird erneut gesendet, die DB erkennt sie an der UUID |
+| DB lehnt Inhalt ab | nach drei Versuchen Quarantäne (übersteht Neustarts), wird halbiert bis nur die fehlerhaften Datensätze übrig sind |
+| Schema passt nicht | nichts schreiben, Reparatur-Meldung, Werte bleiben im Puffer; läuft von selbst weiter, wenn es wieder passt |
+| HA wird beendet | letzter Versuch (max. 15 s), Rest wird gesichert und beim Start geliefert |
+
+Details: [docs/BETRIEB.md](docs/BETRIEB.md).
+
+## Diagnose und Logs
+
+- **Reparaturen** (*Einstellungen → System → Reparaturen*): Schema passt nicht (beim Start
+  oder im Betrieb).
+- **Diagnose-Download** (*Geräte & Dienste → Langzeitspeicher → ⋮ → Diagnose herunterladen*):
+  Optionen, Zähler, letzte Fehler, Größen je Stufe. Host, Benutzer, Datenbank und Passwort
+  sind geschwärzt.
+- **Log** für die Fehlersuche:
+
+  ```yaml
+  logger:
+    logs:
+      custom_components.lzs: debug
+  ```
+
+  Wiederholte Verbindungsfehler werden gedrosselt (1., 2., 3., dann jeder 10.).
+- **Auf dem Server:** `system_zustand`, `verdichtung_rueckstand` und
+
+  ```sql
+  SELECT job_id, proc_name, err_message FROM timescaledb_information.job_errors
+  ORDER BY finish_time DESC LIMIT 5;
+  ```
+
+## Werkzeuge für den Server
+
+| Skript | Zweck |
+| --- | --- |
+| `980_selbsttest_probe.sh` + `990`/`998` | alle Skripte in ein Wegwerf-Schema, automatische Prüfung, aufräumen (`978`) |
+| `997_abgleich_skripte.sql` | stimmen die Funktionen auf dem Server mit den Skripten überein? (nur lesen) |
+| `995_pruefung_roh_behalten.sql` | Nachweis, dass behaltene Rohdaten vollständig sind |
+| `842`–`845` | Ausfall-Liste mit Ausnahmen, Board-Funktion `fehler_board()` (alle 5 min vorausgerechnet) |
+| `860_job_waechter.sql` | `job_waechter()`: fehlgeschlagene, überfällige, hängende Timescale-Jobs einer DB |
+| `870_restore_test.sh` | Backup-Probe: letzten `pg_dump` in eine Wegwerf-DB, Stichproben vergleichen, wöchentlich per Cron |
+| `800` / `810` / `985` | Übernahme der LTSS-Daten (nur lesend aus LTSS) und Vergleich |
+| `logbuch_001_einrichten.sql` | eigene DB für das Index-Gedächtnis |
+
+Jedes Skript beschreibt im Kopf Aufruf, Voraussetzungen und was es ändert.
+
+## Entwicklung und Tests
+
+```bash
+pip install -r requirements_test.txt
+python -m pytest -q                                   # ohne Datenbank: DB-Tests werden übersprungen
+LZS_PG_HOST=127.0.0.1 python -m pytest -q             # mit Wegwerf-PostgreSQL (postgres ohne Passwort)
+```
+
+Die DB-Tests legen eigene Schemas an und löschen sie wieder – **nie gegen einen produktiven
+Server laufen lassen**. TimescaleDB-Funktionen werden lokal nachgebildet; das Echte prüft
+der Selbsttest `980` auf dem Server.
+
+Arbeitsweise im Projekt: jede Änderung mit Test **und Gegenprobe** (die Änderung wird
+testweise zurückgenommen, der Test muss dann fehlschlagen).
+
+Beta-Kanal: `python tools/build_beta.py` baut `dist/custom_components/lzs_beta` – gleicher
+Code, eigene Domain, Standard-Schema `lzs_test`, dazu Steuer-Entitäten. So laufen stabile
+Version und Beta parallel in derselben HA-Instanz.
+
+## Bekannte Grenzen
+
+- Stufen und Jobs sind nur auf echter TimescaleDB prüfbar (`980`).
+- Bei einem harten Absturz von HA gehen die Werte der letzten Sekunden im Speicher verloren
+  (beim normalen Beenden nicht).
+- Im Lücken-Modus „verwerfen“ kennt die DB keine Ausfälle; `werte()` meldet dann
+  `unveraendert`, wo eigentlich ein Ausfall war. Wo Ausfälle zählen: Modus „NULL“ oder „markieren“.
+- Während eines Offline-Starts entstehen keine Fehler-Entitäten (die Schema-Version ist noch unbekannt).
+- Daten älter als die Rohdatengrenze (10 Tage) lassen sich nicht mehr gefahrlos nachliefern.
+- Oberfläche und Doku sind deutsch; englische Übersetzungen der Oberfläche sind vorhanden.
+
+## Entstehung
+
+Der Langzeitspeicher ist ein privates Projekt von [lop888](https://github.com/lop888) für
+das eigene Smart Home. **Code, SQL-Skripte, Tests und Dokumentation wurden zusammen mit
+[Claude](https://claude.ai) (KI-Assistent von Anthropic) geschrieben**; Anforderungen,
+Entscheidungen, Tests im echten Betrieb und Abnahme kamen vom Autor. Jede Version wurde vor
+dem Einsatz automatisch getestet und auf dem eigenen Server in einem Beta-Kanal parallel
+zur stabilen Version erprobt (u. a. Server-Ausfälle, Neustarts ohne Server, falsches Schema).
+
+Trotzdem gilt: Nutzung auf eigene Verantwortung, vorher Backups anlegen und den Selbsttest
+laufen lassen.
+
+## English summary
+
+**Langzeitspeicher** ("long-term storage") is a Home Assistant custom integration that stores
+entity states in **PostgreSQL + TimescaleDB** on a separate server, as a replacement for LTSS.
+
+- Raw values for 10 days, then 15-min / hourly / daily continuous aggregates (hourly and daily
+  kept forever), time-weighted means, "last value" for counters/switches, compression per entity.
+- Gaps stay visible: outages are marked, never interpolated; `werte()` returns a status per bucket.
+- Batched delivery via `COPY` with a delivery UUID and checksums – no duplicates, no partial writes.
+- Buffer on outage, on-disk queue on the HA host after 60 s (survives restarts), offline start
+  when the server is down at boot, quarantine for rejected data, schema version check with
+  repair issues.
+- Include/exclude by entity, label, device, area, domain and pattern; time-based profiles;
+  13 diagnostic sensors.
+
+Setup: run `sql/001`–`014` with `-v schema=<name>` (see above), add `custom_components/lzs`
+(HACS custom repository or manually), then add the integration *Langzeitspeicher* in the UI.
+The UI is translated to English; documentation and SQL comments are German.
+
+Written together with Claude (Anthropic's AI assistant); requirements, decisions and real-world
+testing by the author. Use at your own risk and keep backups.
+
+## Lizenz
+
+[MIT](LICENSE)

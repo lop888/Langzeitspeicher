@@ -1,0 +1,81 @@
+-- Langzeitspeicher (lzs) – Abgleich: stimmen die Funktionen auf dem Server mit den Skripten überein?
+--   sudo -u postgres psql -d homeassistant -v schema=lzs_test -f 997_abgleich_skripte.sql
+--
+-- NUR LESEN. Vergleicht den Text jeder Funktion/Prozedur (md5 von prosrc) mit der
+-- jeweils letzten Fassung in 001–014 und den Board-Skripten 842–845 (Stand 0.1.32, 10.12.2026; 012 ohne
+-- Funktionen; groessen_mb aus 840 steht nicht in der Liste und erscheint als nur_server).
+--   gleich      = Server hat genau die Fassung aus dem Skript
+--   abweichend  = Server hat eine andere Fassung (älter/neuer/von Hand geändert)
+--   fehlt       = im Skript, nicht auf dem Server
+--   nur_server  = auf dem Server, in keinem Skript
+\set ON_ERROR_STOP on
+\pset footer off
+\pset pager off
+\if :{?schema}
+\else
+\set schema lzs_test
+\endif
+SELECT set_config('lzs.ziel', :'schema', false) AS schema;
+
+WITH soll(name, md5, skript) AS (VALUES
+    ('_attribute_aufraeumen', 'b29831074eeed4664765624b579488d4', '010_roh_behalten.sql'),
+    ('_fehler_entitaet_vorgaben', 'b420499a3845b0a57e08a0d20a4e70e1', '013_fehler_entitaeten.sql'),
+    ('ausfaelle', '12845f046088e5d9eeb0dc382f336cc1', '842_fehler_ausnahmen.sql'),
+    ('_ausfaelle_alle', '69d55db48680e2228a45d38f649352ec', '844_fehler_board_schnell.sql'),
+    ('_fehler_ausgenommen', '7587595e12d97dc1c0008a5c967ce569', '842_fehler_ausnahmen.sql'),
+    ('fehler_board', 'f8f78d21366db3148f3ca6f80da4bceb', '845_fehler_board_vorausrechnen.sql'),
+    ('fehler_board_live', '10cc3c693c9fe285c76a156917ec605a', '844_fehler_board_schnell.sql'),
+    ('fehler_board_rechnen', '55ad8e52c8a214bd470c822fe53c97e0', '845_fehler_board_vorausrechnen.sql'),
+    ('fehler_ausnahmen_lesen', '60118387e8f0830d05967973f06b131b', '843_fehler_ausnahmen_ha.sql'),
+    ('setze_fehler_ausnahmen', 'f111536cde17c5d6711db0b7f09c1884', '843_fehler_ausnahmen_ha.sql'),
+    ('ausfall_rangliste', '19c7e93e7cb31b76b2d69e320be46ccf', '013_fehler_entitaeten.sql'),
+    ('_lzs_pruefen_und_grenze', '778cf0dc7469bbd85704ccea9a6d1a64', '008_text_und_grenzen.sql'),
+    ('_roh_behalten_begrenzen', '7a7271acbb9bd617f38d55e1b41d7d01', '011_kuerzen_utc.sql'),
+    ('_roh_behalten_max_zeilen', 'a564745d6e19c1f0058340ffb6b97886', '010_roh_behalten.sql'),
+    ('_roh_behalten_sichern', '98dca1e164ea841fe055b65780a0ec67', '010_roh_behalten.sql'),
+    ('_stufe_tabelle', '503309b84580b984080368ac1d46c385', '006_aufraeumen_sicher.sql'),
+    ('_zeitmittel_rechnen', 'f4910b4c4ce420a3b89e92cecc287931', '009_zeitmittel.sql'),
+    ('_zm_ende', '1d9619d47312d32cca53bcd86a96ce63', '009_zeitmittel.sql'),
+    ('_zm_raster', '5461d100368c1b45ba14701922cccf12', '009_zeitmittel.sql'),
+    ('entitaet_nummer', '171e9e5070db4f4ad898a7bcf6a20296', '003_abfrage.sql'),
+    ('groessen', 'b45b2687f547aedf69e6a662338ad285', '003_abfrage.sql'),
+    ('lieferung_aufraeumen', '8b5ca0538292badc357ac04bc28968f3', '001_grundschema.sql'),
+    ('lzs_aufraeumen', '871371d566a080221e6f905b761f8589', '010_roh_behalten.sql'),
+    ('lzs_zeitmittel', '47d00c09f07e6f8f3c16077d1d13b580', '009_zeitmittel.sql'),
+    ('register_attribut', '40d8f2108ba728d00f723cd569b41b0d', '010_roh_behalten.sql'),
+    ('register_entitaet', '9aa9f60fcf7faa0b90db978c3ff19e0f', '001_grundschema.sql'),
+    ('setze_art', 'a338fa10eaf274405ce3764d70189c6c', '001_grundschema.sql'),
+    ('setze_roh_behalten', '4a326d8cd5501eae738ef8d60b2a2c2b', '010_roh_behalten.sql'),
+    ('start_neu', 'b7684aba8197ab7225507f2bb74a8a67', '002_stufen.sql'),
+    ('stufe_wasserstand', 'a1715f1e6caee70067a0ec2a54e95fca', '006_aufraeumen_sicher.sql'),
+    ('tag_ende', '3efa76938006bf31f263050f4b13052b', '006_aufraeumen_sicher.sql'),
+    ('werte', 'd068284a655bd354e5b96a050db8272c', '014_werte_luecken.sql'),
+    ('_luecken', 'd961f0d8dd1aa295bd8b0a3164224809', '014_werte_luecken.sql'),
+    ('zeitmittel_neu_ab', '5dc9ec71bc9b94a2dc93d6b135cbeec9', '009_zeitmittel.sql')
+), ist AS (
+    SELECT p.proname AS name, md5(p.prosrc) AS md5, count(*) OVER (PARTITION BY p.proname) AS anzahl
+    FROM pg_proc p
+    WHERE p.pronamespace = current_setting('lzs.ziel')::regnamespace
+)
+SELECT coalesce(s.name, i.name) AS funktion, s.skript,
+       CASE WHEN i.name IS NULL THEN 'fehlt'
+            WHEN s.name IS NULL THEN 'nur_server'
+            WHEN i.md5 = s.md5 THEN 'gleich'
+            ELSE 'abweichend' END AS ergebnis,
+       i.anzahl AS fassungen_auf_server
+FROM soll s FULL JOIN ist i USING (name)
+ORDER BY (CASE WHEN i.md5 = s.md5 THEN 1 ELSE 0 END), 1;
+
+\echo
+\echo 'Zusammenfassung:'
+WITH soll(name, md5) AS (VALUES
+('_attribute_aufraeumen','b29831074eeed4664765624b579488d4'),('_fehler_entitaet_vorgaben','b420499a3845b0a57e08a0d20a4e70e1'),('ausfaelle','12845f046088e5d9eeb0dc382f336cc1'),('_ausfaelle_alle','69d55db48680e2228a45d38f649352ec'),('_fehler_ausgenommen','7587595e12d97dc1c0008a5c967ce569'),('fehler_board','f8f78d21366db3148f3ca6f80da4bceb'),('fehler_board_live','10cc3c693c9fe285c76a156917ec605a'),('fehler_board_rechnen','55ad8e52c8a214bd470c822fe53c97e0'),('fehler_ausnahmen_lesen','60118387e8f0830d05967973f06b131b'),('setze_fehler_ausnahmen','f111536cde17c5d6711db0b7f09c1884'),('ausfall_rangliste','19c7e93e7cb31b76b2d69e320be46ccf'),('_lzs_pruefen_und_grenze','778cf0dc7469bbd85704ccea9a6d1a64'),('_roh_behalten_begrenzen','7a7271acbb9bd617f38d55e1b41d7d01'),('_roh_behalten_max_zeilen','a564745d6e19c1f0058340ffb6b97886'),('_roh_behalten_sichern','98dca1e164ea841fe055b65780a0ec67'),('_stufe_tabelle','503309b84580b984080368ac1d46c385'),('_zeitmittel_rechnen','f4910b4c4ce420a3b89e92cecc287931'),('_zm_ende','1d9619d47312d32cca53bcd86a96ce63'),('_zm_raster','5461d100368c1b45ba14701922cccf12'),('entitaet_nummer','171e9e5070db4f4ad898a7bcf6a20296'),('groessen','b45b2687f547aedf69e6a662338ad285'),('lieferung_aufraeumen','8b5ca0538292badc357ac04bc28968f3'),('lzs_aufraeumen','871371d566a080221e6f905b761f8589'),('lzs_zeitmittel','47d00c09f07e6f8f3c16077d1d13b580'),('register_attribut','40d8f2108ba728d00f723cd569b41b0d'),('register_entitaet','9aa9f60fcf7faa0b90db978c3ff19e0f'),('setze_art','a338fa10eaf274405ce3764d70189c6c'),('setze_roh_behalten','4a326d8cd5501eae738ef8d60b2a2c2b'),('start_neu','b7684aba8197ab7225507f2bb74a8a67'),('stufe_wasserstand','a1715f1e6caee70067a0ec2a54e95fca'),('tag_ende','3efa76938006bf31f263050f4b13052b'),('werte','d068284a655bd354e5b96a050db8272c'),('_luecken','d961f0d8dd1aa295bd8b0a3164224809'),('zeitmittel_neu_ab','5dc9ec71bc9b94a2dc93d6b135cbeec9')
+), ist AS (
+    SELECT p.proname AS name, md5(p.prosrc) AS md5 FROM pg_proc p
+    WHERE p.pronamespace = current_setting('lzs.ziel')::regnamespace
+)
+SELECT count(*) FILTER (WHERE i.md5 = s.md5) AS gleich,
+       count(*) FILTER (WHERE i.md5 <> s.md5) AS abweichend,
+       count(*) FILTER (WHERE i.name IS NULL) AS fehlt,
+       count(*) FILTER (WHERE s.name IS NULL) AS nur_server
+FROM soll s FULL JOIN ist i USING (name);

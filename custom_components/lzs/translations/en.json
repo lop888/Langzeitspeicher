@@ -1,0 +1,339 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up long-term storage",
+        "description": "Connection to the database server. SQL scripts 001–004 (optionally 005) must already be applied for this schema. Connect directly to port 5432, not through PgBouncer.",
+        "data": {
+          "host": "Server",
+          "port": "Port",
+          "database": "Database",
+          "schema": "Schema",
+          "username": "User (writer)",
+          "password": "Password",
+          "ssl": "Encryption (SSL)"
+        }
+      },
+      "reconfigure": {
+        "title": "Change connection",
+        "data": {
+          "host": "Server",
+          "port": "Port",
+          "username": "User (writer)",
+          "password": "Password",
+          "ssl": "Encryption (SSL)"
+        }
+      }
+    },
+    "error": {
+      "keine_verbindung": "Cannot connect to the database server (check server, port, user and password).",
+      "schema": "Schema is missing or has an unsupported version. Apply SQL scripts 001–004 on the database server.",
+      "schema_name": "Invalid schema name: lowercase letters, digits and underscore only, e.g. lzs or lzs_test.",
+      "port": "Invalid port (1–65535)."
+    },
+    "abort": {
+      "already_configured": "This connection is already configured.",
+      "reconfigure_successful": "Connection changed."
+    }
+  },
+  "options": {
+    "error": {
+      "art_doppelt": "An entity cannot be both “last value” and “mean”.",
+      "ungueltig_doppelt": "An entity or label can only have one way of handling invalid values (mark, NULL or drop).",
+      "logbuch_db_ungueltig": "Invalid database name (only a–z, 0–9, _).",
+      "ausnahme_ungueltig": "Invalid pattern: form domain.object, lower case letters, digits, _ and * only (e.g. sensor.gw3000a_*)."
+    },
+    "step": {
+      "init": {
+        "title": "Long-term storage",
+        "menu_options": {
+          "einschliessen": "Include",
+          "ausschliessen": "Exclude",
+          "ungueltig": "Invalid values",
+          "art": "Aggregation (mean / last value)",
+          "allgemein": "General",
+          "vorschau": "Preview",
+          "beta": "Beta control"
+        }
+      },
+      "einschliessen": {
+        "title": "Include",
+        "description": "Precedence: single entity before label/device/area before domain/pattern before default. Exclusion wins on the same level.",
+        "data": {
+          "inc_entities": "Entities",
+          "inc_labels": "Labels",
+          "inc_devices": "Devices",
+          "inc_areas": "Areas",
+          "inc_domains": "Domains (e.g. sensor)",
+          "inc_globs": "Patterns (e.g. sensor.*_energy)",
+          "standard": "Default for everything without a matching rule"
+        }
+      },
+      "ausschliessen": {
+        "title": "Exclude",
+        "description": "Precedence: single entity before label/device/area before domain/pattern before default. Exclusion wins on the same level.",
+        "data": {
+          "exc_entities": "Entities",
+          "exc_labels": "Labels",
+          "exc_devices": "Devices",
+          "exc_areas": "Areas",
+          "exc_domains": "Domains (e.g. update)",
+          "exc_globs": "Patterns (e.g. sensor.*_rssi)"
+        }
+      },
+      "ungueltig": {
+        "title": "Invalid values",
+        "description": "Discard: not written. NULL: every invalid value as a gap. Mark transition: only the first invalid value after a valid one as a gap. Per-entity overrides win over labels, labels over the default.",
+        "data": {
+          "ungueltige_werte": "Treated as invalid",
+          "ungueltig_modus": "Default",
+          "markieren_entitaeten": "Mark transition: entities",
+          "markieren_labels": "Mark transition: labels",
+          "null_entitaeten": "Write as NULL: entities",
+          "null_labels": "Write as NULL: labels",
+          "verwerfen_entitaeten": "Discard: entities",
+          "verwerfen_labels": "Discard: labels",
+          "fehler_ausnahmen": "Outage list: hide (patterns)"
+        },
+        "data_description": {
+          "fehler_ausnahmen": "No error entities are written for these sensors (e.g. sensor.gw3000a_*), for example because they only turn invalid briefly due to their polling or send interval. Already stored ones stay hidden in the outage list. Wildcard * only."
+        }
+      },
+      "art": {
+        "title": "Aggregation",
+        "description": "Counters (state_class total/total_increasing) and switches automatically use “last value”, everything else the mean. Override per entity here, e.g. wind direction.",
+        "data": {
+          "art_letzter": "Always last value",
+          "art_mittel": "Always mean"
+        }
+      },
+      "allgemein": {
+        "title": "General",
+        "data": {
+          "nur_attribute_ignorieren": "Ignore attribute-only changes",
+          "attribute_speichern": "Store attributes (only for the selection below, only on change)",
+          "intervall": "Delivery interval",
+          "puffer_max": "Maximum buffer (rows)",
+          "warteschlange_mb": "Queue on the HA disk during database outage (MB)",
+          "startsperre": "Start-up grace period after HA start",
+          "fehler_entitaeten": "Write error entities",
+          "attribute_entitaeten": "Attributes for these entities",
+          "attribute_labels": "Attributes for entities with these labels",
+          "attribute_muster": "Attributes for these patterns (e.g. climate.*)",
+          "logbuch_aktiv": "Keep index memory (change log)",
+          "logbuch_db": "Database for the change log"
+        },
+        "data_description": {
+          "startsperre": "For this long after Home Assistant has fully started, invalid values (unknown/unavailable) are silently discarded and not marked as gaps. Valid values are always written. 0 = off.",
+          "fehler_entitaeten": "When a sensor fails (unknown, unavailable …), an error code is stored next to it as <entity_id>#f1g (1 unknown, 2 unavailable, 3 other invalid value, 0 valid again). The sensor itself stays clean. Only active from schema 13 (SQL 013), which keeps these rows raw.",
+          "attribute_entitaeten": "Without a selection no attributes are stored, only values. Attributes exist on raw rows only (about 10 days).",
+          "logbuch_aktiv": "Records index changes (unit, device_class, state_class, kind, rename, removal, newly added) in a separate database, never downsampled. The measurement database is not touched.",
+          "logbuch_db": "Separate database on the same server, same schema. Create the tables once with logbuch_001_einrichten.sql."
+        }
+      },
+      "vorschau": {
+        "title": "Preview",
+        "description": "With the current filter rules **{gespeichert} of {gesamt}** entities are stored (own diagnostic entities never).\n\n{beta}Not stored (excerpt):\n{nicht_liste}"
+      },
+      "beta": {
+        "title": "Beta control",
+        "data": {
+          "beta_aktiv": "Writing active",
+          "beta_modus": "Mode",
+          "beta_label": "Test label",
+          "beta_fenster_start": "Window start (minute of the hour)",
+          "beta_fenster_laenge": "Window length"
+        }
+      }
+    }
+  },
+  "selector": {
+    "standard": {
+      "options": {
+        "alles": "Store everything",
+        "nichts": "Store nothing"
+      }
+    },
+    "modus": {
+      "options": {
+        "verwerfen": "Discard",
+        "null": "Write as NULL",
+        "uebergang": "Mark transition"
+      }
+    },
+    "beta_modus": {
+      "options": {
+        "nur_label": "Only entities with test label",
+        "zeitfenster": "Everything in time window",
+        "durchgehend": "Everything, continuously"
+      }
+    },
+    "ssl": {
+      "options": {
+        "bevorzugt": "Preferred (if the server supports it)",
+        "erzwungen": "Required",
+        "aus": "Off"
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "beta_modus": {
+        "name": "Beta mode",
+        "state": {
+          "nur_label": "Only entities with test label",
+          "zeitfenster": "Everything in time window",
+          "durchgehend": "Everything, continuously"
+        }
+      }
+    }
+  },
+  "services": {
+    "quarantaene_wiederholen": {
+      "name": "Retry quarantined deliveries",
+      "description": "Re-sends deliveries that were set aside because of data errors. Deliveries that already arrived are not written twice.",
+      "fields": {
+        "auch_alte": {
+          "name": "Include old deliveries",
+          "description": "Also send deliveries with data older than 8 days. Afterwards the aggregation levels for that period must be recalculated on the database server (README, section quarantine)."
+        }
+      }
+    },
+    "regel_aendern": {
+      "name": "Change rule",
+      "description": "Add values to or remove them from a rule list (admins only).",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed with several entries."
+        },
+        "liste": {
+          "name": "List",
+          "description": "Rule list."
+        },
+        "aktion": {
+          "name": "Action",
+          "description": "hinzufuegen or entfernen"
+        },
+        "werte": {
+          "name": "Values",
+          "description": "Entities, label IDs, device IDs, area IDs, domains, patterns or invalid values."
+        }
+      }
+    },
+    "regel_setzen": {
+      "name": "Set rule",
+      "description": "Set a single value (admins only).",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed with several entries."
+        },
+        "feld": {
+          "name": "Field",
+          "description": "Which value."
+        },
+        "wert": {
+          "name": "Value",
+          "description": "New value."
+        }
+      }
+    },
+    "regel_erklaeren": {
+      "name": "Explain rule",
+      "description": "Explain per entity whether it is stored and why.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed with several entries."
+        },
+        "entity_id": {
+          "name": "Entities",
+          "description": "One or more entities."
+        }
+      }
+    },
+    "profil_setzen": {
+      "name": "Set profile",
+      "description": "Create or update a profile (no id: new). Priority 1 is highest, each priority only once.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed with several entries."
+        },
+        "profil": {
+          "name": "Profile",
+          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+        }
+      }
+    },
+    "profil_loeschen": {
+      "name": "Delete profile",
+      "description": "Deletes a profile.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed with several entries."
+        },
+        "id": {
+          "name": "Profile ID",
+          "description": "Profile id"
+        }
+      }
+    },
+    "profil_ziel": {
+      "name": "Profile: change targets",
+      "description": "Add or remove entities or patterns (only *) of a profile.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed with several entries."
+        },
+        "id": {
+          "name": "Profile ID",
+          "description": "Profile id"
+        },
+        "aktion": {
+          "name": "Action",
+          "description": "hinzufuegen or entfernen"
+        },
+        "werte": {
+          "name": "Targets",
+          "description": "entity ids or patterns"
+        }
+      }
+    },
+    "profil_pruefen": {
+      "name": "Profile: check target",
+      "description": "Before adding: what a target matches, where it already is, which priorities are free.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed with several entries."
+        },
+        "ziel": {
+          "name": "Target",
+          "description": "entity id or pattern"
+        },
+        "profil_id": {
+          "name": "Profile ID",
+          "description": "Profile to add to"
+        },
+        "liste": {
+          "name": "List",
+          "description": "immer_senden or nie_senden"
+        }
+      }
+    }
+  },
+  "issues": {
+    "schema_start": {
+      "title": "{titel}: database schema does not match – nothing is stored",
+      "description": "The integration was not loaded because schema **{schema}** on the database server does not match this version.\n\n{meldung}\n\nThis version supports schema versions {unterstuetzt}. Apply the missing SQL scripts or update the integration, then reload it. Until then no values are stored."
+    },
+    "schema_angehalten": {
+      "title": "{titel}: database schema no longer matches – writing paused",
+      "description": "While running, schema **{schema}** was found not to match this version any more. Nothing is written to the database; new values stay in the buffer (sensor “Puffer”).\n\n{meldung}\n\nThis version supports schema versions {unterstuetzt}. Once the schema matches again, writing resumes automatically (checked every 10 minutes) and this issue disappears."
+    }
+  }
+}

@@ -1,0 +1,240 @@
+"""Konstanten für den Langzeitspeicher."""
+
+from __future__ import annotations
+
+DOMAIN = "lzs"
+NAME = "Langzeitspeicher"
+# Wird vom Build-Skript für den Beta-Kanal auf True gesetzt
+BETA = False
+
+# Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
+VERSION = "0.1.33"
+VERSION_ERSTELLT = "2026-12-10"
+
+# Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
+# diese Version arbeiten kann. Ab 5 wird zusätzlich "ausfall_seit" gepflegt.
+SCHEMA_VERSION_MIN = 4
+SCHEMA_VERSION_MAX = 14
+SCHEMA_VERSION_AUSFALL = 5
+SCHEMA_VERSION_RUECKSTAND = 6
+# Ab 13 (013_fehler_entitaeten.sql) behält der db-server die Fehler-Entitäten roh;
+# vorher schreibt die Integration keine (sie würden sonst verdichtet).
+SCHEMA_VERSION_FEHLER = 13
+
+# Verbindung (Config Entry data)
+CONF_HOST = "host"
+CONF_PORT = "port"
+CONF_DATABASE = "database"
+CONF_USERNAME = "username"
+CONF_PASSWORD = "password"
+CONF_SCHEMA = "schema"
+CONF_SSL = "ssl"
+
+DEFAULT_PORT = 5432
+DEFAULT_DATABASE = "homeassistant"
+DEFAULT_SCHEMA = "lzs_test" if BETA else "lzs"
+
+# Filter (Optionen)
+OPT_INC_ENTITIES = "inc_entities"
+OPT_INC_LABELS = "inc_labels"
+OPT_INC_DEVICES = "inc_devices"
+OPT_INC_AREAS = "inc_areas"
+OPT_INC_DOMAINS = "inc_domains"
+OPT_INC_GLOBS = "inc_globs"
+OPT_EXC_ENTITIES = "exc_entities"
+OPT_EXC_LABELS = "exc_labels"
+OPT_EXC_DEVICES = "exc_devices"
+OPT_EXC_AREAS = "exc_areas"
+OPT_EXC_DOMAINS = "exc_domains"
+OPT_EXC_GLOBS = "exc_globs"
+OPT_DEFAULT = "standard"  # "alles" | "nichts"
+
+FILTER_KEYS = (
+    OPT_INC_ENTITIES, OPT_INC_LABELS, OPT_INC_DEVICES, OPT_INC_AREAS, OPT_INC_DOMAINS, OPT_INC_GLOBS,
+    OPT_EXC_ENTITIES, OPT_EXC_LABELS, OPT_EXC_DEVICES, OPT_EXC_AREAS, OPT_EXC_DOMAINS, OPT_EXC_GLOBS,
+)
+
+# Ungültige Werte
+OPT_INVALID_STATES = "ungueltige_werte"
+OPT_INVALID_MODE = "ungueltig_modus"
+OPT_MARK_ENTITIES = "markieren_entitaeten"
+OPT_MARK_LABELS = "markieren_labels"
+OPT_NULL_ENTITIES = "null_entitaeten"
+OPT_NULL_LABELS = "null_labels"
+OPT_DROP_ENTITIES = "verwerfen_entitaeten"
+OPT_DROP_LABELS = "verwerfen_labels"
+
+MODE_DROP = "verwerfen"
+MODE_NULL = "null"
+MODE_MARK = "uebergang"
+INVALID_MODES = (MODE_DROP, MODE_NULL, MODE_MARK)
+
+# Allgemein
+OPT_IGNORE_ATTR_ONLY = "nur_attribute_ignorieren"
+OPT_STORE_ATTRIBUTES = "attribute_speichern"
+# Attribute nur für diese Entitäten/Labels/Muster (ab 0.1.11; leer = für keine).
+# Viele Sensoren tragen Messwerte in den Attributen (Byte-Zähler, Leistungen) und
+# erzeugen bei jeder Meldung einen neuen Attributsatz (Härtetest: >100.000 am Tag).
+OPT_ATTR_ENTITIES = "attribute_entitaeten"
+OPT_ATTR_LABELS = "attribute_labels"
+OPT_ATTR_GLOBS = "attribute_muster"
+OPT_INTERVAL = "intervall"
+OPT_BUFFER_MAX = "puffer_max"
+OPT_STARTSPERRE = "startsperre"
+# Warteschlange auf der HA-Platte bei DB-Ausfall (ab 0.1.31): Grenze in MB
+OPT_WARTESCHLANGE_MB = "warteschlange_mb"
+
+# Art (Mittelwert oder letzter Wert)
+OPT_ART_LETZTER = "art_letzter"
+OPT_ART_MITTEL = "art_mittel"
+ART_MITTEL = "mittel"
+ART_LETZTER = "letzter"
+
+# Beta-Steuerung
+OPT_BETA_ACTIVE = "beta_aktiv"
+OPT_BETA_MODE = "beta_modus"
+OPT_BETA_LABEL = "beta_label"
+OPT_BETA_WINDOW_START = "beta_fenster_start"
+OPT_BETA_WINDOW_LEN = "beta_fenster_laenge"
+BETA_MODE_LABEL = "nur_label"
+BETA_MODE_WINDOW = "zeitfenster"
+BETA_MODE_ALWAYS = "durchgehend"
+BETA_MODES = (BETA_MODE_LABEL, BETA_MODE_WINDOW, BETA_MODE_ALWAYS)
+
+# Index-Gedächtnis (Logbuch, ab 0.1.23): eigene DB, nie verdichtet (siehe logbuch.py)
+OPT_LOGBUCH = "logbuch_aktiv"
+OPT_LOGBUCH_DB = "logbuch_db"
+DEFAULT_LOGBUCH_DB = "lzs_logbuch"
+LOGBUCH_FELDER = ("einheit", "device_class", "state_class")
+LOGBUCH_MAX_OFFEN = 10_000   # so viele Einträge höchstens sammeln, wenn die Logbuch-DB fehlt
+LOGBUCH_TAKT_S = 60
+
+# Fehler-Entitäten (ab 0.1.24): Neben einem Sensor, der ungültig wird (unknown,
+# unavailable …), schreibt die Integration eine eigene Zeile unter "<entity_id>#f1g"
+# mit einem Fehlercode; bei Rückkehr zu einem gültigen Wert eine 0. Der eigentliche
+# Sensor bleibt sauber (Modus "verwerfen" gilt weiter). "#" kommt in HA-Entity-IDs
+# nie vor, es gibt also keine Verwechslung mit echten Entitäten (z. B. *_error).
+# SQL 013 behält die Rohzeilen dieser Einträge (roh_behalten, nie verdichtet).
+# Codes: 1 unknown, 2 unavailable, 3 sonstiger ungültiger Wert, 0 wieder gültig
+# (Kennung und Codes in logik.py, damit sie ohne HA testbar sind).
+OPT_FEHLER_ENTITAETEN = "fehler_entitaeten"
+# Ausnahmen für die Ausfall-Liste (ab 0.1.26): Muster wie "sensor.gw3000a_*". Ab 0.1.27
+# werden für sie keine Fehler-Entitäten mehr geschrieben; schon gespeicherte blendet die
+# DB in ausfaelle(), Rangliste und Board aus (SQL 842/843). HA ist führend: die Liste wird in die DB-Tabelle
+# fehler_ausnahme gespiegelt. None = noch nie in HA gesetzt -> einmalig aus der DB übernehmen.
+OPT_FEHLER_AUSNAHMEN = "fehler_ausnahmen"
+FEHLER_AUSNAHMEN_WIEDERHOLEN_S = 600
+# Profile (ab 0.1.29, Aufbau und Auflösung in logik.py): Liste von Profilen mit Prio,
+# Art (Sperre/Freigabe), Bereich (Werte/Attribute/Fehler), Zeitfenster, Mindestdauer, Zielen.
+# Dazu zwei feste Listen über allen Profilen: "Immer senden" und "Nie senden".
+OPT_PROFILE = "profile"
+OPT_IMMER = "immer_senden"
+OPT_NIE = "nie_senden"
+
+DEFAULT_OPTIONS: dict = {
+    OPT_INC_ENTITIES: [], OPT_INC_LABELS: [], OPT_INC_DEVICES: [], OPT_INC_AREAS: [],
+    OPT_INC_DOMAINS: [], OPT_INC_GLOBS: [],
+    OPT_EXC_ENTITIES: [], OPT_EXC_LABELS: [], OPT_EXC_DEVICES: [], OPT_EXC_AREAS: [],
+    OPT_EXC_DOMAINS: [], OPT_EXC_GLOBS: [],
+    OPT_DEFAULT: "alles",
+    OPT_INVALID_STATES: ["unknown", "unavailable", "", "None"],
+    OPT_INVALID_MODE: MODE_DROP,
+    OPT_MARK_ENTITIES: [], OPT_MARK_LABELS: [],
+    OPT_NULL_ENTITIES: [], OPT_NULL_LABELS: [],
+    OPT_DROP_ENTITIES: [], OPT_DROP_LABELS: [],
+    OPT_IGNORE_ATTR_ONLY: True,
+    OPT_STORE_ATTRIBUTES: True,
+    OPT_ATTR_ENTITIES: [], OPT_ATTR_LABELS: [], OPT_ATTR_GLOBS: [],
+    OPT_INTERVAL: 5,
+    OPT_BUFFER_MAX: 200_000,
+    OPT_STARTSPERRE: 60,
+    OPT_WARTESCHLANGE_MB: 100,
+    OPT_ART_LETZTER: [], OPT_ART_MITTEL: [],
+    OPT_BETA_ACTIVE: False,
+    OPT_BETA_MODE: BETA_MODE_LABEL,
+    OPT_BETA_LABEL: "ltss_test",
+    OPT_BETA_WINDOW_START: 7,
+    OPT_BETA_WINDOW_LEN: 5,
+    OPT_LOGBUCH: BETA,   # vorerst nur im Beta-Kanal an
+    OPT_LOGBUCH_DB: DEFAULT_LOGBUCH_DB,
+    OPT_FEHLER_ENTITAETEN: BETA,   # vorerst nur im Beta-Kanal an
+    OPT_FEHLER_AUSNAHMEN: None,
+    OPT_PROFILE: [],
+    OPT_IMMER: [],
+    OPT_NIE: [],
+}
+
+# Domains, deren Zustand on/off als 1/0 gespeichert wird
+BOOL_DOMAINS = frozenset({
+    "binary_sensor", "switch", "input_boolean", "light", "fan", "siren",
+})
+
+SIGNAL_STATS = f"{DOMAIN}_stats_{{}}"
+
+# Lieferung mit Datenfehler: nach so vielen Versuchen in die Quarantäne
+DATENFEHLER_VERSUCHE = 3
+# Lieferung mit Datenfehler halbieren, bis nur die fehlerhaften Datensätze übrig sind:
+# höchstens so viele DB-Aufrufe je Lieferung. Lehnt die DB alles ab (z. B. Schemafehler),
+# bleibt die Lieferung ganz, statt in viele Einzelteile zu zerfallen.
+HALBIEREN_MAX_AUFRUFE = 32
+# Merker Attributsatz-Hash -> DB-Nummer: höchstens so viele, dann leeren (sonst
+# wächst er bis zum Neustart; Härtetest: >100.000 neue Sätze am Tag)
+ATTR_CACHE_MAX = 20_000
+# Merker der Attributsatz-Nummern spätestens nach so vielen Tagen leeren: 010 löscht
+# Sätze erst nach 30 Tagen ohne Nachschlagen – die Integration darf nie eine Nummer
+# benutzen, die sie länger nicht bestätigt hat (sonst zeigte eine Zeile ins Leere)
+ATTR_CACHE_TAGE = 7
+# Lieferungen mit Daten älter als das werden nicht mehr automatisch gesendet:
+# die Verdichtung (Fenster 9 Tage) würde sie nicht mehr erfassen, und das
+# Lieferprotokoll (Schutz vor Doppelschreiben) hält nur 30 Tage.
+LIEFERUNG_MAX_ALTER_TAGE = 8
+# Startbestand: Werte mit älterem last_updated werden mit dem Zeitpunkt der Beobachtung
+# (Start) geschrieben, damit sie nie als "zu alt" in der Quarantäne landen (unter 8)
+STARTBESTAND_MAX_ALTER_TAGE = 7
+# Rohdaten werden auf dem db-server frühestens nach so vielen Tagen gelöscht, in
+# ganzen UTC-Tagen (sql/006, lzs_aufraeumen: date_trunc('day', now() - 10 days)).
+# Ab Mitternacht UTC dieses Tages sind die Rohdaten jedes Tages sicher noch
+# vollständig. Davor darf nichts mehr in messung: Ein Nachrechnen der Stufen aus
+# unvollständigen Rohdaten löscht Stufenwerte aller Entitäten (Audit Runde 5, Befund 1).
+ROHDATEN_MIN_TAGE = 10
+# Warteschlange (0.1.31): Bei DB-Ausfall den Puffer frühestens nach so vielen Sekunden
+# (oder ab so vielen Zeilen) zu einem Paket versiegeln und auf die HA-Platte legen.
+# Kürzere Ausfälle kommen nie auf die Platte.
+VERSIEGELN_S = 60
+VERSIEGELN_ZEILEN = 20_000
+# Nachsenden nach einem Ausfall: je Takt höchstens so viele Lieferungen / so lange
+NACHSENDEN_MAX_LIEFERUNGEN = 25
+NACHSENDEN_MAX_S = 3.0
+# Letzter Lieferversuch beim Beenden: so lange höchstens warten
+LETZTER_VERSUCH_SEKUNDEN = 15
+SERVICE_QUARANTAENE = "quarantaene_wiederholen"
+SERVICE_REGEL_AENDERN = "regel_aendern"
+SERVICE_REGEL_SETZEN = "regel_setzen"
+SERVICE_REGEL_ERKLAEREN = "regel_erklaeren"
+SERVICE_PROFIL_SETZEN = "profil_setzen"
+SERVICE_PROFIL_LOESCHEN = "profil_loeschen"
+SERVICE_PROFIL_ZIEL = "profil_ziel"
+SERVICE_PROFIL_PRUEFEN = "profil_pruefen"
+
+# Vom Board aus bearbeitbare Listen (Dienst regel_aendern)
+LISTEN_EDITIERBAR = (
+    *FILTER_KEYS,
+    OPT_MARK_ENTITIES, OPT_MARK_LABELS, OPT_NULL_ENTITIES, OPT_NULL_LABELS,
+    OPT_DROP_ENTITIES, OPT_DROP_LABELS, OPT_INVALID_STATES,
+    OPT_ATTR_ENTITIES, OPT_ATTR_LABELS, OPT_ATTR_GLOBS, OPT_FEHLER_AUSNAHMEN,
+    OPT_IMMER, OPT_NIE,
+)
+# Wer in eine Liste kommt, verschwindet aus den Gegenstücken derselben Art
+# (eine Entität ist entweder ein- oder ausgeschlossen, hat genau einen Lücken-Modus).
+LISTEN_GEGENSTUECKE: tuple[tuple[str, ...], ...] = (
+    *((f"inc_{k}", f"exc_{k}") for k in ("entities", "labels", "devices", "areas", "domains", "globs")),
+    (OPT_MARK_ENTITIES, OPT_NULL_ENTITIES, OPT_DROP_ENTITIES),
+    (OPT_MARK_LABELS, OPT_NULL_LABELS, OPT_DROP_LABELS),
+    (OPT_IMMER, OPT_NIE),
+)
+# Einzelwerte (Dienst regel_setzen)
+WERTE_SETZBAR = {
+    OPT_DEFAULT: ("alles", "nichts"),
+    OPT_INVALID_MODE: INVALID_MODES,
+    OPT_STORE_ATTRIBUTES: (True, False),
+}

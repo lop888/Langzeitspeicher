@@ -1,0 +1,727 @@
+# Changelog
+
+Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
+
+## 0.1.33 (HA-Start ohne db-server; kein neues SQL)
+
+- Einrichtung: keine feste IP-Adresse mehr als Vorgabe im Feld „Server“.
+- SQL 842 legt keine Beispiel-Ausnahmen mehr an (die Liste wird in HA gepflegt).
+- Ist der db-server beim Start nicht erreichbar, startet die Integration "offline"
+  statt nicht zu laden: sie puffert, versiegelt nach 60 s auf die Platte (wie 0.1.31)
+  und versucht die Verbindung mit wachsendem Abstand. Erst wenn Verbindung UND
+  Schema-Prüfung passen, wird das Register geladen und alles genau einmal nachgeliefert.
+- Beim letzten Beenden gesicherter Puffer bleibt auch bei Offline-Start erhalten.
+- Erreichbar, aber Schema passt nicht: wie bisher nicht laden (Reparatur-Meldung).
+  Passt das Schema erst beim Nachholen nicht, bleibt die Lieferung gesperrt (zu_neu usw.).
+- Schema-Status: neuer Zustand "offline"; Attribut schema_version_server (die auf dem
+  Server gelesene Version, auch wenn sie nicht passt); liefern_angehalten auch offline.
+- Offline keine Fehler-Entitäten (#f1g): die Schema-Version ist da noch unbekannt.
+Tests: 414 bestanden (inkl. PostgreSQL), neu test_offline_0133.py (6); 7 Gegenproben greifen.
+Geändert: 2 alte Tests erwarteten beim Start ohne Register SETUP_RETRY, jetzt Offline-Start.
+
+## 0.1.32 + SQL 014 (werte() mit max_punkte und sichtbaren Lücken)
+
+- Integration: kennt Schema-Version 14 (sonst keine Änderung). REIHENFOLGE: erst 0.1.32,
+  dann 014 einspielen – andersherum würde die Integration (Grenze 13) nicht mehr schreiben.
+- 014: werte(entity, von, bis, stufe DEFAULT NULL, max_punkte DEFAULT NULL)
+  -> zeit, wert, text_wert, status. Alte Aufrufe (3/4 Parameter) laufen unverändert.
+  max_punkte: feinste Stufe, die höchstens so viele Punkte liefert (roh, 15, 60, Tag).
+  Stufen liefern jedes Raster bis jetzt, mit Status:
+    wert / unveraendert (kein Wechsel: der letzte Wert gilt weiter, keine Interpolation) /
+    ausfall (Fehler-Entität, Ausfall-Markierung oder Raster nur mit Ausfällen; Wert NULL) /
+    keine_daten (Lücke im Lieferprotokoll, 30 Tage; oder noch kein Wert bekannt; Wert NULL).
+  Rohdaten: dazu je Lücke eine NULL-Zeile an ihrem Beginn. Index lieferung(von) neu.
+- 980 spielt nach 990 jetzt 012–014 ein und führt den neuen Selbsttest 998 aus.
+  990 unverändert. 997 kennt werte()/_luecken aus 014.
+Tests: lokal gegen PostgreSQL (Stufen als Views nachgebildet) 12 neue Tests für 014,
+11 Gegenproben; Integration: Schema 14 wird angenommen (Gegenprobe: Grenze 13 -> Fehler).
+
+Server-Skripte vom 10.12.2026 (unabhängig von der Integration):
+- 844: _ausfaelle_alle() liest je Sensor erst ab der letzten Rückmeldung vor Fensterbeginn,
+  fehler_board() rechnet einmal statt dreimal; vergleicht alt/neu in der Transaktion.
+- 845: fehler_board() alle 5 min vorausgerechnet (Job fehler_board_rechnen), Lesen ~1 ms,
+  älter als 15 min -> live. Neue Spalte berechnet.
+- 860: public.job_waechter() – fehlgeschlagene/überfällige/hängende Timescale-Jobs einer DB,
+  pausierte zählen nicht (z. B. als SQL-Sensor in HA).
+- 870: Restore-Test – letzten lzs-Dump in eine Wegwerf-DB einspielen (seriell), 11 Stichproben
+  gegen die laufende DB, Ergebnis in public.restore_test, Wegwerf-DB löschen. Gegenprobe: GEGENPROBE=1.
+
+## 0.1.31 (Warteschlange auf der HA-Platte bei DB-Ausfall; kein neues SQL)
+
+- Ist der db-server nicht erreichbar (oder das Schema gesperrt), wird der Puffer nach 60 s
+  und danach etwa jede Minute (oder ab 20.000 Zeilen) zu einem Paket mit fester UUID
+  versiegelt und als eigene Datei unter .storage/<domain>_<eintrag>_warteschlange/
+  abgelegt (atomar, fsync). Kurze Ausfälle (< 60 s) kommen nie auf die Platte.
+- Geliefert wird jedes Paket unter seiner UUID; die Datei wird erst nach Bestätigung
+  gelöscht. Liegt sie nach Absturz noch, erkennt die DB die UUID: keine Doppelten.
+  Pakete überleben einen HA-Neustart. Ein zu alter Teil (> 8 Tage) geht unter einer
+  festen, abgeleiteten ID einmal in die Quarantäne.
+- Nachsenden: mit Rückstand bis zu 25 Lieferungen bzw. 3 s je Takt (sonst 2).
+- Grenze in MB (Konfigurieren > Allgemein, Vorgabe 100 MB): zuerst Momentanwerte der
+  ältesten Pakete ausdünnen (je Entität und Minute der letzte Wert, Attributsatz wandert
+  mit), dann Momentanwerte ganz verwerfen. Zählerstände, Ausfall-Markierungen und
+  Fehler-Entitäten werden nie verworfen. Jedes Verwerfen wird gezählt und gemeldet.
+- Neuer Sensor "Werte in Warteschlange" (alles noch nicht Gelieferte): Attribute
+  davon_zaehler, auf_platte_zeilen, auf_platte_mb, pakete, grenze_mb, aeltester_wert,
+  verworfen_momentanwerte, unlesbare_dateien.
+- Bekannte Grenze: Startet HA neu, während der db-server weg ist,
+  lädt die Integration nicht (wie bisher) und puffert bis zur Rückkehr nichts.
+  -> behoben in 0.1.33.
+Tests: 380 bestanden (inkl. PostgreSQL). Gegenproben: 12 neue, 13 aus 0.1.30 weiter gültig.
+
+## 0.1.30 (Schema-Versionsprüfung; kein neues SQL)
+
+- Geprüft wird nicht nur die Nummer in schema_version, sondern auch, ob die Tabellen,
+  Funktionen und Spalten da sind, ohne die nicht geschrieben werden darf (gestaffelt nach
+  Version, z. B. letzter_wert.ausfall_seit ab 5, roh_behalten/ausfaelle() ab 13). Gesucht
+  wird genau im eingestellten Schema (eine gleichnamige Funktion in public zählt nicht).
+- Beim Start wie bisher: passt es nicht, lädt die Integration nicht. Neu: Reparatur-Meldung
+  in HA (Einstellungen > Reparaturen) mit Grund; zu alt / zu neu / unvollständig getrennt.
+- Neu im Betrieb: Prüfung alle 10 min. Passt es nicht mehr, wird nichts mehr geliefert
+  (auch nicht beim Beenden, auch nicht der Quarantäne-Dienst); Werte bleiben im Puffer,
+  beim Beenden gesichert. Passt es wieder, läuft die Lieferung von selbst weiter und die
+  Meldung verschwindet. db-server nicht erreichbar zählt nicht als Schemafehler.
+- SQL 843 (Board, ohne Schema-Stand) wird erkannt: fehlt es, kein Abgleich der Ausfall-
+  Ausnahmen (statt alle 10 min gegen die fehlende Funktion zu laufen), Hinweis im Sensor.
+- Neuer Sensor "Schema-Status" (Diagnose): ok | zu_alt | zu_neu | unvollstaendig | fehlt |
+  leer; Attribute liefern_angehalten, schema_version, fehlt, meldung, hinweis, sql_843.
+Tests: 368 bestanden (inkl. PostgreSQL; die PostgreSQL-Grundtests aus dem Prüfpaket 0.1.19
+wieder aufgenommen). Gegenproben: 13, jede Korrektur einzeln entfernt -> Test schlägt fehl.
+
+## 0.1.29
+
+Profile (kein neues SQL). Ein Profil hat Prio (1 = höchste, jede nur einmal), Art
+(Sperre/Freigabe), Bereich (Werte/Attribute/Fehler), Wann (immer oder Zeitfenster mit Beginn/Ende
+je Uhrzeit oder Sonnenauf-/-untergang ± Minuten, über Mitternacht möglich), Mindestdauer (nur
+Sperre + Fehler: Ausfall erst ab x s, dann mit dem ursprünglichen Zeitpunkt, kürzere fallen weg)
+und Ziele (entity_ids und Muster, nur *). Darüber zwei feste Listen „Immer senden“ / „Nie senden“.
+Auflösung je Sensor und Bereich: Nie > Immer > gerade aktives Profil mit kleinster Prio > bisherige
+Regeln. „Wieder gültig“ (0) geht immer durch. Zum Fensterende werden im Fenster gesperrte Fehler
+(Sensor noch ungültig) und Werte (aktueller Wert) mit dem Zeitpunkt des Fensterendes nachgeholt.
+Beim Beenden werden Fehler in der Wartezeit geschrieben (lieber einer zu viel als ein echter zu wenig).
+Dienste: profil_setzen, profil_loeschen, profil_ziel, profil_pruefen (Antwort: Treffer, Doppeltes,
+andere Profile, freie Prios); regel_aendern kennt immer_senden/nie_senden und speichert eine
+Überschneidung der beiden über Muster nicht. Regel-Sensor: Attribute profile, profil_listen,
+profil_konflikte, profil_stand. Board energie-atlas-lzs v1.1: Modul lzs-profile.
+Die alte Liste „Ausfall-Liste: ausblenden“ (fehler_ausnahmen) gilt weiter für Sensoren ohne Profil.
+Tests: 175 (ohne PostgreSQL) + Board-Test test_lzs_profile.js bestanden, Gegenproben je Änderung.
+Testumgebung: Quelle custom_components/lzs, Beta per tools/build_beta.py (bit-genau geprüft).
+
+## 0.1.28 (Prüfrunde 2)
+
+services.yaml kennt fehler_ausnahmen; regel_aendern prüft Muster und
+übernimmt vor der ersten Änderung den DB-Stand; regel_erklaeren nennt eine Fehler-Entität nur,
+wo sie wirklich geschrieben wird; 997 kennt 843; Texte/Kommentare auf 842 und 0.1.27 angepasst;
+013 meldet beim erneuten Einspielen, dass 842 danach nochmal nötig ist. Kein neues SQL auf dem
+Server nötig. Tests: 336 bestanden.
+
+## 0.1.27
+
+Für ausgenommene Sensoren werden keine Fehler-Entitäten mehr geschrieben. Ein beim
+Ausnehmen noch offener Ausfall wird einmal mit 0 geschlossen; schon gespeicherte Zeilen bleiben
+(in der Ausfall-Liste ausgeblendet). Wird eine Ausnahme entfernt, zählt es ab dann wieder.
+Kein neues SQL. Tests: 332 bestanden.
+
+## 0.1.26
+
+Ausnahmen der Ausfall-Liste in HA einstellbar (Konfigurieren > Ungültige Werte >
+"Ausfall-Liste: ausblenden" oder Board-Karte lzs-ausnahmen). HA ist führend und spiegelt die
+Liste per SQL 843 in die Tabelle fehler_ausnahme; beim ersten Mal übernimmt HA den DB-Stand.
+Reihenfolge: 843 einspielen, dann HA neu starten. Tests: 329 bestanden.
+board/energie-atlas-lzs-v1.0j.js = HA-Paket energie-atlas-lzs (inkl. lzs-ausfaelle, lzs-ausnahmen).
+
+## 0.1.25
+
+Befunde aus der Prüfung vom 06.12.2026 behoben (nur Integration, kein neues SQL):
+- Logbuch: zweiter Schreibversuch nach Verbindungsfehler stürzt nicht mehr ab
+- Logbuch: nach dem Beenden wird keine neue Verbindung mehr angehängt (Pool-Leck)
+- Logbuch: Tabellenprüfung genau im Schema statt über den Suchpfad
+- Startbestand: schließende 0 nie älter als 7 Tage (sonst Quarantäne, Ausfall bliebe offen)
+- regel_erklaeren: Art berücksichtigt Einheit und Geräteklasse wie beim Schreiben
+- Art-Änderung über die Oberfläche kommt ins Index-Logbuch (nur echte Wechsel)
+- Erste Optionsänderung startet das Logbuch nicht mehr unnötig neu
+- Art-Listen als Mengen (schneller je Event)
+- 997_abgleich_skripte.sql kennt die drei Funktionen aus 013
+Offen gelassen: IP-Vorgabe im Einrichtungsdialog (vor GitHub-Freigabe entfernen).
+
+Tests: 309 bestanden (inkl. PostgreSQL). Gegenproben: jede Korrektur einmal entfernt,
+jedes Mal schlägt ein Test fehl.
+
+Board-Funktionen (06.12.2026): 842_fehler_ausnahmen.sql – Ausnahmen-Tabelle fehler_ausnahme
+blendet Lücken-Sensoren in ausfaelle(), Rangliste und fehler_board() aus; gespeichert wird
+weiter alles. 997 kennt die Funktionen aus 842.
+
+## 0.1.24
+
+Fehler-Entitäten "<entity_id>#f1g" (1 unknown, 2 unavailable, 3 sonstiger
+ungültiger Wert, 0 wieder gültig), nur bei Wechsel, Startsperre zählt nicht, offener
+Ausfall wird beim Start geschlossen, nicht im Index-Logbuch. SQL 013: roh behalten,
+ausfaelle(), ausfall_rangliste(). Schalter: Konfigurieren > Allgemein.
+
+## 0.1.20 – 0.1.23
+
+Zusammengefasst: SQL 011 (Kürzen der Rohdaten an UTC-Tagesgrenzen), SQL 012 (Erstellt-Datum
+der Skripte in `schema_version`, Anzeige im Sensor „Version“), Index-Gedächtnis (Logbuch,
+eigene Datenbank), Diagnose-Download schwärzt zusätzlich Host, Benutzer und Datenbank,
+Aufräumen von Schreiber und Verbindung, wenn das Einrichten auf halbem Weg scheitert.
+
+## 0.1.19 – 2026-11-29 (Integration + SQL 010)
+
+**Nachtrag 29.11.2026 (nur 980, keine Versionsänderung):** `980_selbsttest_probe.sh` hält
+beim Aufräumen alle Probe-Jobs an, auch CAgg-Refresh-Jobs (`hypertable_schema` ist dort
+`_timescaledb_internal`). Es wartet, bis keiner mehr läuft, und löscht erst dann. Anlass:
+Das alte Aufräumen riss laufende Refresh-Jobs per DROP CASCADE weg, und der
+TimescaleDB-Scheduler beendete sich (siehe `VORFALL-2026-11-29.md`). Ein Selbsttestlauf
+mit dieser Fassung steht noch aus.
+
+Rohdaten dauerhaft behalten für ausgewählte Entitäten, Attributsätze aufräumen.
+Reihenfolge: zuerst die Integration 0.1.19 (Schema-Version 10), dann `010_roh_behalten.sql`.
+
+- **Rohdaten behalten (SQL 010):** Spalte `entitaet.roh_behalten`, Tabelle `roh_behalten`.
+  `lzs_aufraeumen` kopiert die Rohzeilen markierter Entitäten vor dem Löschen in derselben
+  Transaktion; scheitert das Kopieren, wird in dieser Nacht nichts gelöscht. Ein Merker
+  (`roh_behalten_bis`) verhindert doppeltes Kopieren, auch wenn ein Block liegen bleibt.
+  Markieren: `SELECT setze_roh_behalten(ARRAY['sensor.x'], true);` (auch Aliase),
+  protokolliert. `werte()` liefert in Stufe „roh“ die behaltenen Zeilen mit, ohne
+  Doppelung; die automatische Stufe nimmt „roh“, wenn die behaltenen Daten weit genug
+  zurückreichen. `ltss_kompat` unverändert.
+- **Grenze:** `roh_behalten_limit_mb` (500), gezählt mit 100 Byte je Zeile (≈ 5,2 Mio.
+  Zeilen). Warnung ab 80 % in `roh_behalten_stand`. Darüber werden die ältesten ganzen
+  Tage gekürzt bis 90 % – nie mehr als nötig, jede Kürzung in `roh_behalten_protokoll`.
+  Fehler beim Kürzen werden protokolliert und halten das Löschen nicht auf.
+- **Attributsätze aufräumen:** neue Spalte `attribut_satz.zuletzt`, gesetzt von
+  `register_attribut` (höchstens einmal am Tag). Gelöscht wird nur ein Satz, der 30 Tage
+  nicht nachgeschlagen wurde und auf den keine Zeile in `messung` oder `roh_behalten`
+  zeigt. Bestehende Sätze beginnen mit „jetzt“: 30 Tage lang wird nichts gelöscht.
+- **Integration:** leert den Merker der Attributsatz-Nummern spätestens nach 7 Tagen
+  (`ATTR_CACHE_TAGE`) und schlägt neu nach. So benutzt sie nie eine Nummer, die der
+  Server nach 30 Tagen hätte löschen dürfen (sonst zeigte eine neue Zeile ins Leere).
+- **995_pruefung_roh_behalten.sql** (nur lesen): Stand, Protokoll, behaltene Zeilen je
+  15-Minuten-Raster gegen `stufe_15.anzahl`, Attributsätze.
+
+- **Fehler aus 009 behoben (29.11.2026, kritisch):** `lzs_aufraeumen` löschte Rohdaten
+  jünger als 10 Tage. Liefert die Verdichtungsprüfung NULL (noch kein Tag alt genug),
+  ergab `least(NULL, Zeitmittel − 1 Tag)` das Zeitmittel – gelöscht wurde bis vorgestern,
+  danach rechneten die Stufen das Leere nach. In `lzs_test` fehlen dadurch 23.–26.11.
+  (Rohdaten und Stufen; LTSS vollständig). Jetzt: Prüfung NULL = nichts löschen. Die
+  Tests hatten die Prüfung durch eine Attrappe ersetzt, die nie NULL liefert; neue Tests
+  nutzen die echte Prüfung aus 008. 990 Test 16 an 009 angepasst, neuer Test 19.
+- **Prüfungen auf dem Server (29.11.):** 997 Abgleich Server gegen Skripte 23/23 gleich;
+  996 Befund 6 (Einzelabgleich) 10.000 Datensätze komprimiert 1,3 s, unkomprimiert
+  0,5 s – unkritisch, Befund 6 geschlossen; 980/990 im Wegwerf-Schema: Tests 1–15 ok,
+  16 veraltet (vor 009 geschrieben), Aufräumen vollständig.
+
+Tests: 273 (neu: 14 für 010, 2 mit der echten Prüfung als Ganzes über psql mit echtem Löschen in der Attrappe,
+1 für den Merker in der Integration). Gegenproben: 21 Rücknahmen, jede wird erkannt
+(drei erst nach zusätzlichen Tests: Kopieren ohne Merker, Kürzen um einen Tag zu viel,
+Doppelung bei liegengebliebenem Block). Ein Filter in `werte()` war unerreichbar und ist
+entfallen. Beim Schreiben gefunden: Kürzen ging zuerst bis ans Tagesende und löschte
+zu viel; Funktionen in Views laufen mit den Rechten des Aufrufers (Reader).
+
+## 0.1.18 – 2026-11-27 (nur Integration, kein SQL)
+
+Art „letzter“ (nur Endwerte) wie bei LTSS auch für Zähler ohne state_class.
+
+- **Automatische Art erweitert:** Energie/Volumen ohne state_class (kWh, Wh, MWh,
+  J, varh, m³, L, gal … oder device_class energy/gas/water), Windrichtung und Winkel
+  (`measurement_angle`, `wind_direction`, `°` mit „wind“ im Namen) → „letzter“.
+  `measurement` und `energy_storage`/`volume_storage` bleiben „mittel“.
+- **Vorhandene Entitäten hochstufen:** Bisher galt die Regel nur bei der ersten
+  Registrierung. Jetzt wird eine registrierte Entität mit „mittel“, die nach der Regel
+  „letzter“ ist, bei der nächsten Meldung über `setze_art` umgestellt – gesammelt, ein
+  Aufruf pro Takt, nur wenn die DB erreichbar ist, bei Fehler im nächsten Takt erneut.
+  Ausgenommen: in der UI oder DB festgelegte Arten (`art_fest`). Nie zurück auf „mittel“.
+  `setze_art` setzt dabei `art_fest`.
+- **Alias:** `setze_art` kennt nur den eigentlichen Namen; umbenannte Entitäten
+  (Alias) werden jetzt übersetzt – auch beim Festlegen über die UI (vorher wirkte dort
+  ein Alias nicht).
+
+- **800_uebernahme_ltss.sql (nur für den Umstieg, jetzt nicht einspielen):** stößt am
+  Ende das Zeitmittel für die übernommenen Rohdaten an (`zeitmittel_neu_ab(start_neu())`).
+  Schreibt HA schon ins Zielschema, stand der Job bereits bei „jetzt“ und hätte die
+  übernommenen Tage übersprungen, denn 800 schreibt kein Lieferprotokoll. Ohne 009 oder
+  ohne Rohdaten tut der Block nichts. Das Archiv (älter als 10 Tage) braucht kein
+  Zeitmittel: Dort gilt der von LTSS gerechnete Mittelwert.
+
+- **800 – mehrfacher Start ist sicher:**
+  - Sperre für die ganze psql-Sitzung: Ein zweiter Lauf zur selben Zeit bricht mit
+    „Übernahme läuft bereits“ ab (vorher konnten beide denselben Tag schreiben).
+  - `start_neu` wandert nie nach vorn. Vorher setzte ein späterer Lauf die Grenze neu
+    auf den ältesten LTSS-Rohwert, den LTSS inzwischen gelöscht hatte; Stunden aus
+    eigenen Rohdaten wären wieder aus dem LTSS-Archiv gekommen.
+  - Schreibt HA schon ins Zielschema, endet die Rohdaten-Übernahme, wo die erste
+    Lieferung ankam (`uebernahme_live_ab` = erstes `lieferung.empfangen`, wird nur früher,
+    nie später). Nicht der älteste Zeitstempel: Der Startbestand trägt den Zeitpunkt der
+    letzten Änderung, bis zu 7 Tage zurück – die Grenze läge sonst Tage zu früh, und
+    diese Tage fehlten still. Was schon gleich in `messung` steht (Startbestand, Puffer
+    der ersten Lieferung), wird nicht doppelt geschrieben. Vorher lagen diese Zeiten
+    doppelt vor.
+  - Ohne Live-Daten keine feste Grenze: Nach einem Abbruch holt ein späterer Lauf
+    die fehlenden Tage nach.
+  - `-v pause=…` wirkt jetzt (vorher überschrieb das Skript den Wert).
+  - Register: Schalter, Licht usw. wie in der Integration „letzter“ (vorher nur
+    binary_sensor und die Liste `ltss_last`).
+- **800 – Werte lesen wie die Integration (`_ltss_wert`):** `nan`, `inf`, `-inf`
+  werden Text statt verworfen (Audit 0.1.15, Befund 2). Dazu gefunden beim Vergleich mit
+  Python: `1e400` und `1e-400` brachen die Übernahme mit „out of range“ ab (jetzt Text
+  bzw. 0 wie in der Integration), `1_000` war Text statt 1000. Geprüft gegen den
+  Python-Code der Integration: feste Grenzfälle einschließlich der genauen
+  Rundungsgrenzen von double und 23.000 Zufallszeichenketten, bitgenau. Bekannter Rest:
+  Ziffern anderer Schriften und Steuerzeichen als Leerraum liest Python als Zahl, 800
+  als Text. Schneller als vorher (3,3 statt 5,1 s je Million Zeilen).
+- **810 an das neue 800 angeglichen:**
+  - 3a (Zeilen pro Tag): `nan`/`inf` zählen als gültig, Lücken getrennt (`luecken`),
+    verglichen nur bis zum Beginn der Live-Daten, Live-Zeilen danach als `live`;
+    Summenzeile mit Tagen mit Differenz.
+  - 3b/3c lesen Werte mit `_ltss_wert` wie 800; 3c nur im übernommenen Zeitraum
+    (im Live-Teil speichert LTSS auch reine Attributänderungen als Zeile, die
+    Integration nicht – das wären falsche Abweichungen).
+  - 1b: holt das Zeitmittel sofort nach (`lzs_zeitmittel` so oft wie nötig), statt eine
+    Stunde auf den Job zu warten; zeigt danach `verdichtung_rueckstand`.
+- **800 – Lücken wie die Integration:** neuer Pflicht-Parameter
+  `-v luecken=verwerfen|uebergang|null`, dieselben Modi wie „Ungültige Werte“ (global;
+  Listen pro Entität kennt 800 nicht). `uebergang` schreibt nur den ersten ungültigen
+  Zustand nach einem gültigen als Lücke; der Vorzustand ist der letzte LTSS-Eintrag davor,
+  auch über Mitternacht und nach langer Stille. Ohne Vorzustand keine Lücke. Ein späterer
+  Lauf mit anderem Modus bricht ab. Geprüft gegen den `AusfallVerfolger` der Integration.
+  Bekannter Unterschied: HA-Neustarts erscheinen in LTSS als `unavailable`; die
+  Integration verwirft sie in der Startsperre, 800 kennt keine Neustarts und markiert sie
+  im Modus `uebergang`/`null` als (kurze) Lücke.
+
+Tests: 256 (neu: 4 und erweiterte Regeltests, 3 für den Zeitmittel-Block, 14 für 800 als
+Ganzes über psql, 2 für 810 Abschnitt 3a, 3 für `_ltss_wert`). Gegenproben: 10 Rücknahmen
+in der Integration, 5 im Zeitmittel-Block, 14 in Sperre, Grenze und Doppel-Schutz von 800,
+10 in `_ltss_wert` (darunter die alte Fassung), 8 bei den Lücken, 5 in 810 – jede wird
+erkannt (drei erst nach zusätzlichen Tests: zweiter Start während des ersten, Grenze nach
+Abbruch, Tag beginnt im Ausfall). 810 ganz nur gegen Attrappen der TimescaleDB-Funktionen
+(Ablauf und Syntax); die Stufen-Vergleiche 3b/3c zeigt erst der Probelauf auf dem Server.
+
+## 0.1.17 – 2026-11-27 (009 erneut einspielen)
+
+Gesamtprüfung nach 0.1.16. Zwei Befunde in 009, ein offener Punkt der Audit-Liste.
+
+- **009 – Verdichtungsprüfung lief nicht, solange Zeitmittel fehlten.** Die neue
+  Löschsperre stand vor der Prüfung „Rohdaten vollständig verdichtet?“; ohne
+  Zeitmittel (Erstinstallation, Übernahme 800) wurde eine Verdichtungslücke nicht
+  gemeldet (990, Test 16, wäre gescheitert). Jetzt läuft die Prüfung immer; das
+  Zeitmittel begrenzt nur, bis wohin gelöscht wird.
+- **009 – Tageswert nach Nachlieferung aus unvollständigen Rohdaten.** Gelöscht wird
+  nach UTC-Tagen, ein Berliner Tag beginnt 1–2 Stunden früher. Eine Nachlieferung in
+  den ältesten erlaubten Tag ließ den Job den Tageswert neu rechnen, obwohl dessen
+  erste Stunde schon gelöscht war (Test: 10,83 → 10,0). `lzs_aufraeumen` merkt sich
+  jetzt `roh_geloescht_bis`; davor rechnet `lzs_zeitmittel` nichts neu. Beginnen die
+  Daten nur einfach später (nichts gelöscht), wird weiter neu gerechnet.
+- **Integration – Quarantäne-Dienst:** Ergebnis je Eintrag unter „Titel (entry_id)“
+  statt nur „Titel“ (zwei Einträge mit gleichem Titel überschrieben sich; Audit-Liste
+  Punkt 1).
+- **990_selbsttest.sql:** neuer Test 18 für Zeitmittel (ab Schema-Version 9).
+- Geprüft, bewusst so gelassen: Der Job rechnet wegen 10 min Überlappung beim
+  Lieferprotokoll gelegentlich die letzte Stunde ein zweites Mal (unter 1 s).
+  Ersatzwert aus `stufe_60` (nur ohne Rohdaten davor) kennt keine Lücken-Markierung.
+
+Tests: 230 (neu: 7). Gegenproben: 18 Rücknahmen im SQL plus der Ergebnis-Schlüssel,
+jedes Mal scheitert der passende Test; eine Gegenprobe erst mit zusätzlichem Test
+(Lieferung weit vor der Löschgrenze).
+
+## 0.1.16 – 2026-11-27 (mit SQL 009)
+
+Zeitgewichtete Mittelwerte. Anlass: Direktvergleich mit LTSS (992/993) am 27.11.2026 –
+Rohdaten und Zählerstände identisch (1,13 Mio. Wertwechsel, 2.036 Zählerstunden, 0
+Abweichungen), aber die Stufen bildeten den Mittelwert über die Wertwechsel. Der
+Haushaltsverbrauch 13–14 Uhr: Wechsel-Mittel 2.501 W, LTSS 1.462 W, zeitgewichtet aus
+den lzs-Rohdaten 1.437,9 W.
+
+- **SQL 009_zeitmittel.sql:** Tabellen `zeitmittel_15/60/tag` (integral, dauer), Job
+  `lzs_zeitmittel` (15 min, Neuberechnung ab `lieferung.von` bei Nachlieferungen, je Lauf
+  und Stufe höchstens drei Tage, Sperre gegen Doppellauf), `zeitmittel_neu_ab()` für
+  Übernahmen, Löschsperre in `lzs_aufraeumen` (Rohdaten erst nach dem Zeitmittel),
+  `werte()` und `ltss_kompat` mit Zeitmittel für Art „mittel“, `verdichtung_rueckstand`
+  mit drei Zeilen `zeitmittel_*`. Schema-Version 9.
+- **Integration:** kennt Schema-Version 9 (sonst unverändert). Der Sensor „DB-Jobs“
+  zeigt im Attribut `verdichtung_rueckstand_h` zusätzlich `zeitmittel_15/60/tag`.
+- **994_pruefung_zeitmittel.sql:** Prüfung auf dem Server gegen eine unabhängige
+  Rechnung (ohne Zerlegen in Stücke), nur lesen.
+
+Tests: 223 (neu: 34, `tests/test_zeitmittel_pg.py` – Handrechnungen, Zufallsdaten gegen
+eine Python-Rechnung je Stufe, 25-Stunden-Tag und ein Wert über die Zeitumstellung
+hinweg, Job mit Etappen, Nachlieferung, Sperre, Abfragen). Gegenproben: zwölf
+Rücknahmen im SQL, jedes Mal scheitert der passende Test; zwei Tests dabei
+nachgeschärft (Zeitumstellung über mehrere Tage, Etappen). 994 erkennt ein
+absichtlich falsches Zeitmittel.
+
+## 0.1.15 – 2026-11-26
+
+Audit Runde 6 (ChatGPT, Paket 0.1.14): zwei Befunde, beide bestätigt. Kein SQL.
+
+- **Befund 1 – Quarantäne je Datensatz an der Rohdatengrenze teilen.** Lag der älteste
+  Datensatz einer Quarantäne-Lieferung vor der Rohdatengrenze, war die ganze Lieferung
+  gesperrt, auch ihre jüngeren Datensätze. Betrifft Lieferungen über mehrere Tage (nach
+  einem DB-Ausfall mit Datenfehler, aus älteren Versionen, abgetrennte alte Zeilen, die
+  liegen bleiben). Jetzt bleibt nur der Teil vor der Grenze gesperrt (eigener Eintrag);
+  der jüngere Teil behält die Lieferungs-ID (Lieferprotokoll erkennt ihn weiter), wird
+  einzeln abgeglichen und nachgeliefert. Die Altersprüfung („auch_alte“) gilt nun für
+  diesen jüngeren Teil. Gespeicherte Einträge werden nicht umgeschrieben, geteilt wird
+  erst beim Nachliefern.
+  Ersetzt das Verhalten aus 0.1.7 (`test_teilweise_vor_grenze_bleibt_ganz` heißt jetzt
+  `…_wird_geteilt`): Ganz zu sperren war die einfachste sichere Lösung, nötig ist es
+  nicht – der Server löscht nur ganze UTC-Tage vor der Grenze, und der jüngere Teil wird
+  behandelt wie jede Nachlieferung mit `auch_alte` (Stufen ggf. nachrechnen, die
+  Meldung von `lzs_aufraeumen` sagt dann „Nachrechnen ist sicher“).
+- **Befund 2 – „nan“/„inf“ in 800 anders als in der Integration:** bestätigt, nicht
+  geändert. Kommt mit der Überarbeitung von 800/810 (Sperre gegen zweiten Lauf, Lücken
+  markieren) vor dem Umstieg: nicht endliche Werte als Text übernehmen wie die
+  Integration, 810 zählt genauso.
+
+Tests: 189 (neu: 6, `tests/test_pruefung_0115.py`). Gegenproben: ohne Teilung, Alter
+am Ganzen geprüft, bei Fehler Ganzes zurückgelegt, neue ID für den jüngeren Teil –
+jedes Mal scheitert der passende Test.
+
+## 0.1.14 – 2026-11-26
+
+Zweite Code-Prüfung (Integration und SQL 001–008, 800–900). Kein SQL.
+
+- **Attributsatz mindestens einmal pro Tag.** Ein Satz ging nur bei Änderung mit und
+  stand dann an genau einer Rohzeile. Nach dem Löschen der Rohdaten (10 Tage) war ein
+  lange unveränderter Satz (z. B. Sollwert) nicht mehr in der DB. Jetzt geht er an der
+  ersten Zeile jedes UTC-Tages erneut mit (gleicher Satz, gleiche Nummer).
+- **Zu alte Zeilen getrennt.** Eine Lieferung galt nach ihrer ältesten Zeile als „zu
+  alt“; eine einzige alte Zeile schickte alle frischen Zeilen mit in die Quarantäne
+  (ab 10 Tagen dort dauerhaft gesperrt). Jetzt werden Zeilen älter als 8 Tage beim
+  Bilden einer Lieferung abgetrennt und allein in die Quarantäne gelegt (Zähler
+  `zu_alt_abgetrennt`).
+- **Startbestand mit Beobachtungszeit.** Werte, die seit über 7 Tagen unverändert und
+  nicht in der DB sind, schreibt der Startbestand mit dem Zeitpunkt des Starts statt
+  mit dem alten last_updated (Zähler `startbestand_beobachtet`, Warnung im Log). Tritt
+  nur auf, wenn die Integration bei laufendem HA neu geladen wird.
+
+SQL geprüft, keine Änderung nötig: Fenster der Stufen (9/29/60 Tage) liegen unter der
+Haltedauer ihrer Quellen (10/30 Tage/dauerhaft), Kompression erst danach, Löschen nur
+nach Rastervergleich, `ltss_kompat` und `werte()` greifen nie in gelöschte Bereiche,
+Rechte und Suchpfade passen. Für später notiert: Aufräumen verwaister Attributsätze nur
+für unreferenzierte Sätze älter als ~30 Tage (keine Fremdschlüssel, Nummern liegen in
+HA und in der Quarantäne); 800 behandelt „nan“/„inf“ anders als die Integration.
+
+Tests: 183 (neu: 9, `tests/test_pruefung_0114.py`). Gegenproben: sieben Rücknahmen,
+jedes Mal scheitert der passende Test.
+
+## 0.1.13 – 2026-11-26
+
+Code-Prüfung von 0.1.12, acht Befunde. Kein SQL.
+
+- **Attributänderung bei ausgewählten Entitäten wird gespeichert.** Bisher verwarf
+  „Nur-Attribut-Änderungen ignorieren“ auch bei Entitäten mit Attributauswahl jede
+  Meldung mit gleichem Zustand: Beim Thermostat (Zustand bleibt „heat“) kam von
+  20 → 22 → 18 °C nur der erste Sollwert an. Jetzt wird geschrieben, wenn der
+  Attributsatz wirklich neu ist (gleicher Wert, neuer Satz). Ohne Auswahl, mit
+  Hauptschalter aus und bei ungültigem Zustand bleibt es beim Ignorieren.
+- **Voller Puffer flutet das Log nicht mehr und bremst HA nicht.** Bisher eine
+  Warnung je neuer Zeile (bei 1,5 Mio. Zeilen am Tag rund 17 pro Sekunde) und ein
+  Neuaufbau der ganzen Liste (~9 ms je Meldung bei 200.000 Zeilen). Jetzt höchstens
+  eine Meldung pro Minute mit der Zahl der seitdem verworfenen Zeilen und der Summe
+  seit Start; Kürzen in der Liste selbst (< 2 ms). Verworfen wird genau dasselbe wie
+  vorher (Test vergleicht mit der alten Fassung über 3.000 Zufallsfälle).
+- **`quarantaene_wiederholen` nur für Administratoren** (vorher jeder Benutzer, auch
+  mit `auch_alte`).
+- **Merker Attributsatz → DB-Nummer begrenzt** (20.000, dann geleert). Er wuchs bis
+  zum Neustart. Der db-server erkennt jeden Satz am Hash: Nach dem Leeren wird nur
+  nachgeschlagen, nie doppelt angelegt.
+- **Board: leerer Wert `""` bei den ungültigen Werten** lässt sich entfernen und
+  wieder hinzufügen (wurde beim Bereinigen verworfen). Andere Listen bleiben bereinigt.
+- **`regel_setzen`**: verständliche Meldung bei falschem Ja/Nein-Wert.
+- **Arten nur bei Änderung an die DB**: Jede Board-Änderung schickte bisher alle
+  Art-Listen an den db-server.
+- **Labels am Gerät gelten für dessen Entitäten** (Filter, Lücken-Modus, Attribute,
+  Beta-Label). Im aktuellen Beta-Betrieb steht kein in einer Regel genutztes
+  Label an einem Gerät, der Speicherumfang ändert sich also nicht.
+
+Tests: 174 (neu: 15, `tests/test_pruefung_0113.py`). Gegenproben: Jede der neun
+Korrekturen einzeln zurückgenommen, jedes Mal scheitert der passende Test.
+
+## 0.1.12 – 2026-11-26
+
+Board zum Ansehen und Bearbeiten der Regeln. Kein SQL.
+
+- Neuer Sensor „Regeln“ (Diagnose): Zustand = Entitäten nach den Filterregeln,
+  Attribute = alle Regel-Listen, Standards, Zähler, entry_id. Die Attribute stehen
+  nicht im Recorder.
+- Neue Dienste:
+  - `regel_aendern` (nur Administratoren): Werte zu einer Liste hinzufügen oder
+    entfernen. Hinzufügen entfernt die Werte aus den Gegenstücken derselben Art
+    (ein-/ausschließen; Lücken markieren/NULL/verwerfen). Wirkt sofort, ohne Neustart.
+  - `regel_setzen` (nur Administratoren): Standard alles/nichts, Lücken-Standard,
+    Attribute-Hauptschalter.
+  - `regel_erklaeren`: je Entität, ob sie gespeichert wird und welche Regel greift,
+    dazu Lücken-Modus, Attribute, Verdichtungsart, Labels, Bereich, Gerät.
+- Regel-Logik liefert die Begründung mit (`entscheide_grund`); die Entscheidung ist
+  unverändert (Test vergleicht mit der alten Fassung über 24.576 Kombinationen).
+- `frontend/energie-atlas-lzs.js`: Modul-Paket für custom:energie-atlas mit den
+  Modulen lzs-filter, lzs-luecken, lzs-attribute, lzs-pruefen.
+- Beta-Build ersetzt den Domain-Namen auch in `services.yaml`.
+
+Tests: 159 (neu: 11). Gegenproben: ohne Gegenstück-Logik, ohne Admin-Schutz, mit
+Regeln im Recorder, mit vertauschter Regel-Ebene scheitert jeweils der passende Test.
+Das Modul-Paket ist im Browser mit nachgebautem HA geprüft (20 Klickwege, Handy-Breite).
+
+## 0.1.11 – 2026-11-26
+
+Nach dem Härtetest mit allen Entitäten (2.207, ab 25.11. 20:20). Kein SQL.
+
+- Attribute nur noch für ausgewählte Entitäten (neue Optionen unter „Allgemein“:
+  Entitäten, Labels, Muster). Ohne Auswahl werden keine Attribute gespeichert, die
+  Werte selbst wie bisher. Der Schalter „Attribute speichern“ bleibt als
+  Hauptschalter. Bestehende Einträge brauchen keine Umstellung: Die Listen sind
+  leer, also ab dem Update ohne Attribute.
+- Anlass: Im Härtetest entstanden in 21 Stunden 117.757 Attributsätze (56 MB),
+  hochgerechnet rund 20 GB im Jahr. Über 80.000 davon stammten von den
+  Bandbreiten-Sensoren der TP-Link-Switches (Byte-Zähler und Mbps in den
+  Attributen), dazu Sammel-Sensoren wie `ecotracker_api` und
+  `db_server_rohdaten_hka`. Attribute gibt es nur an den Rohdaten (etwa 10 Tage),
+  in Auswertungen wurden sie nicht genutzt.
+
+Tests: 148 (neu: 3). Acht bestehende Attribut-Tests wählen jetzt ausdrücklich alle
+Entitäten aus (`attribute_muster=["*"]`) und prüfen damit die Attribut-Logik wie
+bisher. Gegenprobe: mit dem alten Verhalten scheitern 2 der 3 neuen Tests.
+
+## 0.1.10 – 2026-11-25
+
+Audit Runde 5, Befund 4, 5 und 7. SQL 008 (Schema-Version 8).
+**Reihenfolge: erst 0.1.10 in HA, dann 008 einspielen.**
+
+- Befund 4 (SQL 008): `lzs_aufraeumen` vergleicht je Raster und Entität auch den
+  letzten Text. Eine nachträgliche Textzeile in einem schon verdichteten Raster fiel
+  vorher nicht auf, und die Rohzeile wurde trotzdem gelöscht. Text in der Stufe, aber
+  nicht in der Quelle, gilt als unvollständige Quelle („NICHT nachrechnen“).
+- Befund 7 (SQL 008): `ltss_kompat`-Grenzen 10 und 30 Tage auf volle Stunden;
+  vorher überlappten an jeder Grenze ein Raster und feinere Werte. Die View hat jetzt
+  offiziell die vierte Spalte `attributes` (Attributsatz der Rohzeile), die auf dem
+  db-server in `lzs_test` schon nachträglich ergänzt war, aber in keinem Skript stand.
+  Die erste Fassung von 008 scheiterte dort mit „cannot drop columns from view“.
+- Befund 5: Lieferung mit Datenfehler wird nach dem Sichern in der Quarantäne
+  halbiert, bis nur fehlerhafte Datensätze übrig sind (höchstens 32 Aufrufe; lehnt
+  die DB alles ab, bleibt sie ganz). Der Dienst halbiert genauso, neues Ergebnisfeld
+  `zeilen_mit_datenfehler`.
+- Befund 6 (Laufzeit des Einzelabgleichs) bleibt offen: erst messen. Einfaches
+  Aufteilen würde den Abgleich mehrfach gleicher Datensätze brechen.
+
+Tests: 145 (neu: 4 Halbieren, 5 Textvergleich, 5 ltss_kompat).
+Gegenproben: Prüffunktion aus 007 → 3 Text-Tests scheitern; View aus 003 → beide
+Grenz-Tests scheitern; ohne Halbieren beim Senden, ohne Zusammenlassen, ohne
+Aufrufgrenze → jeweils ein Test scheitert.
+
+## 0.1.9 – 2026-11-25
+
+Audit Runde 5, Befund 3. Kein SQL, Schema bleibt 7.
+
+- `ausfall_seit`: Eine Lieferung mit älteren Daten (z. B. aus der Quarantäne), die nach
+  einer neueren ankommt, beendete einen laufenden Ausfall. Jetzt beendet ein gültiger
+  Wert den Ausfall nur, wenn er nach dessen Beginn liegt. Betraf nur die Anzeige
+  (`aktuell`) und den Startbestand-Vergleich, keine Messdaten.
+- Testattrappe `FalscheDB` verhält sich gleich.
+
+Tests: 131 (neu: 3 PostgreSQL-Tests in `test_ausfall_reihenfolge_pg.py`).
+Gegenprobe gegen 0.1.8: 2 der 3 neuen Tests scheitern (der dritte prüft, dass ein
+neuerer Wert den Ausfall weiterhin beendet).
+
+## 0.1.8 – 2026-11-25
+
+Audit Runde 5, Befund 2 (Details: `AUDIT-0.1.8.md`). Kein SQL, Schema bleibt 7.
+
+- Beenden über `FINAL_WRITE` (HA-Stopp): Timer und Listener liefen weiter, weil HA
+  den Eintrag beim Stopp nicht entlädt. Ein Takt nach dem letzten Versuch konnte
+  (a) den schon gesicherten Puffer mit neuer ID liefern, sodass er beim nächsten
+  Start doppelt kam, oder (b) beim Bestätigen einer Nachlieferung die Sicherung
+  ohne Puffer überschreiben, sodass Werte verloren gingen. Jetzt: abmelden; ab dem
+  letzten Versuch liefert kein Takt mehr, auch nicht einer, der den Lock schon hält
+  (Hinweis ChatGPT); jede Sicherung danach ist voll; am Ende wird immer gesichert,
+  damit eine ältere Sicherung nicht stehen bleibt.
+
+Tests: 128 (27 Logik, 63 HA-Integration, 6 Beenden, 27 PostgreSQL, 5 Prüffunktion).
+Gegenproben: jeder der vier Teile einzeln entfernt → mindestens ein Test scheitert;
+gegen 0.1.7 scheitern 4 der 6 Beenden-Tests.
+
+## 0.1.7 – 2026-11-25
+
+Nach Audit Runde 5 (Claude, Details: `AUDIT-0.1.6-claude.md`, Antwort: `AUDIT-0.1.7.md`).
+Nur Befund 1; Befund 2 und 3 folgen einzeln.
+
+- Quarantäne mit `auch_alte`: Lieferungen mit Daten vor der Rohdatengrenze
+  (Mitternacht UTC vor 10 Tagen) werden nicht mehr in `messung` geschrieben, sondern
+  bleiben gesperrt in der Quarantäne (Ergebnis `gesperrt`). Vorher konnte das
+  empfohlene Nachrechnen danach die Stufenwerte aller Entitäten des Tages löschen,
+  bis in stufe_60 – auf dem db-server nachgewiesen (`991_pruefung_runde5.sql`).
+- SQL 007 (neu, Schema-Version 7): `lzs_aufraeumen` empfiehlt Nachrechnen nur noch,
+  wenn die Quelle den Tag vollständig enthält. Enthält die Stufe Werte, die in der
+  Quelle fehlen, sagt die Meldung „NICHT nachrechnen“.
+- README: Abschnitt „Zu alte Daten“ und Aufräum-Meldung korrigiert.
+- Integration akzeptiert Schema-Version 4 bis 7. **Reihenfolge: erst 0.1.7 in HA,
+  dann 007 einspielen** (0.1.6 lehnt Version 7 ab).
+
+Tests: 122 (27 Logik, 63 HA-Integration, 27 PostgreSQL, 5 Prüffunktion auf
+PostgreSQL), Gegenproben: Sperre entfernt → 3 HA-Tests scheitern; Prüffunktion aus
+006 statt 007 → 3 PostgreSQL-Tests scheitern.
+
+## 0.1.6 – 2026-11-24
+
+Nach dem vierten Audit (Details: `AUDIT-0.1.6.md`).
+
+- Attribut-Rettung bei vollem Puffer: Wurden mehrere Attributsätze einer Entität
+  verworfen (A → B → C), bekam die verbleibende Zeile A statt C. Jetzt gilt der
+  jeweils zuletzt gültige Satz.
+- Quarantäne-Abgleich vergleicht auch den Attributsatz.
+- SQL 006 erneuert (nochmals einspielen): `lzs_aufraeumen` vergleicht jedes Raster
+  jeder Entität statt Tagessummen; ein fehlendes Raster bei A kann kein
+  überzähliges bei B mehr ausgleichen. Die Fehlermeldung nennt Entität und Raster.
+
+Tests: 114, alle bestanden, mit Gegenproben. Selbsttest 990 um Prüfung 17
+(Ausgleich zwischen Entitäten) erweitert.
+
+## 0.1.5 – 2026-11-24
+
+Nach dem dritten Audit (Details: `AUDIT-0.1.5.md`).
+
+- Wiederhergestellte Daten wurden beim Start sofort aus dem Speicher gelöscht; ein
+  Absturz vor der ersten Lieferung verlor sie. Jetzt werden sie beim Start zu
+  Lieferungen mit fester ID und bleiben gespeichert, bis jede bestätigt ist.
+  Startbestand erst danach.
+- Quarantäne: Erkennung schon vorhandener Daten prüft jeden Datensatz (Entität, Zeit,
+  Wert, Text, Anzahl) statt nur der ersten Zeile; fehlt ein Teil, wird nur dieser
+  geliefert.
+- SQL 006 erneuert (nochmals einspielen): `lzs_aufraeumen` löscht nur Tage, deren
+  Werte- und Rasteranzahl die nächste Stufe vollständig enthält; der Wasserstand
+  allein konnte ältere, nie verdichtete Bereiche verdecken. Abweichung → nichts
+  gelöscht, Job meldet Fehler mit Befehl zum Nachrechnen.
+- `system_zustand` ohne internen TimescaleDB-Katalog (nur öffentliche Views).
+- SSL „bevorzugt“ fällt nur noch bei ausdrücklicher Ablehnung durch den Server auf
+  unverschlüsselt zurück, nicht bei Störungen im TLS-Aufbau.
+
+Tests: 112, alle bestanden; jede Korrektur mit Gegenprobe. Selbsttest 990 um
+Prüfung 16 (Lücke unter dem Wasserstand) erweitert.
+
+## 0.1.4 – 2026-11-24
+
+Nach dem zweiten Audit (Details: `AUDIT-0.1.4.md`).
+
+Fehler behoben:
+- Puffer ging verloren, wenn HA bei nicht erreichbarer DB beendet oder die
+  Integration entladen wurde. Jetzt: begrenzter letzter Versuch, Rest gesichert und
+  beim Start nachgeliefert; offene Lieferung behält ihre ID.
+- Abbruch mitten in der Registrierung (Zeitlimit beim Beenden) verlor die Zeilen.
+- Startbestand beendete einen laufenden Ausfall nicht, wenn derselbe Wert zurückkam.
+- Startbestand wurde bei DB-Ausfall nicht wiederholt.
+- Erster Zustand einer Entität als Ausfall erschien nicht in `aktuell`.
+- Zu alte Lieferungen (Daten älter als 8 Tage) wurden blind gesendet. Jetzt
+  Quarantäne; der Dienst erkennt schon vorhandene Daten auch ohne Lieferprotokoll,
+  sendet alte nur mit `auch_alte: true`.
+- Blockierender Aufruf beim Verbindungsaufbau (SSL-Kontext jetzt vorab gebaut).
+  Neue Einstellung „Verschlüsselung (SSL)“: bevorzugt (Standard), erzwungen, aus.
+
+SQL `006_aufraeumen_sicher.sql` (Schema-Version 6, optional aber empfohlen):
+- Löschen erst nach Verdichtung statt starr nach Alter; Fenster 9/29/60 Tage.
+- Kompression `stufe_15` nach 10 statt 7 Tagen (Fenster darf nicht in Komprimiertes).
+- Tagesgrenzen in Berliner Zeit (`tag_ende`), auch in 810.
+- Fester Suchpfad mit `pg_temp` für SECURITY-DEFINER-Funktionen.
+- `werte()` lehnt unbekannte Stufe ab.
+- `system_zustand` nur noch mit Jobs dieses Schemas.
+- Neue View `verdichtung_rueckstand`, in HA als Attribut sichtbar.
+- 005/006 brechen ab, wenn das Schema nicht mit 001–004 eingerichtet ist (sonst
+  landeten Funktionen in `public`).
+- `system_zustand` mit fest eingesetztem Schemanamen; Verdichtungs-Jobs werden
+  über `mat_hypertable_id` zugeordnet (2.32 zeigt sie unter dem Stufennamen).
+
+Selbsttest auf dem db-server (TimescaleDB 2.32.1): OK 1–15.
+
+Tests: 105, alle bestanden; jede Korrektur mit Gegenprobe.
+
+## 0.1.3 – 2026-11-23
+
+Wartungsversion nach den Code-Audits (Details: `AUDIT-0.1.3.md`).
+
+Fehler behoben:
+- Eine Lieferung mit Datenfehler (z. B. Null-Zeichen in einem Zustand) blockierte
+  alle weiteren Daten. Jetzt: Null-Zeichen werden entfernt, Datenfehler gehen nach
+  drei Versuchen in eine dauerhafte Quarantäne, neue Daten laufen weiter. Dienst
+  `quarantaene_wiederholen` liefert nach, Sensor „Quarantäne“ zeigt den Stand.
+- Attributsätze konnten bei vollem Puffer verloren gehen.
+- Bei vollem Puffer galten alle „letzter Wert“-Entitäten (z. B. Schalter) als Zähler.
+  Jetzt zählt nur die `state_class`; Ausfall-Markierungen haben ebenfalls Vorrang.
+- Eigene Diagnose-Entitäten konnten im Beta-Label-Modus mitgeschrieben werden.
+- Unbekannter Beta-Modus schrieb alles statt nichts.
+- „Gespeicherte Entitäten“ zeigte die Filterregeln statt der tatsächlich
+  geschriebenen Entitäten.
+- Nach einer Aufzeichnungspause konnten verspätete Lücken markiert werden.
+- Fehler beim Start ließen die DB-Verbindung offen und HA versuchte es nicht erneut.
+- Reconfigure aktualisierte die eindeutige ID nicht; gleiche Verbindung in anderer
+  Schreibweise konnte doppelt angelegt werden.
+- Schema-Version wurde über den Suchpfad gelesen (konnte von `public` verdeckt werden).
+- UI-Art (Mittel/letzter) galt nicht für Entitäten, die erst danach registriert wurden.
+- Mengen in Attributen erzeugten bei jedem Neustart einen neuen Attributsatz.
+
+Neu:
+- Startsperre nach HA-Start (Standard 60 s, einstellbar): ungültige Werte beim
+  Hochfahren werden still verworfen, gültige immer geschrieben.
+- Startbestand: Werte, die sich während einer HA-Pause geändert haben, werden mit
+  echtem Zeitstempel nachgetragen.
+- Wartezeit nach Fehlern (5 s bis 5 min), kein Log-Fluten.
+- Zusätzliche Lieferkontrolle von Entitätszuordnung und Zeitstempeln.
+- Neue Entitäten und Attributsätze werden gesammelt in einem DB-Aufruf registriert.
+- Optionales SQL-Skript `005_ausfall.sql`: `letzter_wert.ausfall_seit` zeigt laufende
+  Ausfälle. Ohne 005 läuft die Integration mit Schema 4 weiter.
+- Debug-Log nennt die Entität bei verworfenen und markierten Werten.
+- Warnung bei Einheitenwechsel einer Entität.
+- Vollständige englische Übersetzung, Manifest-URLs, `asyncpg>=0.31.0`.
+
+Tests: 88 ausgeführt und bestanden, davon 18 gegen ein echtes PostgreSQL.
+
+## 0.1.2 – 2026-11-23
+
+- Beta-Modus wird in der Oberfläche lesbar angezeigt statt als technischer Wert.
+- `ltss_kompat` liefert exakt die Spalten der bisherigen `ltss_alle`
+  (`time, entity_id, state`), damit sie beim Umschalten 1:1 ersetzt werden kann.
+- Neu: `800_uebernahme_ltss.sql` und `810_vergleich_ltss.sql`. Probelauf auf dem
+  db-server: 17 Mio. Rohzeilen, Archiv seit 2019, 295 Zähler ohne Abweichung;
+  11 GB in LTSS entsprechen 461 MB in lzs.
+- Lasttest mit allen Entitäten: ca. 1.000 Zeilen/min in 12–17 Lieferungen pro
+  Minute, keine Abweichung, kein echter Wertwechsel verloren (LTSS schreibt
+  zusätzlich reine Attributänderungen).
+
+## 0.1.1 – 2026-11-23
+
+Ergebnisse der Phase 0 auf dem db-server (TimescaleDB 2.32.1):
+- Alle Skripte laufen durch, Stufen rechnen exakt, Ausfälle zählen nicht mit.
+- Fix: Grenze Archiv/Stufen in `werte()` und `ltss_kompat` verglich den
+  Raster-Anfang; die erste Stunde und der erste Tag nach `start_neu` fielen
+  heraus. Jetzt zählt ein Stufen-Raster, sobald sein Ende nach `start_neu`
+  liegt, ein Archiv-Raster nur, wenn es vorher endet. `start_neu` wird auf die
+  volle Stunde gesetzt.
+- Fix: Kompression der Stufen und von `archiv_tag` ausdrücklich nach Entität
+  segmentiert (2.32 wählt sonst keine Segmentierung).
+- Fix: Integration verbindet mit `search_path = <schema>, public`, damit die
+  Timescale-Funktionen erreichbar sind.
+- Neu: `990_selbsttest.sql` für Wegwerf-Schemas.
+
+## 0.1.0 – 2026-11-23 (ungetestet)
+
+Erste Fassung nach dem Konzept.
+
+- SQL: Register mit Nummern, Rohtabelle mit Tages-Chunks und Kompression nach
+  1 Tag, Stufen 15 min / 60 min / Tag als Continuous Aggregates (Summe, Anzahl,
+  letzter Wert), Archiv für Altdaten, Lieferprotokoll, Abfragefunktion
+  `werte()`, Kompatibilitäts-View, getrennte Writer-/Reader-User.
+- Integration: Filter-UI (Entität, Label, Gerät, Bereich, Domain, Muster) mit
+  fester Rangfolge und Wirkung ohne Neustart, drei Modi für ungültige Werte,
+  Art pro Entität, gebündelte Lieferung mit Anzahl- und Summenkontrolle und
+  Schutz vor Doppelschreiben, Puffergrenze mit Vorrang für Zähler,
+  Diagnose-Sensoren und Diagnose-Download.
+- Beta: Build-Skript, eigene Domain und eigenes Schema, Steuerentitäten.
+
+Eigene Diagnose- und Steuerentitäten werden nie gespeichert (keine Rückkopplung).
+
+Getestet: 20 Logik-Tests plus 19 Integrationstests in einer echten
+HA-Testinstanz (2026.2.3) mit nachgebildetem db-server – Filter und Rangfolge,
+Labels ohne Neustart, alle drei Ausfallmodi, Attribute nur bei Änderung,
+DB-Ausfall mit Nachlieferung, verlorene Bestätigung ohne Doppelschreiben,
+Summen-/Zählerabweichung ohne Commit, Puffergrenze mit Zählervorrang,
+Config- und Options-Flow. Beta-Build mit Steuerentitäten separat geprüft.
+
+Nicht getestet: SQL-Skripte gegen eine echte TimescaleDB (Phase 0 auf dem
+db-server).

@@ -1,0 +1,151 @@
+quarantaene_wiederholen:
+  fields:
+    auch_alte:
+      default: false
+      selector:
+        boolean:
+
+regel_aendern:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    liste:
+      required: true
+      selector:
+        select:
+          options:
+            - inc_entities
+            - inc_labels
+            - inc_devices
+            - inc_areas
+            - inc_domains
+            - inc_globs
+            - exc_entities
+            - exc_labels
+            - exc_devices
+            - exc_areas
+            - exc_domains
+            - exc_globs
+            - markieren_entitaeten
+            - markieren_labels
+            - null_entitaeten
+            - null_labels
+            - verwerfen_entitaeten
+            - verwerfen_labels
+            - ungueltige_werte
+            - attribute_entitaeten
+            - attribute_labels
+            - attribute_muster
+            - fehler_ausnahmen
+            - immer_senden
+            - nie_senden
+    aktion:
+      required: true
+      selector:
+        select:
+          options:
+            - hinzufuegen
+            - entfernen
+    werte:
+      required: true
+      selector:
+        text:
+          multiple: true
+
+regel_setzen:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    feld:
+      required: true
+      selector:
+        select:
+          options:
+            - standard
+            - ungueltig_modus
+            - attribute_speichern
+    wert:
+      required: true
+      selector:
+        text:
+
+regel_erklaeren:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    entity_id:
+      required: true
+      selector:
+        entity:
+          multiple: true
+
+profil_setzen:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    profil:
+      required: true
+      example: '{"name": "Growatt nachts", "prio": 20, "art": "sperre", "was": "fehler", "wann": {"typ": "fenster", "beginn": {"bezug": "untergang", "versatz": -30}, "ende": {"bezug": "aufgang", "versatz": 60}}, "ziele": ["sensor.growatt_*"]}'
+      selector:
+        object:
+
+profil_loeschen:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    id:
+      required: true
+      selector:
+        text:
+
+profil_ziel:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    id:
+      required: true
+      selector:
+        text:
+    aktion:
+      required: true
+      selector:
+        select:
+          options:
+            - hinzufuegen
+            - entfernen
+    werte:
+      required: true
+      selector:
+        text:
+          multiple: true
+
+profil_pruefen:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    ziel:
+      selector:
+        text:
+    profil_id:
+      selector:
+        text:
+    liste:
+      selector:
+        select:
+          options:
+            - immer_senden
+            - nie_senden

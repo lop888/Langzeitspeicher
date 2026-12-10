@@ -1,0 +1,15 @@
+{
+  "domain": "lzs",
+  "name": "Langzeitspeicher",
+  "codeowners": ["@lop888"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/lop888/langzeitspeicher",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/lop888/langzeitspeicher/issues",
+  "requirements": [
+    "asyncpg>=0.31.0"
+  ],
+  "version": "0.1.33"
+}

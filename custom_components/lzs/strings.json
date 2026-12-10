@@ -1,0 +1,339 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Langzeitspeicher einrichten",
+        "description": "Verbindung zum db-server. Vorher müssen dort die SQL-Skripte 001–004 für dieses Schema eingespielt sein. Direkt auf Port 5432 verbinden, nicht über PgBouncer.",
+        "data": {
+          "host": "Server",
+          "port": "Port",
+          "database": "Datenbank",
+          "schema": "Schema",
+          "username": "Benutzer (Writer)",
+          "password": "Passwort",
+          "ssl": "Verschlüsselung (SSL)"
+        }
+      },
+      "reconfigure": {
+        "title": "Verbindung ändern",
+        "data": {
+          "host": "Server",
+          "port": "Port",
+          "username": "Benutzer (Writer)",
+          "password": "Passwort",
+          "ssl": "Verschlüsselung (SSL)"
+        }
+      }
+    },
+    "error": {
+      "keine_verbindung": "Keine Verbindung zum db-server (Server, Port, Benutzer oder Passwort prüfen).",
+      "schema": "Schema fehlt oder hat die falsche Version. SQL-Skripte 001–004 auf dem db-server einspielen.",
+      "schema_name": "Ungültiger Schemaname: nur Kleinbuchstaben, Ziffern und Unterstrich, z. B. lzs oder lzs_test.",
+      "port": "Ungültiger Port (1–65535)."
+    },
+    "abort": {
+      "already_configured": "Diese Verbindung ist bereits eingerichtet.",
+      "reconfigure_successful": "Verbindung geändert."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Langzeitspeicher",
+        "menu_options": {
+          "einschliessen": "Einschließen",
+          "ausschliessen": "Ausschließen",
+          "ungueltig": "Ungültige Werte",
+          "art": "Art (Mittelwert / letzter Wert)",
+          "allgemein": "Allgemein",
+          "vorschau": "Vorschau",
+          "beta": "Beta-Steuerung"
+        }
+      },
+      "einschliessen": {
+        "title": "Einschließen",
+        "description": "Rangfolge: einzelne Entität vor Label/Gerät/Bereich vor Domain/Glob vor Standard. Ausschluss gewinnt auf gleicher Ebene.",
+        "data": {
+          "inc_entities": "Entitäten",
+          "inc_labels": "Labels",
+          "inc_devices": "Geräte",
+          "inc_areas": "Bereiche",
+          "inc_domains": "Domains (z. B. sensor)",
+          "inc_globs": "Muster (z. B. sensor.*_energie)",
+          "standard": "Standard für alles ohne passende Regel"
+        }
+      },
+      "ausschliessen": {
+        "title": "Ausschließen",
+        "description": "Rangfolge: einzelne Entität vor Label/Gerät/Bereich vor Domain/Glob vor Standard. Ausschluss gewinnt auf gleicher Ebene.",
+        "data": {
+          "exc_entities": "Entitäten",
+          "exc_labels": "Labels",
+          "exc_devices": "Geräte",
+          "exc_areas": "Bereiche",
+          "exc_domains": "Domains (z. B. update)",
+          "exc_globs": "Muster (z. B. sensor.*_rssi)"
+        }
+      },
+      "ungueltig": {
+        "title": "Ungültige Werte",
+        "description": "Verwerfen: wird nicht geschrieben. NULL: jeder ungültige Wert als Lücke. Übergang markieren: nur der erste ungültige Wert nach einem gültigen als Lücke. Überschreibungen pro Entität gehen vor Labels, Labels vor dem Standard.",
+        "data": {
+          "ungueltige_werte": "Als ungültig gelten",
+          "ungueltig_modus": "Standard",
+          "markieren_entitaeten": "Übergang markieren: Entitäten",
+          "markieren_labels": "Übergang markieren: Labels",
+          "null_entitaeten": "Als NULL schreiben: Entitäten",
+          "null_labels": "Als NULL schreiben: Labels",
+          "verwerfen_entitaeten": "Verwerfen: Entitäten",
+          "verwerfen_labels": "Verwerfen: Labels",
+          "fehler_ausnahmen": "Ausfall-Liste: ausblenden (Muster)"
+        },
+        "data_description": {
+          "fehler_ausnahmen": "Für diese Sensoren werden keine Fehler-Entitäten geschrieben (z. B. sensor.gw3000a_*), etwa weil sie nur durch ihr Abfrage- oder Sendeintervall kurz ungültig werden. Schon gespeicherte bleiben in der Ausfall-Liste ausgeblendet. Platzhalter nur *."
+        }
+      },
+      "art": {
+        "title": "Art der Verdichtung",
+        "description": "Zähler (state_class total/total_increasing) und Schalter bekommen automatisch „letzter Wert“, alles andere den Mittelwert. Hier lässt sich das je Entität festlegen, z. B. Windrichtung.",
+        "data": {
+          "art_letzter": "Immer letzter Wert",
+          "art_mittel": "Immer Mittelwert"
+        }
+      },
+      "allgemein": {
+        "title": "Allgemein",
+        "data": {
+          "nur_attribute_ignorieren": "Reine Attributänderungen ignorieren",
+          "attribute_speichern": "Attribute speichern (nur für die unten ausgewählten, nur bei Änderung)",
+          "intervall": "Lieferintervall",
+          "puffer_max": "Puffer maximal (Zeilen)",
+          "warteschlange_mb": "Warteschlange auf der HA-Platte bei DB-Ausfall (MB)",
+          "startsperre": "Startsperre nach HA-Start",
+          "fehler_entitaeten": "Fehler-Entitäten schreiben",
+          "attribute_entitaeten": "Attribute für diese Entitäten",
+          "attribute_labels": "Attribute für Entitäten mit diesen Labels",
+          "attribute_muster": "Attribute für diese Muster (z. B. climate.*)",
+          "logbuch_aktiv": "Index-Gedächtnis (Logbuch) führen",
+          "logbuch_db": "Datenbank für das Logbuch"
+        },
+        "data_description": {
+          "startsperre": "So lange nach dem vollständigen Start von HA werden ungültige Werte (unknown/unavailable) still verworfen und nicht als Lücke markiert. Gültige Werte werden immer geschrieben. 0 = aus.",
+          "fehler_entitaeten": "Fällt ein Sensor aus (unknown, unavailable …), wird daneben unter <entity_id>#f1g ein Fehlercode gespeichert (1 unknown, 2 unavailable, 3 sonstiger ungültiger Wert, 0 wieder gültig). Der Sensor selbst bleibt sauber. Wirkt erst ab Schema 13 (SQL 013), das diese Einträge roh behält.",
+          "attribute_entitaeten": "Ohne Auswahl werden keine Attribute gespeichert, nur die Werte. Sinnvoll für Einstellungen ohne eigenen Sensor (Thermostat-Sollwert, Rollladenposition). Attribute gibt es nur an den Rohdaten, also etwa 10 Tage.",
+          "logbuch_aktiv": "Hält Änderungen am Index fest (Einheit, device_class, state_class, Art, Umbenennen, Entfernen, neu aufgenommen) – in einer eigenen Datenbank, nie verdichtet. Die Messdaten-DB bleibt unberührt.",
+          "logbuch_db": "Eigene Datenbank auf demselben Server, Schema wie oben. Tabellen einmalig mit logbuch_001_einrichten.sql anlegen."
+        }
+      },
+      "vorschau": {
+        "title": "Vorschau",
+        "description": "Mit den aktuellen Filterregeln werden **{gespeichert} von {gesamt}** Entitäten gespeichert (eigene Diagnose-Entitäten nie).\n\n{beta}Nicht gespeichert (Auszug):\n{nicht_liste}"
+      },
+      "beta": {
+        "title": "Beta-Steuerung",
+        "data": {
+          "beta_aktiv": "Schreiben aktiv",
+          "beta_modus": "Modus",
+          "beta_label": "Test-Label",
+          "beta_fenster_start": "Fenster Start (Minute der Stunde)",
+          "beta_fenster_laenge": "Fenster Länge"
+        }
+      }
+    },
+    "error": {
+      "art_doppelt": "Eine Entität kann nicht gleichzeitig „letzter Wert“ und „Mittelwert“ sein.",
+      "ungueltig_doppelt": "Eine Entität oder ein Label kann nur einen Umgang mit ungültigen Werten haben (markieren, NULL oder verwerfen).",
+      "logbuch_db_ungueltig": "Ungültiger Datenbankname (nur a–z, 0–9, _).",
+      "ausnahme_ungueltig": "Ungültiges Muster: Form domain.objekt, nur Kleinbuchstaben, Ziffern, _ und * (z. B. sensor.gw3000a_*)."
+    }
+  },
+  "selector": {
+    "standard": {
+      "options": {
+        "alles": "Alles speichern",
+        "nichts": "Nichts speichern"
+      }
+    },
+    "modus": {
+      "options": {
+        "verwerfen": "Verwerfen",
+        "null": "Als NULL schreiben",
+        "uebergang": "Übergang markieren"
+      }
+    },
+    "beta_modus": {
+      "options": {
+        "nur_label": "Nur Entitäten mit Test-Label",
+        "zeitfenster": "Alles im Zeitfenster",
+        "durchgehend": "Alles durchgehend"
+      }
+    },
+    "ssl": {
+      "options": {
+        "bevorzugt": "Bevorzugt (wenn der Server es kann)",
+        "erzwungen": "Erzwungen",
+        "aus": "Aus"
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "beta_modus": {
+        "name": "Beta Modus",
+        "state": {
+          "nur_label": "Nur Entitäten mit Test-Label",
+          "zeitfenster": "Alles im Zeitfenster",
+          "durchgehend": "Alles durchgehend"
+        }
+      }
+    }
+  },
+  "services": {
+    "quarantaene_wiederholen": {
+      "name": "Quarantäne erneut liefern",
+      "description": "Sendet Lieferungen, die wegen Datenfehlern beiseitegelegt wurden, erneut an die Datenbank. Bereits angekommene werden nicht doppelt geschrieben.",
+      "fields": {
+        "auch_alte": {
+          "name": "Auch alte Lieferungen",
+          "description": "Auch Lieferungen mit Daten älter als 8 Tage senden. Danach müssen die Stufen für diesen Zeitraum auf dem db-server nachgerechnet werden (README, Abschnitt Quarantäne)."
+        }
+      }
+    },
+    "regel_aendern": {
+      "name": "Regel ändern",
+      "description": "Fügt Werte zu einer Regel-Liste hinzu oder entfernt sie (nur Administratoren). Hinzufügen entfernt die Werte aus den Gegenstücken derselben Art.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "liste": {
+          "name": "Liste",
+          "description": "Welche Regel-Liste."
+        },
+        "aktion": {
+          "name": "Aktion",
+          "description": "hinzufuegen oder entfernen"
+        },
+        "werte": {
+          "name": "Werte",
+          "description": "Entitäten, Label-IDs, Geräte-IDs, Bereich-IDs, Domains, Muster oder ungültige Werte."
+        }
+      }
+    },
+    "regel_setzen": {
+      "name": "Regel setzen",
+      "description": "Setzt einen Einzelwert: standard (alles/nichts), ungueltig_modus (verwerfen/null/uebergang) oder attribute_speichern (true/false). Nur Administratoren.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "feld": {
+          "name": "Feld",
+          "description": "Welcher Wert."
+        },
+        "wert": {
+          "name": "Wert",
+          "description": "Neuer Wert."
+        }
+      }
+    },
+    "regel_erklaeren": {
+      "name": "Regel erklären",
+      "description": "Antwortet je Entität: wird sie gespeichert, welche Regel greift, Lücken-Modus, Attribute.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "entity_id": {
+          "name": "Entitäten",
+          "description": "Eine oder mehrere Entitäten."
+        }
+      }
+    },
+    "profil_setzen": {
+      "name": "Profil setzen",
+      "description": "Legt ein Profil an oder ändert es (ohne id: neu). Prio 1 = höchste, jede Prio nur einmal.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "profil": {
+          "name": "Profil",
+          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+        }
+      }
+    },
+    "profil_loeschen": {
+      "name": "Profil löschen",
+      "description": "Löscht ein Profil.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "id": {
+          "name": "Profil-ID",
+          "description": "id des Profils"
+        }
+      }
+    },
+    "profil_ziel": {
+      "name": "Profil: Ziele ändern",
+      "description": "Entitäten oder Muster (nur *) zu einem Profil hinzufügen oder entfernen.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "id": {
+          "name": "Profil-ID",
+          "description": "id des Profils"
+        },
+        "aktion": {
+          "name": "Aktion",
+          "description": "hinzufuegen oder entfernen"
+        },
+        "werte": {
+          "name": "Ziele",
+          "description": "entity_ids oder Muster"
+        }
+      }
+    },
+    "profil_pruefen": {
+      "name": "Profil: Ziel prüfen",
+      "description": "Vor dem Eintragen: was trifft das Ziel, wo steckt es schon, welche Prios sind frei.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "ziel": {
+          "name": "Ziel",
+          "description": "entity_id oder Muster"
+        },
+        "profil_id": {
+          "name": "Profil-ID",
+          "description": "Profil, in das eingetragen werden soll"
+        },
+        "liste": {
+          "name": "Liste",
+          "description": "immer_senden oder nie_senden"
+        }
+      }
+    }
+  },
+  "issues": {
+    "schema_start": {
+      "title": "{titel}: Datenbank-Schema passt nicht – nichts wird gespeichert",
+      "description": "Die Integration wurde nicht geladen, weil das Schema **{schema}** auf dem db-server nicht zu dieser Version passt.\n\n{meldung}\n\nDiese Version kann Schema-Versionen {unterstuetzt}. Fehlende SQL-Skripte einspielen bzw. die Integration aktualisieren und sie danach neu laden. Bis dahin werden keine Werte gespeichert."
+    },
+    "schema_angehalten": {
+      "title": "{titel}: Datenbank-Schema passt nicht mehr – Lieferung angehalten",
+      "description": "Im laufenden Betrieb wurde festgestellt, dass das Schema **{schema}** nicht mehr zu dieser Version passt. Es wird nichts mehr in die Datenbank geschrieben; neue Werte bleiben im Puffer (Sensor „Puffer“).\n\n{meldung}\n\nDiese Version kann Schema-Versionen {unterstuetzt}. Passt das Schema wieder, läuft die Lieferung von selbst weiter (Prüfung alle 10 Minuten) und diese Meldung verschwindet."
+    }
+  }
+}

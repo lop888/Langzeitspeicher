@@ -1,0 +1,261 @@
+"""Diagnose-Sensoren fürs Server-Board."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import (
+    BETA, DOMAIN, SCHEMA_VERSION_MAX, SCHEMA_VERSION_MIN, VERSION, VERSION_ERSTELLT,
+)
+from .const import LISTEN_EDITIERBAR, OPT_BETA_LABEL, OPT_BETA_MODE, WERTE_SETZBAR
+from .entity import LzsEntitaet
+from .schreiber import Schreiber
+
+
+@dataclass(frozen=True, kw_only=True)
+class LzsSensorBeschreibung(SensorEntityDescription):
+    wert: Callable[[Schreiber], Any]
+    attribute: Callable[[Schreiber], dict] | None = None
+
+
+SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
+    LzsSensorBeschreibung(
+        key="version", name="Version",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        wert=lambda s: VERSION,
+        attribute=lambda s: {
+            "erstellt": VERSION_ERSTELLT,
+            "kanal": "beta" if BETA else "stabil",
+            "schema_version": s.db.schema_info.get("version"),
+            "schema_skript": s.db.schema_info.get("skript"),
+            "schema_erstellt": s.db.schema_info.get("erstellt"),
+            "schema_eingespielt": s.db.schema_info.get("eingespielt"),
+            "schema_unterstuetzt": f"{SCHEMA_VERSION_MIN}-{SCHEMA_VERSION_MAX}",
+        },
+    ),
+    LzsSensorBeschreibung(
+        # 0.1.30: ok | zu_alt | zu_neu | unvollstaendig | fehlt | leer – alles außer ok
+        # (0.1.33 dazu: offline – beim Start kein db-server, es wird gepuffert)
+        # heißt: Lieferung angehalten, Werte bleiben im Puffer
+        key="schema_status", name="Schema-Status",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        wert=lambda s: s.schema_stand["status"],
+        attribute=lambda s: {
+            "liefern_angehalten": s.schema_sperre is not None or s.offline,
+            "schema_version": s.db.version,
+            "schema_version_server": getattr(s.db, "version_server", None),
+            "schema_unterstuetzt": f"{SCHEMA_VERSION_MIN}-{SCHEMA_VERSION_MAX}",
+            "fehlt": s.schema_stand.get("fehlt") or [],
+            "meldung": s.schema_stand.get("meldung"),
+            "hinweis": s.schema_stand.get("hinweis"),
+            "sql_843": getattr(s.db, "mit_ausnahmen", None),
+            "geprueft": s.schema_stand["geprueft"].isoformat() if s.schema_stand.get("geprueft") else None,
+        },
+    ),
+    LzsSensorBeschreibung(
+        key="letzte_lieferung", name="Letzte Lieferung",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        wert=lambda s: s.stats["letzte_lieferung"],
+    ),
+    LzsSensorBeschreibung(
+        key="puffer", name="Puffer", native_unit_of_measurement="Zeilen",
+        state_class=SensorStateClass.MEASUREMENT,
+        wert=lambda s: s.puffer_laenge,
+        attribute=lambda s: {"offene_lieferung": str(s.offen.id) if s.offen else None,
+                             "versuche": s.offen.versuche if s.offen else 0},
+    ),
+    LzsSensorBeschreibung(
+        # 0.1.31: alles noch nicht Gelieferte (Speicher + Platte); Attribute zur Platte
+        key="warteschlange", name="Werte in Warteschlange", native_unit_of_measurement="Zeilen",
+        state_class=SensorStateClass.MEASUREMENT,
+        wert=lambda s: s.puffer_laenge,
+        attribute=lambda s: {
+            "davon_zaehler": s.warteschlange.zaehler + sum(1 for z in s.puffer if z.wichtig),
+            "auf_platte_zeilen": s.warteschlange.zeilen,
+            "auf_platte_mb": round(s.warteschlange.groesse / 1048576, 2),
+            "pakete": len(s.warteschlange.pakete),
+            "grenze_mb": s.opt.get("warteschlange_mb"),
+            "aeltester_wert": (s.warteschlange.aeltester.isoformat()
+                               if s.warteschlange.aeltester else None),
+            "verworfen_momentanwerte": s.stats["verworfen_warteschlange"],
+            "unlesbare_dateien": s.warteschlange.unlesbar,
+        },
+    ),
+    LzsSensorBeschreibung(
+        key="schreibfehler", name="Schreibfehler",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        wert=lambda s: s.stats["schreibfehler"],
+        attribute=lambda s: {"letzter_fehler": s.stats["letzter_fehler"],
+                             "einheit_abweichend": s.stats["einheit_abweichend"]},
+    ),
+    LzsSensorBeschreibung(
+        key="zeilen_gesamt", name="Geschriebene Zeilen", native_unit_of_measurement="Zeilen",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        wert=lambda s: s.stats["zeilen_gesamt"],
+        attribute=lambda s: {
+            "lieferungen": s.stats["lieferungen"],
+            "verworfen_ungueltig": s.stats["verworfen_ungueltig"],
+            "verworfen_start": s.stats["verworfen_start"],
+            "null_markiert": s.stats["null_markiert"],
+            "verworfen_puffer": s.stats["verworfen_puffer"],
+            "startbestand": s.stats["startbestand"],
+            "startbestand_beobachtet": s.stats["startbestand_beobachtet"],
+            "zu_alt_abgetrennt": s.stats["zu_alt_abgetrennt"],
+            "fehler_entitaeten_aktiv": s.fehler_aktiv,
+            "fehler_geschrieben": s.stats["fehler_geschrieben"],
+            "fehler_geschlossen_start": s.stats["fehler_geschlossen_start"],
+            "fehler_ausnahmen_db": s.stats["fehler_ausnahmen_db"],
+        },
+    ),
+    LzsSensorBeschreibung(
+        key="gespeicherte_entitaeten", name="Gespeicherte Entitäten", native_unit_of_measurement="Entitäten",
+        wert=lambda s: s.stats["gespeicherte_entitaeten"],
+        attribute=lambda s: {"gesamt": s.stats["entitaeten_gesamt"],
+                             "nach_filterregeln": s.stats["nach_regeln"]},
+    ),
+    LzsSensorBeschreibung(
+        key="quarantaene", name="Quarantäne", native_unit_of_measurement="Zeilen",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        wert=lambda s: s.quarantaene_zeilen,
+        attribute=lambda s: {
+            "lieferungen": len(s.quarantaene),
+            "fehler": [l.letzter_fehler for l in s.quarantaene][:5],
+        },
+    ),
+    LzsSensorBeschreibung(
+        key="db_jobfehler", name="DB-Jobs mit Fehler",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        wert=lambda s: s.stats["db_zustand"].get("jobs_fehler"),
+        attribute=lambda s: {
+            "jobs": s.stats["db_zustand"].get("jobs"),
+            "verdichtung_rueckstand_h": s.stats["db_zustand"].get("verdichtung_rueckstand_h"),
+            "fehlerhaft": [f"{j.get('proc_name')} ({j.get('hypertable_name')}): {j.get('last_run_status')}"
+                           for j in s.stats["db_zustand"].get("jobs_fehler_liste", [])],
+        },
+    ),
+    LzsSensorBeschreibung(
+        key="zeilen_24h", name="Zeilen 24 h (DB)", native_unit_of_measurement="Zeilen",
+        state_class=SensorStateClass.MEASUREMENT,
+        wert=lambda s: s.stats["db_zustand"].get("zeilen_24h"),
+        attribute=lambda s: {
+            "lieferungen_24h": s.stats["db_zustand"].get("lieferungen_24h"),
+            "abweichungen_24h": s.stats["db_zustand"].get("abweichungen_24h"),
+        },
+    ),
+)
+
+
+# Regeln fürs Board (Modul-Paket energie-atlas-lzs). Die Listen werden nicht im Recorder
+# gespeichert: Sie ändern sich selten, wären aber bei jeder Änderung komplett drin.
+REGEL_ATTRIBUTE = (*LISTEN_EDITIERBAR, *WERTE_SETZBAR, "entry_id", "dienst_domain", "beta",
+                   "entitaeten_gesamt", "gespeichert", "nach_filterregeln", "beta_modus", "beta_label",
+                   "profile", "profil_listen", "profil_konflikte", "profil_stand", "version")
+
+
+def _regel_attribute(s: Schreiber) -> dict:
+    o = s.opt
+    a = {k: list(o.get(k) or []) for k in LISTEN_EDITIERBAR}
+    a.update({k: o.get(k) for k in WERTE_SETZBAR})
+    a.update({
+        "entry_id": s.entry_id, "dienst_domain": DOMAIN, "beta": BETA,
+        "entitaeten_gesamt": s.stats["entitaeten_gesamt"],
+        "gespeichert": s.stats["gespeicherte_entitaeten"],
+        "nach_filterregeln": s.stats["nach_regeln"],
+        # Profile (0.1.29)
+        "version": VERSION,
+        "profile": s.profile_anzeige(),
+        "profil_listen": s.profil_info.get("listen", {}),
+        "profil_konflikte": s.profil_info.get("konflikte", [])[:20],
+        "profil_stand": {k: s.stats[k] for k in ("fehler_verzoegert", "fehler_kurz_verworfen",
+                                                 "fehler_im_fenster", "werte_im_fenster")},
+    })
+    if BETA:
+        a["beta_modus"] = o.get(OPT_BETA_MODE)
+        a["beta_label"] = o.get(OPT_BETA_LABEL)
+    return a
+
+
+REGEL_SENSOR = LzsSensorBeschreibung(
+    key="regeln", name="Regeln", native_unit_of_measurement="Entitäten",
+    entity_category=EntityCategory.DIAGNOSTIC,
+    wert=lambda s: s.stats["nach_regeln"],
+    attribute=_regel_attribute,
+)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddEntitiesCallback) -> None:
+    async_add_entities([*(LzsSensor(entry, b) for b in SENSOREN), LzsRegelSensor(entry, REGEL_SENSOR),
+                        LzsLogbuchSensor(entry)])
+
+
+class LzsLogbuchSensor(LzsEntitaet, SensorEntity):
+    """Index-Gedächtnis (0.1.23): Zeitpunkt der letzten Index-Änderung, letzte Einträge als Attribut."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:book-clock-outline"
+    # Die Liste ändert sich mit jedem Eintrag – nicht im Recorder ablegen
+    _unrecorded_attributes = frozenset({"eintraege"})
+
+    def __init__(self, entry) -> None:
+        super().__init__(entry, "index_aenderung", "Letzte Index-Änderung")
+
+    @property
+    def _lb(self):
+        return getattr(self.entry.runtime_data, "logbuch", None)
+
+    @property
+    def native_value(self):
+        lb = self._lb
+        return lb.letzte_aenderung if lb is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        lb = self._lb
+        if lb is None:
+            return {"status": "aus"}
+        return {
+            "status": lb.status,
+            "datenbank": lb.datenbank_name,
+            "eintraege_gesamt": lb.gesamt,
+            "offen": lb.offen,
+            "verworfen": lb.verworfen,
+            "eintraege": lb.letzte,
+        }
+
+
+class LzsSensor(LzsEntitaet, SensorEntity):
+    entity_description: LzsSensorBeschreibung
+
+    def __init__(self, entry, beschreibung: LzsSensorBeschreibung) -> None:
+        super().__init__(entry, beschreibung.key, beschreibung.name)
+        self.entity_description = beschreibung
+
+    @property
+    def native_value(self):
+        return self.entity_description.wert(self.schreiber)
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        if self.entity_description.attribute is None:
+            return None
+        return self.entity_description.attribute(self.schreiber)
+
+
+class LzsRegelSensor(LzsSensor):
+    """Alle Regeln als Attribute; nicht im Recorder."""
+
+    _unrecorded_attributes = frozenset(REGEL_ATTRIBUTE)

@@ -1,0 +1,136 @@
+"""0.1.29: Profile – reine Logik (ohne HA)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from custom_components.lzs.logik import (
+    fenster_aktiv, profil_entscheiden, profil_hinweise, profil_id_aus_name, profil_kurztext,
+    profil_pruefen, profile_laden, ziel_deckt, ziel_gueltig, ziel_pruefen,
+)
+
+TZ = ZoneInfo("Europe/Berlin")
+
+
+def sonne(ereignis, tag: date):
+    # vereinfacht: Aufgang 08:00, Untergang 16:30 Ortszeit
+    return datetime.combine(tag, datetime.min.time(), tzinfo=TZ) + (
+        timedelta(hours=8) if ereignis == "sunrise" else timedelta(hours=16, minutes=30))
+
+
+def P(**k) -> dict:
+    d = {"id": "p", "name": "P", "prio": 10, "art": "sperre", "was": "fehler",
+         "wann": {"typ": "immer"}, "mindestdauer": 0, "ziele": []}
+    d.update(k)
+    return d
+
+
+NACHT = {"typ": "fenster", "beginn": {"bezug": "untergang", "versatz": -30},
+         "ende": {"bezug": "aufgang", "versatz": 60}}
+
+
+def t(h, m=0, tag=7):
+    return datetime(2026, 12, tag, h, m, tzinfo=TZ)
+
+
+def test_ziele_und_abdeckung() -> None:
+    assert ziel_gueltig("sensor.growatt_*") and ziel_gueltig("sensor.x")
+    assert not ziel_gueltig("sensor.a?") and not ziel_gueltig("Sensor X") and not ziel_gueltig("")
+    assert ziel_deckt("sensor.growatt_*", "sensor.growatt_pv1")
+    assert ziel_deckt("sensor.growatt_*", "sensor.growatt_pv*")
+    assert ziel_deckt("sensor.*", "sensor.*_pv")
+    assert not ziel_deckt("sensor.growatt_pv*", "sensor.growatt_*")
+    assert not ziel_deckt("sensor.*_pv", "sensor.growatt_*")
+    assert not ziel_deckt("sensor.a", "sensor.a*")
+
+
+def test_pruefen_prio_einmalig_und_mindestdauer() -> None:
+    assert profil_pruefen(P(), []) == []
+    assert any("schon vergeben" in f for f in profil_pruefen(P(), [P(id="q", name="Q")]))
+    assert profil_pruefen(P(prio=0), []) and profil_pruefen(P(prio=100), [])
+    assert any("nur bei Sperre + Fehler" in f for f in profil_pruefen(P(was="entitaet", mindestdauer=10), []))
+    assert profil_pruefen(P(mindestdauer=10), []) == []
+    assert profil_pruefen(P(wann={"typ": "fenster", "beginn": {"bezug": "uhr", "zeit": "25:00"},
+                                  "ende": {"bezug": "uhr", "zeit": "06:00"}}), [])
+    assert profil_pruefen(P(ziele=["sensor.a?"]), [])
+    assert profil_id_aus_name("Growatt nachts", {"growatt_nachts"}) == "growatt_nachts_2"
+
+
+def test_fenster_nachts_ueber_mitternacht_mit_sonne() -> None:
+    # Untergang 16:30 −30 = 16:00, Aufgang 08:00 +60 = 09:00
+    assert not fenster_aktiv(NACHT, t(15, 59), sonne)
+    assert fenster_aktiv(NACHT, t(16, 0), sonne)
+    assert fenster_aktiv(NACHT, t(23, 30), sonne)
+    assert fenster_aktiv(NACHT, t(3), sonne)        # vom Vortag her
+    assert fenster_aktiv(NACHT, t(8, 59), sonne)
+    assert not fenster_aktiv(NACHT, t(9, 0), sonne)
+    assert not fenster_aktiv(NACHT, t(12), sonne)
+    tag = {"typ": "fenster", "beginn": {"bezug": "uhr", "zeit": "07:00"}, "ende": {"bezug": "uhr", "zeit": "19:00"}}
+    assert fenster_aktiv(tag, t(12), sonne) and not fenster_aktiv(tag, t(19), sonne) and not fenster_aktiv(tag, t(6, 59), sonne)
+    assert fenster_aktiv({"typ": "immer"}, t(1), sonne) and fenster_aktiv(None, t(1), sonne)
+    # Kein Sonnenereignis (Polarnacht): kein Fenster
+    assert not fenster_aktiv(NACHT, t(23), lambda e, d: None)
+
+
+def test_fenster_zeitumstellung() -> None:
+    nacht = {"typ": "fenster", "beginn": {"bezug": "uhr", "zeit": "22:00"}, "ende": {"bezug": "uhr", "zeit": "06:00"}}
+    # Nacht der Umstellung auf Sommerzeit (29.03.2026): 05:30 Ortszeit noch im Fenster
+    assert fenster_aktiv(nacht, datetime(2026, 3, 29, 5, 30, tzinfo=TZ), sonne)
+    assert not fenster_aktiv(nacht, datetime(2026, 3, 29, 6, 30, tzinfo=TZ), sonne)
+
+
+def test_entscheiden_reihenfolge() -> None:
+    prof = profile_laden([
+        P(id="nacht", name="Growatt nachts", prio=20, wann=NACHT, ziele=["sensor.growatt_*"]),
+        P(id="kurz", name="Kurz", prio=40, mindestdauer=10, ziele=["sensor.growatt_*", "sensor.therme_*"]),
+        P(id="frei", name="Freigabe", prio=99, art="freigabe", ziele=["sensor.*"]),
+        P(id="werte", name="Werte weg", prio=50, was="entitaet", ziele=["sensor.therme_x"]),
+    ])
+    assert [p.prio for p in prof] == [20, 40, 50, 99]
+    nachts = lambda p: fenster_aktiv(p.wann, t(23), sonne)
+    tags = lambda p: fenster_aktiv(p.wann, t(12), sonne)
+    e = profil_entscheiden("sensor.growatt_pv", "fehler", [], [], prof, nachts)
+    assert e.erlaubt is False and e.profil == "nacht"
+    e = profil_entscheiden("sensor.growatt_pv", "fehler", [], [], prof, tags)
+    assert e.erlaubt is True and e.mindestdauer == 10 and e.profil == "kurz"   # tagsüber fällt sie auf Prio 40
+    assert profil_entscheiden("sensor.anderes", "fehler", [], [], prof, tags).profil == "frei"
+    assert profil_entscheiden("light.x", "fehler", [], [], prof, tags).erlaubt is None
+    # Bereiche getrennt: Fehler-Profil wirkt nicht auf Werte
+    assert profil_entscheiden("sensor.growatt_pv", "entitaet", [], [], prof, nachts).erlaubt is None
+    assert profil_entscheiden("sensor.therme_x", "entitaet", [], [], prof, tags).erlaubt is False
+    # Feste Listen über allem; Nie vor Immer
+    assert profil_entscheiden("sensor.growatt_pv", "fehler", ["sensor.growatt_pv"], [], prof, nachts).erlaubt is True
+    assert profil_entscheiden("sensor.growatt_pv", "fehler", ["sensor.growatt_pv"], ["sensor.growatt_*"], prof, nachts).erlaubt is False
+    assert profil_entscheiden("sensor.growatt_pv", "attribute", ["sensor.growatt_pv"], [], prof, nachts).erlaubt is None
+
+
+def test_laden_ueberspringt_ungueltige_und_doppelte_prio() -> None:
+    prof = profile_laden([P(id="a", prio=5), P(id="b", prio=5), P(id="c", prio="x"), {"kaputt": 1}])
+    assert [p.id for p in prof] == ["a"]
+
+
+def test_hinweise_und_ziel_pruefen() -> None:
+    ent = ["sensor.growatt_pv1", "sensor.growatt_pv2", "sensor.therme_a", "sensor.zaehler_gas"]
+    prof = profile_laden([
+        P(id="a", name="A", prio=10, ziele=["sensor.growatt_pv1"]),
+        P(id="b", name="B", prio=30, ziele=["sensor.growatt_*", "sensor.growatt_pv2", "sensor.weg_*"]),
+    ])
+    h = profil_hinweise(prof, ["sensor.zaehler_*"], ["sensor.zaehler_gas"], ent)
+    assert h["profile"]["b"]["treffer"] == 2
+    assert h["profile"]["b"]["ueberdeckt"] == {"a": ["sensor.growatt_pv1"]}
+    assert h["profile"]["b"]["doppelt"] == ["sensor.growatt_pv2 (schon durch sensor.growatt_*)"]
+    assert h["profile"]["b"]["leer"] == ["sensor.weg_*"]
+    assert h["konflikte"] == [{"entity_id": "sensor.zaehler_gas", "immer": "sensor.zaehler_*", "nie": "sensor.zaehler_gas"}]
+    r = ziel_pruefen("sensor.growatt_*", "a", prof, [], [], ent)
+    assert r["treffer"] == 2 and r["andere_profile"][0]["profil"] == "b" and r["doppelt"] == []
+    r = ziel_pruefen("sensor.growatt_pv1", "b", prof, [], [], ent)
+    assert r["doppelt"] == ["sensor.growatt_*"]
+    r = ziel_pruefen("sensor.zaehler_*", None, prof, [], ["sensor.zaehler_gas"], ent, liste="immer_senden")
+    assert r["konflikt"] == ["sensor.zaehler_gas"]
+
+
+def test_kurztext() -> None:
+    assert profil_kurztext(P(wann=NACHT)) == "Sperre · Fehler · Sonnenuntergang −30 min bis Sonnenaufgang +60 min"
+    assert profil_kurztext(P(mindestdauer=10)) == "Sperre · Fehler · immer · erst ab 10 s"
+    assert profil_kurztext(P(art="freigabe", was="attribute")) == "Freigabe · Attribute · immer"
