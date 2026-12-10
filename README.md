@@ -192,9 +192,31 @@ ohne Neustart.
   ausgewählte Entitäten/Labels/Muster, Index-Gedächtnis.
 - **Vorschau:** wie viele Entitäten mit den Regeln gespeichert werden.
 
-**Im Dashboard:** Die Card [Energie-Atlas](https://github.com/lop888/energie-atlas) bringt fertige
-Module mit (`lzs-filter`, `lzs-luecken`, `lzs-attribute`, `lzs-pruefen`, `lzs-logbuch`), die die
-Regeln anzeigen und über die Dienste ändern – ganz ohne die Optionsdialoge.
+**Im Dashboard:** Die Card [Energie-Atlas](https://github.com/lop888/energie-atlas) (ab 1.2.0) bringt
+fertige Module mit: `lzs-filter`, `lzs-luecken`, `lzs-attribute`, `lzs-pruefen`, `lzs-logbuch`,
+`lzs-profile`, `lzs-ausnahmen` und `lzs-ausfaelle`. Sie zeigen die Regeln und ändern sie über die
+Dienste – ganz ohne die Optionsdialoge. Die Regel-Module finden den Sensor „Regeln“ selbst.
+
+`lzs-ausfaelle` braucht zusätzlich SQL `842`–`845` und einen SQL-Sensor auf `fehler_board()`
+(der Board-Stand wird auf dem Server alle 5 Minuten vorausgerechnet, Abfragen kosten ~1 ms):
+
+```sql
+-- einmalig auf dem Server, für den Benutzer des SQL-Sensors (hier der Reader aus 004)
+GRANT EXECUTE ON FUNCTION lzs.fehler_board() TO lzs_reader;
+```
+
+```yaml
+sql:
+  - name: "LZS Ausfälle"
+    db_url: !secret lzs_reader_db_url     # postgresql://lzs_reader:…@server/homeassistant
+    query: "SELECT * FROM lzs.fehler_board();"
+    column: ausfaelle_30d
+    unit_of_measurement: "Ausfälle"
+    icon: mdi:alert-octagon-outline
+```
+
+Zustand = Ausfälle in 30 Tagen; die übrigen Spalten (u. a. `rangliste`, `ausnahmen`,
+`laufend`, `berechnet`) werden zu Attributen und von der Card gelesen.
 
 **Profile** (Dienste `profil_*`) schalten Regeln zeitabhängig, z. B. „Ausfälle eines
 Wechselrichters nachts nicht erfassen“ (Fenster nach Sonnenauf-/-untergang, Mindestdauer,
