@@ -4,6 +4,20 @@
 -- Setzt 013 voraus. Kann gefahrlos mehrfach laufen. Ändert und löscht keine Messdaten.
 -- REIHENFOLGE: zuerst die Integration 0.1.32 einspielen (kennt Schema-Version 14),
 -- dann dieses Skript.
+-- 0.1.35 (13.12.2026): _luecken() wertet Lücken im Lieferprotokoll nur noch mit Lebenszeichen
+-- der Integration als keine_daten (siehe unten) und liest nur den Zustand vor dem Zeitraum
+-- plus die Ereignisse darin; lieferung_24h zählt Lebenszeichen nicht. Bestehende Installationen
+-- spielen 014 einfach erneut ein (Schema-Version bleibt 14). Reihenfolge zur Integration 0.1.35
+-- egal: Ohne Lebenszeichen gilt eine Ruhezeit als unverändert, mit altem 014 decken die
+-- Lebenszeichen die Ruhezeit ab.
+-- 0.1.36 (13.12.2026): max_punkte zählt im Rohpfad die zusätzlichen Lückenzeilen mit; leere
+-- schema_version bricht ab. Wieder einfach erneut einspielen (Schema-Version bleibt 14).
+-- 0.1.40 (15.12.2026): Fehler-Entitäten aller Namen der Basis-ID (auch frühere Namen/zweiter
+-- Alias); bei gleichzeitigen Meldungen gilt fest "Ausfall vor wieder gültig", im Zustand vor dem
+-- Zeitraum wie im Zeitraum (vorher konnte LIMIT 1 zufällig wählen: breites und enges Fenster
+-- widersprachen sich). Erneut einspielen (Version bleibt 14), danach 997 neu.
+-- 0.1.39 (14.12.2026): Abfrage über einen Alias zeigt Ausfälle der Fehler-Entität jetzt genauso
+-- wie über den kanonischen Namen (vorher "unveraendert"). Erneut einspielen (Version bleibt 14).
 --
 -- werte(entity, von, bis, stufe DEFAULT NULL, max_punkte DEFAULT NULL)
 --   -> zeit, wert, text_wert, status
@@ -20,8 +34,15 @@
 --                   (das ist der tatsächliche Zustand, keine Interpolation)
 --      ausfall      Sensor war ausgefallen: Fehler-Entität (013) oder Ausfall-Markierung in den
 --                   Rohdaten, oder ein Raster nur mit Ausfällen. Wert NULL.
---      keine_daten  HA hat in der Zeit nichts geliefert (Lücke im Lieferprotokoll, das 30 Tage
---                   hält) oder es ist noch kein Wert bekannt. Wert NULL.
+--      keine_daten  HA hat in der Zeit nachweislich nichts geliefert oder es ist noch kein Wert
+--                   bekannt. Wert NULL. "Nachweislich" heißt (0.1.35): Die Integration schreibt
+--                   ab 0.1.35 mindestens jede Minute ein Lebenszeichen ins Lieferprotokoll
+--                   (Zeile mit zeilen_soll = 0, von = Ende des vorigen Lebenszeichens). Eine
+--                   Lücke im Protokoll zählt nur, wenn direkt davor (≤ 10 min) ein Lebenszeichen
+--                   steht. Ohne Lebenszeichen (ältere Integration, Zeit vor dem Update) gibt
+--                   es dafür keinen Beleg: Die Zeit gilt als unverändert, der letzte Wert gilt
+--                   weiter. Bis 0.1.34 wurde jede Ruhezeit über 5 min fälschlich zu keine_daten,
+--                   weil die Integration nur bei Zustandsänderungen liefert.
 --    Rohdaten: wie bisher, dazu je Lücke (Ausfall laut Fehler-Entität, keine Lieferung)
 --    eine NULL-Zeile an ihrem Beginn, damit ein Graph dort abreißt.
 --    Interpoliert wird nichts.
@@ -38,7 +59,7 @@ END $$;
 SET search_path TO :"schema", public;
 DO $$
 BEGIN
-    IF (SELECT max(version) FROM schema_version) < 13 THEN
+    IF coalesce((SELECT max(version) FROM schema_version), 0) < 13 THEN   -- 0.1.36: leere Tabelle = fehlt
         RAISE EXCEPTION '013 ist nicht eingespielt – Abbruch, nichts geändert';
     END IF;
 END $$;
@@ -47,6 +68,18 @@ BEGIN;
 
 -- Lücken im Lieferprotokoll schnell finden
 CREATE INDEX IF NOT EXISTS lieferung_von ON lieferung (von);
+-- Lebenszeichen der Integration (0.1.35): Zeilen ohne Datensätze
+CREATE INDEX IF NOT EXISTS lieferung_lebenszeichen ON lieferung (bis) WHERE zeilen_soll = 0;
+
+-- Lebenszeichen zählen nicht als Lieferung (Sensor "Lieferungen 24h" bleibt vergleichbar)
+CREATE OR REPLACE VIEW lieferung_24h AS
+SELECT count(*)                                  AS lieferungen,
+       coalesce(sum(zeilen_ist), 0)              AS zeilen,
+       max(empfangen)                            AS letzte,
+       count(*) FILTER (WHERE zeilen_ist IS DISTINCT FROM zeilen_soll) AS abweichungen
+FROM lieferung
+WHERE empfangen > now() - INTERVAL '24 hours'
+  AND zeilen_soll <> 0;
 
 -- Lücken einer Entität, die den Zeitraum berühren (Beginn kann davor liegen, ende NULL = läuft).
 CREATE OR REPLACE FUNCTION _luecken(p_id int, p_entity text, p_von timestamptz, p_bis timestamptz)
@@ -57,22 +90,52 @@ AS $$
     WITH g AS (
         SELECT coalesce((SELECT e.wert::timestamptz FROM einstellung e WHERE e.name = 'roh_behalten_bis'),
                         '-infinity'::timestamptz) AS rb
+    ), n AS (
+        -- 0.1.40: alle Namen der Basis-ID (kanonisch, jeder Alias, der übergebene Name). Vorher nur
+        -- kanonisch + übergeben: eine Fehlerreihe unter einem früheren Namen fehlte je nach Abfrage.
+        SELECT k.entity_id AS name FROM entitaet k WHERE k.id = p_id
+        UNION SELECT a.alias FROM entitaet_alias a WHERE a.entitaet_id = p_id
+        UNION SELECT p_entity
     ), f AS (
-        SELECT e.id FROM entitaet e WHERE e.entity_id = p_entity || '#f1g'
+        -- Fehler-Entitäten dieser Namen, auch wenn der Fehlername selbst nur noch als Alias existiert
+        SELECT e.id FROM entitaet e JOIN n ON e.entity_id = n.name || '#f1g'
+        UNION
+        SELECT a.entitaet_id FROM entitaet_alias a JOIN n ON a.alias = n.name || '#f1g'
     ), ev AS (
+        -- 0.1.35: je Quelle nur die Ereignisse im Zeitraum plus der jüngste Zustand davor –
+        -- vorher wurden alle Rohdaten der Entität bis p_bis gelesen.
         -- Fehler-Entität (013): Code > 0 Ausfall, 0 wieder gültig
         SELECT m.zeit, (m.wert_num > 0) AS aus
         FROM messung m JOIN f ON f.id = m.entitaet_id, g
-        WHERE m.zeit >= g.rb AND m.zeit < p_bis AND m.wert_num IS NOT NULL
+        WHERE m.zeit >= greatest(g.rb, p_von) AND m.zeit < p_bis AND m.wert_num IS NOT NULL
         UNION ALL
         SELECT r.zeit, (r.wert_num > 0)
         FROM roh_behalten r JOIN f ON f.id = r.entitaet_id
-        WHERE r.zeit < p_bis AND r.wert_num IS NOT NULL
+        WHERE r.zeit >= p_von AND r.zeit < p_bis AND r.wert_num IS NOT NULL
         UNION ALL
         -- Ausfall-Markierungen in den Rohdaten (Lücken-Modus null/übergang)
         SELECT m.zeit, (m.wert_num IS NULL AND m.wert_text IS NULL)
         FROM messung m
-        WHERE m.entitaet_id = p_id AND m.zeit < p_bis
+        WHERE m.entitaet_id = p_id AND m.zeit >= p_von AND m.zeit < p_bis
+        UNION ALL
+        (SELECT v.zeit, v.aus FROM (
+            (SELECT m.zeit, (m.wert_num > 0) AS aus
+             FROM messung m JOIN f ON f.id = m.entitaet_id, g
+             WHERE m.zeit >= g.rb AND m.zeit < p_von AND m.wert_num IS NOT NULL
+             ORDER BY m.zeit DESC, (m.wert_num > 0) DESC LIMIT 1)
+            UNION ALL
+            (SELECT r.zeit, (r.wert_num > 0)
+             FROM roh_behalten r JOIN f ON f.id = r.entitaet_id
+             WHERE r.zeit < p_von AND r.wert_num IS NOT NULL
+             ORDER BY r.zeit DESC, (r.wert_num > 0) DESC LIMIT 1)
+            UNION ALL
+            (SELECT m.zeit, (m.wert_num IS NULL AND m.wert_text IS NULL)
+             FROM messung m
+             WHERE m.entitaet_id = p_id AND m.zeit < p_von
+             ORDER BY m.zeit DESC, (m.wert_num IS NULL AND m.wert_text IS NULL) DESC LIMIT 1)
+         ) v ORDER BY v.zeit DESC, v.aus DESC LIMIT 1)
+        -- Vorrangregel (0.1.40), überall gleich: mehrere Meldungen zum selben Zeitpunkt -> Ausfall
+        -- gewinnt. Im Zeitraum sortiert w nach (zeit, aus), d. h. der Ausfall kommt zuletzt und gilt.
     ), w AS (
         SELECT zeit, aus, lag(aus) OVER (ORDER BY zeit, aus) AS vorher FROM ev
     ), wechsel AS (
@@ -91,11 +154,18 @@ AS $$
     SELECT a.beginn, a.ende, 'ausfall'::text FROM aus a
     WHERE a.aus AND coalesce(a.ende, 'infinity') > p_von
     UNION ALL
+    -- Lücke im Protokoll: nur mit Lebenszeichen direkt davor ein Beleg für "nichts geliefert"
     SELECT lo.bis_vorher, lo.von, 'keine_daten' FROM lo
     WHERE lo.von > lo.bis_vorher + INTERVAL '5 minutes' AND lo.von > p_von
+      AND EXISTS (SELECT 1 FROM lieferung h
+                  WHERE h.zeilen_soll = 0 AND h.bis <= lo.bis_vorher
+                    AND h.bis > lo.bis_vorher - INTERVAL '10 minutes')
     UNION ALL
-    SELECT max(lf.bis), NULL::timestamptz, 'keine_daten' FROM lf
-    HAVING max(lf.bis) < least(p_bis, now()) - INTERVAL '5 minutes'
+    SELECT x.bis, NULL::timestamptz, 'keine_daten'
+    FROM (SELECT max(lf.bis) AS bis FROM lf) x
+    WHERE x.bis < least(p_bis, now()) - INTERVAL '5 minutes'
+      AND EXISTS (SELECT 1 FROM lieferung h
+                  WHERE h.zeilen_soll = 0 AND h.bis <= x.bis AND h.bis > x.bis - INTERVAL '10 minutes')
 $$;
 
 DROP FUNCTION IF EXISTS werte(text, timestamptz, timestamptz, text);
@@ -153,6 +223,16 @@ BEGIN
                                          AND m.zeit >= v_rb_bis
                 UNION ALL
                 SELECT 1 FROM roh_behalten rb WHERE rb.entitaet_id = v_id AND rb.zeit >= p_von AND rb.zeit < p_bis) x;
+            IF v_n <= p_max_punkte THEN
+                -- 0.1.36: die Lückenzeilen, die der Rohpfad zusätzlich ausgibt, zählen mit
+                -- (vorher konnte werte() dadurch mehr als max_punkte Zeilen liefern)
+                SELECT v_n + count(*) INTO v_n
+                FROM _luecken(v_id, p_entity, p_von, p_bis) l
+                WHERE l.beginn < p_bis
+                  AND NOT EXISTS (SELECT 1 FROM messung m2
+                                  WHERE m2.entitaet_id = v_id AND m2.zeit = greatest(l.beginn, p_von)
+                                    AND m2.wert_num IS NULL AND m2.wert_text IS NULL);
+            END IF;
             IF v_n <= p_max_punkte THEN
                 v_stufe := 'roh';
             END IF;

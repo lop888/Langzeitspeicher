@@ -11,6 +11,7 @@ import pathlib
 import pytest
 
 from test_fehler_013_pg import psql
+from test_fehler_013_pg import pytestmark  # noqa: F401  (0.1.36: Freigabe LZS_PG_LOKAL=1)
 
 SQL = pathlib.Path(__file__).resolve().parent.parent / "sql" / "860_job_waechter.sql"
 DB = "lzs_test_860"

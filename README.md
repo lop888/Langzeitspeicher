@@ -6,7 +6,7 @@ Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
 die Integration filtert, puffert und liefert. Alles wird über die HA-Oberfläche
 eingestellt.
 
-> **Status: Vorabversion (0.1.x).** Seit Ende 2026 im täglichen Einsatz mit rund
+> **Status: Vorabversion (0.1.x, aktuell 0.1.42).** Seit Ende 2026 im täglichen Einsatz mit rund
 > 2.000 Entitäten und ~1,5 Mio. Zeilen am Tag. Schnittstellen und Skripte können sich
 > noch ändern. Vor dem Einsatz bitte [Einrichtung](#einrichtung) ganz lesen.
 
@@ -63,13 +63,20 @@ Ausführliches zu Speicherstufen, Fehlerverhalten und Altdaten: [docs/BETRIEB.md
   (übersteht Neustarts), Nachsenden gebündelt.
 - **Startet auch ohne Server** (offline) und liefert alles nach, sobald er da ist.
 - **Quarantäne** für Lieferungen, die die DB ablehnt – nichts wird stillschweigend gelöscht.
+- **Feste IDs überall:** gerettete Reste, Pakete, Quarantäne-Teile und Logbuch-Einträge tragen feste
+  IDs; eine Paketdatei oder Sicherung wird erst abgelöst, wenn alles darin geliefert oder dauerhaft
+  gesichert ist. Lieferungen führen mit, was ihre Nummern bedeuten – nach einem Wechsel der DB werden
+  sie über die Entitätsnamen neu zugeordnet statt unter einer fremden Entität zu landen.
+- **TLS** wahlweise mit Prüfung des Servers gegen eine eigene CA (`pruefen_ca` / `pruefen_voll`),
+  TLS-Ampel als Sensor; `server/pg_tls.sh` rollt die Serverzertifikate auf dem DB-Server automatisch.
 - **Schema-Prüfung** beim Start und alle 10 Minuten: passt Integration und SQL-Stand nicht
   zusammen, wird nicht geschrieben (Werte bleiben im Puffer) und eine Reparatur-Meldung erscheint.
 
 **Bedienen**
 - Ein-/Ausschluss nach Entität, Label, Gerät, Bereich, Domain und Muster, mit Vorschau.
 - Regeln auch per Dienst (für eigene Dashboards), Erklärung „warum wird X (nicht) gespeichert?“.
-- 13 Diagnose-Sensoren, Diagnose-Download, Reparatur-Meldungen.
+- Diagnose-Sensoren (u. a. Schema-Status, TLS-Ampel, Index-Gedächtnis), Diagnose-Download,
+  Reparatur-Meldungen.
 
 ## Grundsätze
 
@@ -138,6 +145,10 @@ host  homeassistant  lzs_writer  192.168.1.0/24  scram-sha-256
 ```
 
 Optional (empfohlen): Ausfall-Liste und Board-Funktionen `842`–`845`, Job-Wächter `860`.
+Index-Gedächtnis (optional, eigene DB): `logbuch_001_einrichten.sql`, danach
+`logbuch_002_ereignis_id.sql` (doppelsicheres Schreiben ab 0.1.40).
+Verschlüsselte Verbindung mit eigener CA und rollenden Zertifikaten: `server/pg_tls.sh`
+(`pruefen`, dann `einrichten`; Namen/Adressen des Servers per `PG_TLS_SAN`).
 
 **Vorher testen** – die Skripte brauchen Funktionen neuerer TimescaleDB-Versionen. Der
 Selbsttest spielt alles in ein Wegwerf-Schema `lzs_probe`, prüft und räumt wieder auf:
@@ -160,7 +171,8 @@ Langzeitspeicher*:
 | Server, Port | Adresse des DB-Servers, Standard 5432 |
 | Datenbank, Schema | wie oben eingespielt, z. B. `homeassistant` / `lzs` |
 | Benutzer, Passwort | der Writer aus `004` (`lzs_writer`) |
-| Verschlüsselung | `bevorzugt` (Standard), `erforderlich` oder `aus` |
+| Verschlüsselung | `bevorzugt` (Standard), `erzwungen`, `pruefen_ca`, `pruefen_voll` („Prüfen (CA + Name)“) oder `aus` – nur die beiden Prüf-Modi stellen sicher, dass es wirklich der eigene Server ist |
+| CA-Zertifikat | nur für die Prüf-Modi: PEM-Datei der CA, absolut oder relativ zum HA-Konfigurationsordner (z. B. `lzs_ca.pem`); leer = Stammzertifikate des Systems |
 
 Die Verbindung und das Schema werden vor dem Anlegen geprüft. Danach schreibt die
 Integration sofort mit der Standardregel – also zuerst unter **Konfigurieren** festlegen,
@@ -285,7 +297,9 @@ SELECT * FROM ausfaelle(now() - interval '30 days', now());           -- Ausfäl
 | Bestätigung geht verloren | dieselbe Lieferung wird erneut gesendet, die DB erkennt sie an der UUID |
 | DB lehnt Inhalt ab | nach drei Versuchen Quarantäne (übersteht Neustarts), wird halbiert bis nur die fehlerhaften Datensätze übrig sind |
 | Schema passt nicht | nichts schreiben, Reparatur-Meldung, Werte bleiben im Puffer; läuft von selbst weiter, wenn es wieder passt |
-| HA wird beendet | letzter Versuch (max. 15 s), Rest wird gesichert und beim Start geliefert |
+| HA wird beendet | letzter Versuch (max. 15 s), Rest wird gesichert und beim Start unter fester ID geliefert; danach schließt das Index-Gedächtnis ab (auch Einträge aus dem letzten Lauf) |
+| Sicherung auf der Platte scheitert | nichts wird abgelöst oder gelöscht, bevor die Sicherung gelingt; der Start bricht deshalb nicht ab, die Sicherung wird im nächsten Takt nachgeholt |
+| DB gewechselt (Reconfigure, Restore) | offene Lieferungen werden vor dem Senden gegen das aktuelle Register geprüft und über die Entitätsnamen neu zugeordnet (ab 0.1.42) |
 
 Details: [docs/BETRIEB.md](docs/BETRIEB.md).
 
@@ -324,6 +338,8 @@ Details: [docs/BETRIEB.md](docs/BETRIEB.md).
 | `870_restore_test.sh` | Backup-Probe: letzten `pg_dump` in eine Wegwerf-DB, Stichproben vergleichen, wöchentlich per Cron |
 | `800` / `810` / `985` | Übernahme der LTSS-Daten (nur lesend aus LTSS) und Vergleich |
 | `logbuch_001_einrichten.sql` | eigene DB für das Index-Gedächtnis |
+| `logbuch_002_ereignis_id.sql` | Ereignis-ID im Index-Gedächtnis: kein Eintrag doppelt, auch nach Neustart mit älterer Sicherung |
+| `server/pg_tls.sh` | eigene CA + rollende Serverzertifikate (aktiv + Reserve, Rotation alle 10 Tage, Startschutz, `status.json`) |
 
 Jedes Skript beschreibt im Kopf Aufruf, Voraussetzungen und was es ändert.
 
@@ -333,7 +349,13 @@ Jedes Skript beschreibt im Kopf Aufruf, Voraussetzungen und was es ändert.
 pip install -r requirements_test.txt
 python -m pytest -q                                   # ohne Datenbank: DB-Tests werden übersprungen
 LZS_PG_HOST=127.0.0.1 python -m pytest -q             # mit Wegwerf-PostgreSQL (postgres ohne Passwort)
+LZS_PG_LOKAL=1 python -m pytest -q                    # lokaler Wegwerf-Cluster über runuser -u postgres
 ```
+
+Vor dem ersten Test prüft eine Schranke, dass der freigegebene Cluster nur Wegwerf-Datenbanken
+(`lzs_test_*`) enthält – sonst bricht der Lauf ab. `tests/test_pg_tls_0141.py` prüft
+`server/pg_tls.sh` mit echtem openssl in einem Wegwerf-Verzeichnis. Weitere Nachtests mit eigenen
+Voraussetzungen (echter HA-Stopp, eigener PostgreSQL-Cluster) liegen in `tests_extern/`.
 
 Die DB-Tests legen eigene Schemas an und löschen sie wieder – **nie gegen einen produktiven
 Server laufen lassen**. TimescaleDB-Funktionen werden lokal nachgebildet; das Echte prüft
@@ -355,6 +377,8 @@ Version und Beta parallel in derselben HA-Instanz.
   `unveraendert`, wo eigentlich ein Ausfall war. Wo Ausfälle zählen: Modus „NULL“ oder „markieren“.
 - Während eines Offline-Starts entstehen keine Fehler-Entitäten (die Schema-Version ist noch unbekannt).
 - Daten älter als die Rohdatengrenze (10 Tage) lassen sich nicht mehr gefahrlos nachliefern.
+- Lieferungen, die noch mit einer Version vor 0.1.42 gesichert wurden, kennen die Bedeutung ihrer
+  Nummern nicht: mit solchem Rückstand nicht auf eine andere DB umstellen.
 - Oberfläche und Doku sind deutsch; englische Übersetzungen der Oberfläche sind vorhanden.
 
 ## Entstehung
@@ -365,6 +389,8 @@ das eigene Smart Home. **Code, SQL-Skripte, Tests und Dokumentation wurden zusam
 Entscheidungen, Tests im echten Betrieb und Abnahme kamen vom Autor. Jede Version wurde vor
 dem Einsatz automatisch getestet und auf dem eigenen Server in einem Beta-Kanal parallel
 zur stabilen Version erprobt (u. a. Server-Ausfälle, Neustarts ohne Server, falsches Schema).
+Seit Dezember 2026 kommen mehrere unabhängige Prüfrunden durch andere KI-Modelle dazu; jeder
+Befund wird zuerst als Test nachgestellt (muss gegen die alte Fassung fehlschlagen), dann behoben.
 
 Trotzdem gilt: Nutzung auf eigene Verantwortung, vorher Backups anlegen und den Selbsttest
 laufen lassen.

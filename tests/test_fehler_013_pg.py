@@ -15,7 +15,14 @@ import subprocess
 
 import pytest
 
+from pg_schranke import lokal_moeglich
+
 SKRIPT = pathlib.Path(os.environ.get("LZS_PG_SKRIPT", "sql/013_fehler_entitaeten.sql")).resolve()
+
+# 0.1.36: nur mit ausdrücklicher Freigabe (LZS_PG_LOKAL=1) – vorher liefen diese Tests ohne
+# LZS_PG_HOST einfach los und legten/löschten Datenbanken am lokalen Cluster (siehe pg_schranke)
+pytestmark = pytest.mark.skipif(not lokal_moeglich(),
+                                reason="LZS_PG_LOKAL=1 nicht gesetzt oder runuser/psql fehlen (Wegwerf-Cluster nötig)")
 DB = "lzs_test_013"
 S = "lzs_probe"
 
@@ -224,3 +231,10 @@ def test_rechte() -> None:
         assert r.returncode == 0, r.stderr
     r = psql(f"SET ROLE fremd; SELECT * FROM {S}.ausfaelle()", check=False)
     assert r.returncode != 0 and "permission denied" in r.stderr
+
+
+def test_leere_schema_version_bricht_ab() -> None:
+    """0.1.36: max(version) einer leeren Tabelle ist NULL – das galt vorher nicht als 'zu alt'."""
+    psql(f"DELETE FROM {S}.schema_version")
+    r = psql("", datei=SKRIPT, variablen={"schema": S}, check=False)
+    assert r.returncode != 0 and "011 ist nicht eingespielt" in r.stderr

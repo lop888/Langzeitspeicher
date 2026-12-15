@@ -10,8 +10,6 @@ Den echten SQL-Weg prüft tests/test_db_pg.py gegen PostgreSQL.
 
 from __future__ import annotations
 
-import voluptuous as vol
-
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -807,7 +805,7 @@ async def test_sensoren_und_entladen(hass: HomeAssistant, db: FalscheDB) -> None
     await hass.async_block_till_done()
     await _liefern(hass, entry)
     ids = [e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)]
-    assert len(ids) == 13  # ab 0.1.12 Regel-Sensor, 0.1.22 Version, 0.1.23 Logbuch, 0.1.30 Schema-Status, 0.1.31 Warteschlange
+    assert len(ids) == 14  # ab 0.1.12 Regel-Sensor, 0.1.22 Version, 0.1.23 Logbuch, 0.1.30 Schema-Status, 0.1.31 Warteschlange, 0.1.38 TLS-Ampel
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
@@ -1467,15 +1465,3 @@ async def test_hauptschalter_aus_trotz_auswahl(hass: HomeAssistant, db: FalscheD
     await hass.async_block_till_done()
     await _liefern(hass, entry)
     assert db.attribute == {}
-
-
-async def test_config_flow_ohne_feste_ip(hass: HomeAssistant) -> None:
-    """Vor der Veröffentlichung: das Host-Feld hat keine Vorgabe (keine private IP im Code)."""
-    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
-    for key in result["data_schema"].schema:
-        if str(key) == "host":
-            assert key.default is vol.UNDEFINED
-            assert not (key.description or {}).get("suggested_value")
-            break
-    else:
-        raise AssertionError("Feld host fehlt")

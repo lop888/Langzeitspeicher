@@ -29,6 +29,7 @@ from custom_components.lzs.db import (
     SchemaFehler,
     Verbindungsdaten,
     ist_datenfehler,
+    ist_zertifikatsfehler,
 )
 
 HOST = os.environ.get("LZS_PG_HOST")
@@ -328,6 +329,30 @@ def _ssl_setzen(an: bool) -> None:
     _psql(f"ALTER SYSTEM SET ssl = {'on' if an else 'off'}; SELECT pg_reload_conf();")
 
 
+def _ssl_auto_conf() -> str | None:
+    """ssl-Eintrag in postgresql.auto.conf (ALTER SYSTEM) oder None, wenn es keinen gibt."""
+    r = subprocess.run(
+        ["psql", "-h", HOST, "-p", str(PORT), "-U", "postgres", "-d", "postgres", "-X", "-q", "-A", "-t", "-c",
+         "SELECT setting FROM pg_file_settings WHERE name = 'ssl' AND sourcefile LIKE '%postgresql.auto.conf' "
+         "ORDER BY seqno DESC LIMIT 1"],
+        capture_output=True, text=True, check=True)
+    return r.stdout.strip() or None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _ssl_zurueck():
+    """0.1.36: ssl nach den TLS-Tests so hinterlassen, wie es vorher war.
+
+    Vorher stand ssl danach immer auf off (per ALTER SYSTEM), egal wie der Cluster vorher
+    eingestellt war. Jetzt: vorherigen ALTER-SYSTEM-Eintrag wiederherstellen oder – wenn
+    es keinen gab – zurücksetzen (dann gilt wieder postgresql.conf).
+    """
+    vorher = _ssl_auto_conf()
+    yield
+    ziel = f"ALTER SYSTEM SET ssl = '{vorher}'" if vorher in ("on", "off", "true", "false") else "ALTER SYSTEM RESET ssl"
+    _psql(f"{ziel}; SELECT pg_reload_conf();")
+
+
 async def _verbunden_mit(modus: str) -> tuple[bool, bool]:
     """Verbindet als postgres, gibt (verschluesselt laut Integration, laut Server) zurück."""
     d = Datenbank(Verbindungsdaten(HOST, PORT, "postgres", "postgres", "", SCHEMA, ssl=modus), "test")
@@ -387,6 +412,108 @@ async def test_ssl_bevorzugt_mit_server_ssl_ohne_blockierenden_aufruf(monkeypatc
         assert await _verbunden_mit("erzwungen") == (True, True)
     finally:
         _ssl_setzen(False)
+
+
+# ------------------------------------------- 0.1.35: Zertifikatsprüfung
+# Braucht zusätzlich LZS_PG_SSL_CA (CA, die das Serverzertifikat signiert hat) und
+# LZS_PG_SSL_NAME (Name im Zertifikat, z. B. localhost); HOST sollte ein anderer Name/eine
+# IP für denselben Server sein, damit der Namensabgleich geprüft werden kann.
+
+SSL_CA = os.environ.get("LZS_PG_SSL_CA")
+SSL_NAME = os.environ.get("LZS_PG_SSL_NAME")
+mit_zertifikat = pytest.mark.skipif(not (SSL_CA and SSL_NAME), reason="LZS_PG_SSL_CA/LZS_PG_SSL_NAME nicht gesetzt")
+
+
+async def _verbinden_als(host: str, modus: str, ca: str = "") -> Datenbank:
+    d = Datenbank(Verbindungsdaten(host, PORT, "postgres", "postgres", "", SCHEMA, ssl=modus, ssl_ca=ca), "test")
+    await d.verbinden()
+    return d
+
+
+def _fremde_ca(pfad: Path) -> str:
+    """Selbst signierte CA, die mit dem Server nichts zu tun hat."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fremde CA")])
+    jetzt = datetime.now(UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(jetzt - timedelta(days=1)).not_valid_after(jetzt + timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    datei = pfad / "fremd.pem"
+    datei.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return str(datei)
+
+
+@mit_zertifikat
+async def test_ssl_pruefen_voll_mit_passender_ca() -> None:
+    _ssl_setzen(True)
+    try:
+        d = await _verbinden_als(SSL_NAME, "pruefen_voll", SSL_CA)
+        try:
+            assert await d.pool.fetchval("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()") is True
+            assert (d.verschluesselt, d.zertifikat_geprueft) == (True, True)
+        finally:
+            await d.schliessen()
+    finally:
+        _ssl_setzen(False)
+
+
+@mit_zertifikat
+async def test_ssl_pruefen_voll_falscher_name_scheitert() -> None:
+    import ssl as ssl_module
+    if HOST == SSL_NAME or HOST.startswith("/"):
+        pytest.skip("HOST muss ein anderer Name/eine IP als im Zertifikat sein")
+    _ssl_setzen(True)
+    try:
+        with pytest.raises(ssl_module.SSLCertVerificationError) as fehler:
+            await _verbinden_als(HOST, "pruefen_voll", SSL_CA)
+        assert ist_zertifikatsfehler(fehler.value)
+        d = await _verbinden_als(HOST, "pruefen_ca", SSL_CA)   # verify-ca: Name egal
+        assert (d.verschluesselt, d.zertifikat_geprueft) == (True, True)
+        await d.schliessen()
+    finally:
+        _ssl_setzen(False)
+
+
+@mit_zertifikat
+async def test_ssl_pruefen_fremde_ca_scheitert_ohne_rueckfall(tmp_path, monkeypatch) -> None:
+    import ssl as ssl_module
+    fremd = _fremde_ca(tmp_path)
+    _ssl_setzen(True)
+    try:
+        for modus in ("pruefen_ca", "pruefen_voll"):
+            d = Datenbank(Verbindungsdaten(SSL_NAME, PORT, "postgres", "postgres", "", SCHEMA,
+                                           ssl=modus, ssl_ca=fremd), "test")
+            versuche = []
+            orig = d._pool_anlegen
+
+            async def zaehlen(ssl, _orig=orig):
+                versuche.append(ssl)
+                return await _orig(ssl)
+
+            monkeypatch.setattr(d, "_pool_anlegen", zaehlen)
+            with pytest.raises(ssl_module.SSLCertVerificationError):
+                await d.verbinden()
+            assert len(versuche) == 1 and versuche[0] is not False   # kein unverschlüsselter Versuch
+        # erzwungen prüft nicht: dieselbe fremde CA stört nicht – verschlüsselt, aber nicht geprüft
+        d = await _verbinden_als(SSL_NAME, "erzwungen", fremd)
+        assert (d.verschluesselt, d.zertifikat_geprueft) == (True, False)
+        await d.schliessen()
+    finally:
+        _ssl_setzen(False)
+
+
+@mit_zertifikat
+async def test_ssl_pruefen_ohne_server_ssl_scheitert() -> None:
+    _ssl_setzen(False)
+    for modus in ("pruefen_ca", "pruefen_voll"):
+        with pytest.raises(ConnectionError):
+            await _verbinden_als(SSL_NAME, modus, SSL_CA)
 
 
 # ------------------------------------------- Runde 2 (ChatGPT, 24.11.)

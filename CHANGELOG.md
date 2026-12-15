@@ -2,6 +2,247 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.42 – 2026-12-15 (Integration; server/pg_tls.sh neu installieren; kein SQL)
+
+Punkt 5 der Reihenfolge vom 14.12.: Registeridentität und pg_tls-Feinschliff.
+
+- **Nach einem DB-Wechsel landen Werte nicht mehr unter der falschen Entität (Integration):** Eine
+  offene Lieferung trägt DB-Nummern. Nach Reconfigure auf eine andere DB, in der dieselbe Nummer etwas
+  anderes bedeutet, kam ein offener Gaswert 123,4 als Wasser an. Jede Lieferung führt jetzt mit, was ihre
+  Nummern bedeuten (entity_id, Einheit, Art; Attributsätze mit Hash und Inhalt). Vor jedem Senden – auch
+  beim manuellen Quarantäne-Wiederholen – werden die Nummern im aktuellen Register nachgeschlagen, fehlende
+  dort angelegt und nur bei Abweichung umgeschrieben (Warnung im Log, Zähler `zielwechsel_umgeschrieben`).
+  Lieferungen, die noch vor 0.1.42 gesichert wurden, haben diese Angaben nicht: Für die gilt weiter
+  **nicht mit Rückstand auf eine andere DB umstellen**. Test: `tests/test_zielwechsel_nachtest_0141.py`
+  (Nachtest der Prüfung auf Sollverhalten umgestellt, gegen 0.1.41: 2/2 rot).
+- **server/pg_tls.sh:** Rotation nur, wenn das aktive Paar gesichert ist (sonst `fehler_sicherung`, nichts
+  geändert – vorher wurde ein Fehler beim Sichern verschluckt). Der Rückweg nach gescheiterter Rotation wird
+  geprüft wie der Hinweg (`fehler_rueckweg`, Sicherung bleibt liegen). Der Startschutz prüft erst unter der
+  Sperre (vorher davor: ein inzwischen repariertes Paar wurde trotzdem durch die Reserve ersetzt). Fehlende
+  Reserve hat eigene Zustände (`ok_ohne_reserve`, `startschutz_ohne_reserve`). Das Skript lässt sich für
+  Tests laden (`source`), ohne etwas auszuführen. Test: `tests/test_pg_tls_0141.py` mit echtem openssl
+  (7 Fälle, gegen 0.1.41: 4 rot). Installieren:
+  `sudo install -m 755 server/pg_tls.sh /usr/local/sbin/pg_tls.sh`
+
+## 0.1.41 – 2026-12-15 (nur Integration, kein SQL)
+
+Puffer/Pakete grundsätzlich (Punkt 4 der Reihenfolge vom 14.12.): Nichts wird gelöscht oder abgelöst,
+bevor jede Teilmenge dauerhaft gesichert oder von der DB bestätigt ist. Nachtest der Prüfung
+(`tests/test_queue_nachtest_0141.py`, übernommen aus qaqueue): 19/19 grün, gegen 0.1.40: 14 rot. Die vier
+echten 0.1.38-Übergänge laufen nur mit dem 0.1.38-Code daneben und werden sonst übersprungen.
+
+- **Paketdatei erst nach gesicherter Quarantäne löschen:** Scheiterte die Sicherung des zu alten Teils
+  eines Pakets, galt er beim nächsten Takt als gesichert (er stand ja im Speicher) und die Datei wurde
+  gelöscht – der alte Teil war nach einem Neustart weg. Jetzt bleibt das Paket liegen, bis die
+  Quarantäne auf der Platte steht.
+- **Geretteter Rest behält seine feste ID:** Konnte der Rest beim Offline-Start nicht versiegelt werden,
+  ging er mit neuen Zeilen unter neuer ID raus und kam nach einem Neustart aus der alten Sicherung ein
+  zweites Mal (51, 52, 51). Er wird jetzt als eigene Lieferung mit seiner ID geliefert, sein zu alter
+  Teil kommt unter einer daraus abgeleiteten ID in die Quarantäne (Paket- und Online-Weg gleich).
+- **Rest nur im Speicher gehört in jede Sicherung:** Die Quarantäne-Sicherung beim Start oder die
+  Sicherung nach einer bestätigten Nachlieferung ersetzte den einzigen vollständigen Stand – der frische
+  Teil (72) bzw. ein wegen Registerausfall noch loser Wert (62) war nach einem Neustart weg.
+- **Start scheitert nicht mehr an einer Sicherung:** Lag das Paket schon auf der Platte und scheiterte nur
+  das Umschreiben der Sicherung, brach 0.1.39/0.1.40 den Start ab (Regression 0.1.39). Jetzt startet die
+  Integration offline weiter und holt die Sicherung nach.
+- **Gescheiterte Sicherung wird immer nachgeholt** (z. B. nach dem Dienst quarantaene_wiederholen) –
+  vorher blieb auf der Platte der alte Stand, nach Neustart lagen schon gelieferte Werte wieder in der
+  Quarantäne. Eine zu alte Nachlieferung kommt bei Wiederholungen nur einmal in die Quarantäne (vorher
+  drei Einträge derselben ID).
+- **Leere Wiederverbindung:** Nach dem Offline-Start setzt die gelungene Verbindung die Fehlerfolge
+  zurück – vorher blieben Startbestand und Lebenszeichen gesperrt, bis die erste echte Lieferung kam.
+- **Rest-ID enthält die Quelle (Eintrag):** Zwei unabhängige Schreiber mit zufällig gleichem Rest sind
+  zwei Lieferungen. Ein Paket aus 0.1.39 mit der alten ID wird erkannt und weiterverwendet.
+
+Offen: Register-Identität bei Reconfigure (bis dahin nie mit Rückstand auf eine andere DB umstellen),
+pg_tls-Feinschliff.
+
+## 0.1.40 – 2026-12-15 (Integration; 014 erneut einspielen, danach 997; neu: logbuch_002)
+
+Nachprüfung 14.12.2026 (zwei unabhängige KI-Prüfungen). Jeder Befund zuerst als Test reproduziert (schlägt gegen 0.1.39
+fehl), dann behoben, Gegenprobe gelaufen.
+
+- **SQL 014 `_luecken` – Ausfallanzeige je nach Fensterbeginn verschieden (SQL, Regression 0.1.39):**
+  Meldeten zwei Fehlernamen derselben Basis-ID zur selben Zeit 0 und 2, wählte `LIMIT 1` zufällig –
+  dieselben zwei Stunden kamen je nach Fensterbeginn als „ausfall“ oder „unveraendert“. Jetzt gilt fest
+  „Ausfall vor wieder gültig“, im Zustand vor dem Zeitraum genauso wie im Zeitraum. Dazu werden die
+  Fehler-Entitäten **aller** Namen der Basis-ID gesucht (kanonisch, jeder Alias, übergebener Name; auch
+  ein Fehlername, der nur noch als Alias existiert) – eine Fehlerreihe unter einem früheren Namen
+  fehlte vorher über den neuen Namen. Test: `tests/test_014_luecken_0140.py` (gegen 0.1.39: 4 von 5 rot).
+- **997 kannte die neue `_luecken`-Fassung nicht** (erwartete noch den md5 von 0.1.38): Beide
+  Sollwertlisten aktualisiert; Test vergleicht jetzt mit dem tatsächlich eingespielten Funktionstext.
+- **Index-Logbuch beim normalen HA-Stopp (Integration):** Nur das Entladen schloss das Logbuch ab; beim
+  normalen Stopp gingen offene Einträge verloren (online wie offline), ebenso ein Eintrag, den erst der
+  letzte Lieferlauf erzeugt (Neuaufnahme). Jetzt schließt der Schreiber das Logbuch nach seinem letzten
+  Lieferlauf ab (im `finally`, auch bei Fehler/Zeitlimit); beim Entladen dieselbe Reihenfolge. Mehrfacher
+  Abschluss wartet auf denselben Lauf. Offline wird jede neue Änderung im nächsten Takt gesichert, nicht
+  erst beim fälligen Verbindungsversuch. Abnahme: Lebenszyklus-Test `--strict` 10/10 (0.1.39: 4 Verluste).
+- **Index-Logbuch: Überlauf, Doppeleinträge, Gesamtzahl (Integration + `logbuch_002`):** Jeder Eintrag
+  hat eine feste Ereignis-ID (wandert mit in die Sicherung; alte Sicherungen bekommen eine aus dem
+  Inhalt abgeleitete). Bestätigt wird nach ID statt nach Anzahl, und während des Schreibens wird nicht
+  gekürzt (vorher ging bei 10.000 + 1 der neue Eintrag verloren). Ein Fehler erst bei der Rückgabe der
+  Verbindung nach dem Commit gilt als geschrieben. Mit `logbuch_002` schreibt die Integration
+  doppelsicher (`ON CONFLICT (ereignis) DO NOTHING`) – auch nach Neustart mit älterer Sicherung. Ohne
+  002 läuft alles wie bisher, nur ohne diesen Doppelschutz. Scheitert das Zählen, wird es im nächsten
+  Takt wiederholt (Attribut `gesamt_veraltet`). Tests: `tests/test_logbuch_0140.py` (gegen 0.1.39: 5/5
+  rot), echter PostgreSQL `tests_extern/test_logbuch_qapg.py` 14/14 (0.1.39: 6 rot).
+
+Bewusst nicht in dieser Runde (eigene Runde, Reihenfolge 14.12.): Puffer/Pakete grundsätzlich
+(Paketdatei/Snapshot erst nach dauerhafter Sicherung aller Teilmengen ablösen – Nachtest
+`test_queue_review116.py` reproduziert: 15 von 20 Fällen rot, unverändert gegenüber 0.1.39),
+Register-Identität bei Reconfigure (bis dahin: **nie mit Rückstand auf eine andere DB umstellen**),
+pg_tls-Feinschliff.
+
+## 0.1.39 – 2026-12-14 (Integration; 014 erneut einspielen; server/pg_tls.sh)
+
+Prüfrunde 7 (14.12.2026, abends, zwei unabhängige KI-Prüfungen). Jeder Befund mit einem Test, der
+gegen 0.1.38 fehlschlägt (Gegenprobe jeweils gelaufen).
+
+- **Messwert verloren bei Quarantäne-Fehler (Integration):** Lag im Puffer eine zu alte Zeile
+  neben einer frischen und scheiterte die Sicherung der Quarantäne, war die frische Zeile weg
+  (weder Puffer noch offene Lieferung). Jetzt wird die frische Lieferung zuerst übernommen, die
+  alte Zeile bleibt in der Quarantäne im Speicher, die Sicherung wird im nächsten Takt nachgeholt.
+- **Doppelte Lieferung nach Offline-Start (Integration):** Beim Beenden gerettete lose Zeilen
+  wurden nach der Wiederverbindung geliefert, blieben aber lose in der Sicherung; ein zweiter Start
+  ohne geordnetes Beenden lieferte sie unter neuer ID erneut. Jetzt werden sie beim Offline-Start
+  sofort mit fester, aus dem Inhalt abgeleiteter ID versiegelt; auch der Online-Start nutzt diese
+  ID. Die DB erkennt eine Wiederholung dadurch sicher als schon erhalten – auch wenn der Absturz
+  genau zwischen Versiegeln und Sichern kommt.
+- **Sicherung „vorgemerkt“ ≠ „gesichert“ (Integration):** Scheiterte beim Versiegeln die Sicherung
+  der offenen Lieferung, galt sie trotzdem als vorgemerkt und wurde nie erneut gesichert. Jetzt
+  bleibt ein Merker gesetzt, bis eine Sicherung gelingt; jeder Takt versucht es erneut.
+- **SQL 014 – Ausfälle über Alias (SQL):** Über einen Alias kamen Ausfall-Raster als
+  „unveraendert“, weil die Fehler-Entität unter dem übergebenen statt dem kanonischen Namen gesucht
+  wurde. `_luecken()` sucht jetzt über den kanonischen Namen (und weiter über den übergebenen).
+  014 einfach erneut einspielen (Schema-Version bleibt 14).
+- **Index-Logbuch doppelt (Integration):** Scheiterte nur das Zählen nach dem bestätigten
+  Schreiben, blieb der Eintrag offen und wurde ein zweites Mal geschrieben. Jetzt wird nach dem
+  Commit sofort entfernt; das Zählen ist nur noch Anzeige.
+- **TLS-Ampel (Integration):** Grün nur mit vollständigen Angaben. Fehlende Restlaufzeit,
+  fehlende TLS-Version oder ein Lesefehler beim Zertifikat sind gelb (vorher grün).
+- **server/pg_tls.sh:** Startschutz löscht die Reserve nur, wenn sie nachweislich eingesetzt ist
+  (vorher auch bei Fehlschlag); Schreibfehler beim Erzeugen eines Paares werden erkannt; eine
+  gescheiterte Einrichtung stellt auch die bisherigen Zertifikatsdateien wieder her; Sperre per
+  `flock` gegen parallele Läufe (Test mit der alten Fassung: zwei gleichzeitige Rotationen
+  scheiterten beide). Alle vier gegen PostgreSQL 16 nachgestellt, alt/neu verglichen.
+- **Tests/Pakete:** `test_pufferfaelle_0139.py` (4), `test_logbuch_0139.py`, Alias-Test in
+  `test_014_pg.py`, Ampel-Fälle ergänzt; `board/test_lzs_ausfaelle.js` lädt
+  `lzs-ausfaelle-modul.js` (vorher fehlende `neu_modul.js`); Zip mit Ausführungsrechten für
+  Skripte und ohne Caches. Lauf: 327 bestanden mit PostgreSQL 16 (`LZS_PG_LOKAL=1`), Board-Tests
+  alle OK.
+- **Offen (bewusst nicht in diesem Rutsch):** Speicherbedarf der Warteschlange beim Start (alle
+  Pakete im Speicher, bekannt seit 0.1.37) – eigene Entscheidung.
+
+
+## 0.1.38 – 2026-12-14 (Integration; Server-Skript server/pg_tls.sh)
+
+TLS-Ampel und rollende Zertifikate für die Verbindung zum db-server.
+
+- **TLS-Ampel (Integration):** neuer Sensor „TLS-Ampel“ (`gruen`/`gelb`/`rot`, Enum), alle
+  10 min mit dem DB-Zustand geprüft. Grün nur bei geprüftem Zertifikat (`pruefen_ca`/
+  `pruefen_voll`), TLS 1.3 und mehr als 30 Tagen Restlaufzeit; gelb bei „bevorzugt“/
+  „erzwungen“, TLS 1.2, Restlaufzeit < 30 Tage oder nicht abfragbarem Stand; rot ohne
+  Verbindung oder unverschlüsselt. Attribute: Grund, Modus, TLS-Version, Cipher,
+  Zertifikat-Nr. (aus `OU=Zertifikat N`), CN, Aussteller, gültig bis, Resttage, Fingerprint.
+  Version/Cipher meldet der Server (`pg_stat_ssl`), das Zertifikat liest die Integration aus
+  ihrer eigenen TLS-Sitzung. Nach einer Rotation zeigt die Ampel das neue Zertifikat, sobald
+  der Pool die Verbindung erneuert (spätestens beim HA-Neustart).
+- **Robust:** Die TLS-Abfrage läuft komplett im Schutzblock; ein Fehler setzt nur die Ampel
+  auf gelb, nie die Einrichtung oder Lieferung (erster Entwurf brach mit einer DB-Attrappe ohne
+  `verbunden` die Einrichtung ab – von den Tests gefunden).
+- **Diagnose:** `tls_stand` in den Diagnosedaten.
+- **server/pg_tls.sh (neu):** rollende Serverzertifikate für PostgreSQL – eigene CA (200 Jahre),
+  aktives Zertifikat (60 Tage) + Reserve (120 Tage), Rotation alle 10 Tage per Cron (04:15) mit
+  Selbsttest (`openssl s_client -starttls postgres` gegen die CA) und Rückfall aufs alte
+  Zertifikat, Startschutz als `ExecStartPre` (setzt bei defektem Zertifikat die Reserve ein,
+  blockiert den Start nie). Befehle: `pruefen`, `einrichten`, `rotieren [--jetzt]`,
+  `startcheck`, `status`. Auf dem db-server eingerichtet am 14.12.2026.
+- **Tests:** `tests/test_tls_ampel_0138.py` (11 Prüfungen; Gegenprobe: Schwelle `<=` statt `<`
+  wird erkannt), Sensoranzahl in `test_integration.py` 13 → 14.
+
+## 0.1.37 – 2026-12-13 (nur Integration)
+
+Prüfrunde 6 (13.12.2026, abends).
+
+- **Warteschlange beim Start (Speicher):** Die Paketdateien wurden erst alle eingelesen und dann
+  geparst – bei großem Rückstand lagen alle JSON-Texte neben den Paketen im Speicher. Jetzt Datei
+  für Datei (Probe: 12 Dateien, 96.000 Zeilen, 9,4 MB: Spitze 40,8 → 32,2 MB). Bleibt: Die
+  Warteschlange hält alle Zeilen im Arbeitsspeicher, etwa das Dreifache der Dateigröße.
+- **Tests:** PG-Schranke erkennt `lzs_test_*` per regulärem Ausdruck statt LIKE mit Escape;
+  `test_beenden.py` ohne RuntimeWarnings (echte Coroutine-Attrappe).
+
+## 0.1.36 – 2026-12-13 (Integration; 014 erneut einspielen; Board v1.3)
+
+Befunde der Prüfrunden 4 und 5 (13.12.2026), am Code nachvollzogen und je mit einem Test, der
+gegen 0.1.35 fehlschlägt. 014 einfach erneut einspielen (Schema-Version bleibt 14), danach zeigt
+997 `werte` und `_luecken` „gleich“.
+
+- **PG-Tests ohne Freigabe (Tests):** Acht `*_pg.py`-Dateien liefen ohne `LZS_PG_HOST` los und
+  legten/löschten über `runuser -u postgres psql` Datenbanken und Rollen am lokalen Cluster an.
+  Jetzt nur mit `LZS_PG_LOKAL=1`. Neu: Schranke vor dem ersten Test – ein freigegebener Cluster
+  mit fremden Datenbanken (z. B. `homeassistant`) bricht den Lauf ab, bevor etwas geändert wird.
+- **TLS-Tests hinterließen `ssl = off` (Tests):** Der vorherige ALTER-SYSTEM-Stand wird nach den
+  Tests wiederhergestellt (oder zurückgesetzt).
+- **Warteschlange kürzen bei Schreibfehler (Integration):** `ersetzen()` änderte das Paket im
+  Speicher, bevor die gekürzte Datei geschrieben war; bei voller Platte wurde später das gekürzte
+  Paket ausgeliefert und die vollständige Datei gelöscht – ungezählt. Jetzt erst schreiben.
+- **Unlesbare Dateien zählen zur Größe (Integration):** gegen die MB-Grenze, in der Diagnose
+  (`unlesbar_bytes`) und in der Meldung „Warteschlange über … MB“.
+- **max_punkte (014):** Im Rohpfad zählen die zusätzlichen Lückenzeilen mit – vorher konnte
+  `werte()` mehr Zeilen liefern als `max_punkte`.
+- **Leere `schema_version` (008–011, 013, 014, 800):** `max(version)` ist dann NULL, die Prüfung
+  „Vorgänger eingespielt?“ griff nicht. Jetzt `coalesce(…, 0)`.
+- **Board v1.3 (`energie-atlas-lzs`):** Eine Regeländerung während des Tippens blieb unsichtbar,
+  bis sich die Regeln erneut änderten – jetzt beim nächsten HA-Update. „Abbrechen“ während des
+  Speicherns eines Profils warf intern einen Fehler (Profil war gespeichert).
+
+## 0.1.35 – 2026-12-13 (Integration + 014 erneut einspielen)
+
+Befunde aus der Prüfung vom 13.12.2026. Reihenfolge zur Integration egal; 014 einfach
+erneut einspielen (Schema-Version bleibt 14), danach zeigt 997 `_luecken` wieder „gleich“.
+
+- **Falsche Datenlücken bei ruhigen Sensoren (014, Integration):** `_luecken()` wertete
+  jede Pause über 5 min im Lieferprotokoll als `keine_daten`. Die Integration liefert aber
+  nur bei Zustandsänderungen: Ein unveränderter Sensor erschien nach einer einzigen
+  Lieferung als `wert, keine_daten, keine_daten, …`, obwohl der letzte Wert galt.
+  - Integration: **Lebenszeichen** – mindestens jede Minute eine Zeile ohne Datensätze im
+    Lieferprotokoll (`zeilen_soll = 0`, `von` = Ende der vorigen, `bis` = jetzt). Erst nach
+    der Startsperre, nur ohne ausstehende Nachlieferungen/Warteschlange, beim Beenden ein
+    letztes. Ein Fehler beim Lebenszeichen zählt nicht als Lieferfehler. Nach einem
+    DB-Ausfall deckt das erste Lebenszeichen die ganze Zeit ab (solange HA lief).
+  - 014: Lücke im Protokoll zählt nur, wenn direkt davor (≤ 10 min) ein Lebenszeichen
+    steht. Ohne Lebenszeichen (Altdaten, ältere Integration) gilt die Zeit als
+    `unveraendert`. Echte Ausfälle und belegte Lücken bleiben. `lieferung_24h` zählt
+    Lebenszeichen nicht; neuer Teilindex `lieferung_lebenszeichen`.
+- **Performance `_luecken()`:** las für Ausfall-Markierungen alle Rohdaten der Entität bis
+  `p_bis` (ohne Untergrenze). Jetzt je Quelle nur der jüngste Zustand vor `p_von` plus die
+  Ereignisse im Zeitraum. Lokal (PostgreSQL 16, 600.000 Rohzeilen, Fenster 2 h):
+  269 ms → 29 ms je Aufruf; Ausfall-Ergebnis in 60 Zufallsfenstern identisch zur alten Fassung.
+- **TLS prüft die Serveridentität (Integration):** neue Modi „Prüfen (CA)“ (`verify-ca`) und
+  „Prüfen (CA + Name)“ (`verify-full`) mit optionaler CA-Datei (PEM, relativ zum
+  HA-Konfigurationsordner oder absolut; leer = Systemzertifikate). Kein Rückfall auf
+  unverschlüsselt. „Bevorzugt“/„Erzwungen“ unverändert (verschlüsselt, Server nicht
+  geprüft) – bestehende Einträge behalten ihr Verhalten. Einrichtungsdialog mit eigenen
+  Fehlern „CA-Datei …“ und „Serverzertifikat abgelehnt“; Diagnose: `ssl_modus`,
+  `ssl_ca_gesetzt`, `zertifikat_geprueft`, `servername_geprueft` (vorher immer false).
+- **Warteschlange:** `json.dumps()` der Pakete läuft im Executor statt in der HA-Hauptschleife.
+- **Doku:** README-Einrichtung auf 001–014 mit Versionstabelle, SSL-Abschnitt, Lebenszeichen;
+  Hinweistexte im Einrichtungsdialog nennen 001–014 statt 001–004.
+- Tests: `test_lebenszeichen_0135.py` (6), `test_ssl_0135.py` (7), `test_014_pg.py` (+5,
+  Hilfsfunktion schreibt jetzt Lebenszeichen), `test_db_pg.py` (+4 echte TLS-Handshakes,
+  braucht `LZS_PG_SSL_CA`/`LZS_PG_SSL_NAME`), `test_warteschlange_0135.py`.
+
+## 0.1.34 – 2026-12-13 (nur Integration)
+
+- Einrichten scheitert **nach** erfolgreichem Start des Schreibers (z. B. Plattform-Setup):
+  jetzt wie beim Entladen gestoppt (letzter Lieferversuch + Sicherung). Vorher nur
+  abgemeldet – Werte aus diesem Zeitfenster lagen nur im Speicher und gingen verloren.
+- Warteschlange: eine unlesbare Datei bricht das Laden nicht mehr ab (steht in der Diagnose
+  unter `warteschlange.unlesbar`); Schreibfehler hinterlässt keine halbe `.tmp`-Datei;
+  nach einem Schreibfehler 60 s Pause statt neuer Versuch bei jedem Takt.
+- Diagnose: Host/Benutzer/DB/Logbuch-DB auch in Fehlertexten geschwärzt; neu
+  `warteschlange`, `offline`, `zertifikat_geprueft`; Download auch für nicht geladene Einträge.
+
 ## 0.1.33 (HA-Start ohne db-server; kein neues SQL)
 
 - Einrichtung: keine feste IP-Adresse mehr als Vorgabe im Feld „Server“.

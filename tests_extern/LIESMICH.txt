@@ -1,0 +1,13 @@
+Nachtests aus der Prüfung vom 14.12.2026 (Astra/Luna), für 0.1.40 angepasst. Laufen NICHT in der
+normalen Suite (eigene Voraussetzungen). Nur gegen Wegwerf-Instanzen, nie gegen den db-server.
+
+lifecycle_test.py + db_attrappe.py  – Index-Logbuch beim echten HA-Stopp/Entladen (SQLite-Attrappe)
+    python3 -B tests_extern/lifecycle_test.py --release . --strict      (aus arbeit/)
+    0.1.40: 10/10 ohne Verlust; 0.1.39: 4 Verluste.
+    Angepasst: HA 2026.2 (async_load_base_functionality gibt None zurück), Ereignis-ID im Vergleich
+    ausgeblendet, später Eintrag (spaet) ist beim Stopp schon geschrieben.
+
+test_logbuch_qapg.py – Logbuch gegen echten PostgreSQL (eigener Cluster 127.0.0.1:57493, Datenverzeichnis
+    .../lzs0139-qapg-*/data, Projektkopie im Ordner "qapg", logbuch_001 + logbuch_002 im Schema qa_log).
+    Variablen: LZS_PG_HOST=127.0.0.1 LZS_PG_PORT=57493 QAPG_ROOT QAPG_DATA QAPG_EVIDENCE
+    0.1.40: 14/14; 0.1.39: 8/14.

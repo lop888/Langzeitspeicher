@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Langzeitspeicher einrichten",
-        "description": "Verbindung zum db-server. Vorher müssen dort die SQL-Skripte 001–004 für dieses Schema eingespielt sein. Direkt auf Port 5432 verbinden, nicht über PgBouncer.",
+        "description": "Verbindung zum db-server. Vorher müssen dort die SQL-Skripte für dieses Schema eingespielt sein (001–014, Reihenfolge siehe README). Direkt auf Port 5432 verbinden, nicht über PgBouncer.",
         "data": {
           "host": "Server",
           "port": "Port",
@@ -11,7 +11,12 @@
           "schema": "Schema",
           "username": "Benutzer (Writer)",
           "password": "Passwort",
-          "ssl": "Verschlüsselung (SSL)"
+          "ssl": "Verschlüsselung (SSL)",
+          "ssl_ca": "CA-Zertifikat (PEM-Datei, nur für „Prüfen“)"
+        },
+        "data_description": {
+          "ssl": "Bevorzugt und Erzwungen verschlüsseln, prüfen aber nicht, mit welchem Server verbunden wird. Nur „Prüfen (CA + Name)“ stellt sicher, dass es wirklich der db-server ist.",
+          "ssl_ca": "Pfad zur PEM-Datei der CA, die das Serverzertifikat signiert hat, absolut oder relativ zum HA-Konfigurationsordner (z. B. lzs_ca.pem). Leer = Stammzertifikate des Systems."
         }
       },
       "reconfigure": {
@@ -21,15 +26,22 @@
           "port": "Port",
           "username": "Benutzer (Writer)",
           "password": "Passwort",
-          "ssl": "Verschlüsselung (SSL)"
+          "ssl": "Verschlüsselung (SSL)",
+          "ssl_ca": "CA-Zertifikat (PEM-Datei, nur für „Prüfen“)"
+        },
+        "data_description": {
+          "ssl": "Bevorzugt und Erzwungen verschlüsseln, prüfen aber nicht, mit welchem Server verbunden wird. Nur „Prüfen (CA + Name)“ stellt sicher, dass es wirklich der db-server ist.",
+          "ssl_ca": "Pfad zur PEM-Datei der CA, die das Serverzertifikat signiert hat, absolut oder relativ zum HA-Konfigurationsordner (z. B. lzs_ca.pem). Leer = Stammzertifikate des Systems."
         }
       }
     },
     "error": {
       "keine_verbindung": "Keine Verbindung zum db-server (Server, Port, Benutzer oder Passwort prüfen).",
-      "schema": "Schema fehlt oder hat die falsche Version. SQL-Skripte 001–004 auf dem db-server einspielen.",
+      "schema": "Schema fehlt oder hat die falsche Version. SQL-Skripte (001–014, siehe README) auf dem db-server einspielen.",
       "schema_name": "Ungültiger Schemaname: nur Kleinbuchstaben, Ziffern und Unterstrich, z. B. lzs oder lzs_test.",
-      "port": "Ungültiger Port (1–65535)."
+      "port": "Ungültiger Port (1–65535).",
+      "ssl_ca": "CA-Datei nicht gefunden oder kein gültiges PEM-Zertifikat.",
+      "ssl_zertifikat": "Serverzertifikat abgelehnt: nicht von der CA signiert, abgelaufen oder der Servername steht nicht im Zertifikat."
     },
     "abort": {
       "already_configured": "Diese Verbindung ist bereits eingerichtet.",
@@ -170,9 +182,11 @@
     },
     "ssl": {
       "options": {
-        "bevorzugt": "Bevorzugt (wenn der Server es kann)",
-        "erzwungen": "Erzwungen",
-        "aus": "Aus"
+        "bevorzugt": "Bevorzugt – verschlüsselt, wenn der Server es kann; Server nicht geprüft",
+        "erzwungen": "Erzwungen – immer verschlüsselt; Server nicht geprüft",
+        "pruefen_ca": "Prüfen (CA) – verschlüsselt, Zertifikat muss von der CA stammen; Name nicht geprüft",
+        "pruefen_voll": "Prüfen (CA + Name) – wie CA, zusätzlich muss der Server im Zertifikat stehen",
+        "aus": "Aus – unverschlüsselt"
       }
     }
   },

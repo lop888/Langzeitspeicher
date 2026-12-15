@@ -23,6 +23,7 @@ from .const import (
     CONF_PORT,
     CONF_SCHEMA,
     CONF_SSL,
+    CONF_SSL_CA,
     CONF_USERNAME,
     DEFAULT_OPTIONS,
     DEFAULT_LOGBUCH_DB,
@@ -92,6 +93,7 @@ def verbindungsdaten(daten: dict) -> Verbindungsdaten:
         password=daten[CONF_PASSWORD],
         schema=daten[CONF_SCHEMA],
         ssl=daten.get(CONF_SSL, SSL_BEVORZUGT),
+        ssl_ca=daten.get(CONF_SSL_CA) or "",
     )
 
 
@@ -142,9 +144,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: LzsConfigEntry) -> bool:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
         # 0.1.23: Scheitert der Rest des Einrichtens, Schreiber und DB-Pool wieder schliessen –
-        # sonst hoerte beim Neuversuch ein zweiter Schreiber auf denselben Event-Bus
+        # sonst hoerte beim Neuversuch ein zweiter Schreiber auf denselben Event-Bus.
+        # 0.1.34: starten() war erfolgreich, der Schreiber hat also schon Werte gepuffert –
+        # wie beim Entladen stoppen (letzter Lieferversuch + Sicherung), nicht nur abmelden.
+        # 0.1.40: erst der Schreiber (sein letzter Lauf kann noch Logbuch-Einträge erzeugen), dann das Logbuch
+        try:
+            await schreiber.stoppen()
+        except Exception as err:  # noqa: BLE001 – Fehler des Einrichtens hat Vorrang
+            _LOGGER.warning("Schreiber nach gescheitertem Einrichten nicht sauber beendet: %s", err)
+            schreiber.abmelden()
         await _logbuch_stoppen(entry)
-        await _aufraeumen(db, schreiber)
+        await db.schliessen()
         raise
     return True
 
@@ -475,7 +485,10 @@ async def _optionen_geaendert(hass: HomeAssistant, entry: LzsConfigEntry) -> Non
 async def async_unload_entry(hass: HomeAssistant, entry: LzsConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
-        await _logbuch_stoppen(entry)
-        await entry.runtime_data.schreiber.stoppen()
+        # 0.1.40: Reihenfolge wie beim HA-Stopp – erst letzter Lieferlauf, dann Logbuch abschließen
+        try:
+            await entry.runtime_data.schreiber.stoppen()
+        finally:
+            await _logbuch_stoppen(entry)
         await entry.runtime_data.db.schliessen()
     return ok

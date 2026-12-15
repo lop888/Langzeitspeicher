@@ -37,11 +37,10 @@ CREATE TABLE IF NOT EXISTS fehler_ausnahme (
     angelegt timestamptz NOT NULL DEFAULT now()
 );
 
--- Keine Vorgaben: Die Liste wird ab 843 / Integration 0.1.26 in Home Assistant gepflegt
--- (Konfigurieren > Ungültige Werte > "Ausfall-Liste: ausblenden"). Beispiel von Hand:
---   INSERT INTO fehler_ausnahme (muster, notiz) VALUES
---       ('sensor.wetterstation_*', 'Lücken durch Sendeintervall, kein Geräteausfall')
---   ON CONFLICT (muster) DO NOTHING;
+INSERT INTO fehler_ausnahme (muster, notiz) VALUES
+    ('sensor.gw3000a_*', 'Ecowitt GW3000A: Lücken durch Sendeintervall/Neustart, kein Geräteausfall'),
+    ('sensor.therme_*',  'Therme (Optolink): Lücken durch Abfrageintervall, kein Geräteausfall')
+ON CONFLICT (muster) DO NOTHING;
 
 -- Muster -> LIKE: "_" und "%" wörtlich, "*" beliebig
 CREATE OR REPLACE FUNCTION _fehler_ausgenommen(p_entity text)

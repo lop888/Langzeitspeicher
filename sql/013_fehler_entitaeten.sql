@@ -36,7 +36,7 @@ END $$;
 SET search_path TO :"schema", public;
 DO $$
 BEGIN
-    IF (SELECT max(version) FROM schema_version) < 11 THEN
+    IF coalesce((SELECT max(version) FROM schema_version), 0) < 11 THEN   -- 0.1.36: leere Tabelle = fehlt
         RAISE EXCEPTION '011 ist nicht eingespielt – Abbruch, nichts geändert';
     END IF;
 END $$;

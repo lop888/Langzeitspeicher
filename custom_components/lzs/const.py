@@ -8,8 +8,8 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.33"
-VERSION_ERSTELLT = "2026-12-10"
+VERSION = "0.1.42"
+VERSION_ERSTELLT = "2026-12-15"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
 # diese Version arbeiten kann. Ab 5 wird zusätzlich "ausfall_seit" gepflegt.
@@ -29,6 +29,8 @@ CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
 CONF_SCHEMA = "schema"
 CONF_SSL = "ssl"
+# 0.1.35: CA-Zertifikat (PEM-Datei) für die Modi mit Zertifikatsprüfung
+CONF_SSL_CA = "ssl_ca"
 
 DEFAULT_PORT = 5432
 DEFAULT_DATABASE = "homeassistant"
@@ -205,6 +207,11 @@ VERSIEGELN_ZEILEN = 20_000
 # Nachsenden nach einem Ausfall: je Takt höchstens so viele Lieferungen / so lange
 NACHSENDEN_MAX_LIEFERUNGEN = 25
 NACHSENDEN_MAX_S = 3.0
+# Lebenszeichen (0.1.35): mindestens so oft eine Zeile ohne Datensätze ins Lieferprotokoll
+# (von = Ende des vorigen Lebenszeichens, bis = jetzt). Daran erkennt werte() (SQL 014),
+# dass HA lief und ein unveränderter Sensor weiter gilt. Muss deutlich unter der
+# Lückengrenze von 5 min in _luecken() liegen.
+LEBENSZEICHEN_S = 60
 # Letzter Lieferversuch beim Beenden: so lange höchstens warten
 LETZTER_VERSUCH_SEKUNDEN = 15
 SERVICE_QUARANTAENE = "quarantaene_wiederholen"

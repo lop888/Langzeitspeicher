@@ -9,6 +9,7 @@ import pytest
 
 import test_fehler_013_pg as t
 from test_fehler_013_pg import S, anlegen, datenbank, psql, werte, zeilen  # noqa: F401
+from test_fehler_013_pg import pytestmark  # noqa: F401  (0.1.36: Freigabe LZS_PG_LOKAL=1)
 
 SKRIPT = (pathlib.Path(t.SKRIPT).parent / "842_fehler_ausnahmen.sql").resolve()
 
@@ -18,13 +19,6 @@ def ausnahmen(datenbank):
     psql("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yaml') "
          "THEN CREATE ROLE yaml LOGIN; END IF; END $$;")
     psql("", datei=SKRIPT, variablen={"schema": S})
-    # Das Skript bringt keine Vorgaben mit; die Tests legen ihre Beispiel-Muster selbst an
-    _NACH_SKRIPT[:] = [z[0] for z in werte("SELECT muster FROM fehler_ausnahme ORDER BY 1")]
-    psql(f"INSERT INTO {S}.fehler_ausnahme (muster, notiz) VALUES "
-         "('sensor.gw3000a_*', 'Test'), ('sensor.therme_*', 'Test') ON CONFLICT DO NOTHING")
-
-
-_NACH_SKRIPT: list = []
 
 
 def _ausfall(name: str, minuten_her: int = 60) -> None:
@@ -33,8 +27,7 @@ def _ausfall(name: str, minuten_her: int = 60) -> None:
                            (f"now() - interval '{minuten_her - 1} minutes'", 0)])
 
 
-def test_keine_vorgaben_im_skript() -> None:
-    assert _NACH_SKRIPT == []
+def test_voreingestellte_ausnahmen() -> None:
     assert [z[0] for z in werte("SELECT muster FROM fehler_ausnahme ORDER BY 1")] == [
         "sensor.gw3000a_*", "sensor.therme_*"]
 

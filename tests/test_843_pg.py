@@ -8,6 +8,7 @@ import pytest
 
 import test_fehler_013_pg as t
 from test_fehler_013_pg import S, datenbank, psql, werte  # noqa: F401
+from test_fehler_013_pg import pytestmark  # noqa: F401  (0.1.36: Freigabe LZS_PG_LOKAL=1)
 
 D = pathlib.Path(t.SKRIPT).parent
 
@@ -16,11 +17,6 @@ D = pathlib.Path(t.SKRIPT).parent
 def eingespielt(datenbank):
     for name in ("842_fehler_ausnahmen.sql", "843_fehler_ausnahmen_ha.sql"):
         psql("", datei=(D / name).resolve(), variablen={"schema": S})
-    # Beispiel-Muster wie eine bestehende Installation (842 selbst bringt keine Vorgaben mit)
-    psql(f"INSERT INTO {S}.fehler_ausnahme (muster, notiz) VALUES "
-         "('sensor.gw3000a_*', 'Wetterstation'), "
-         "('sensor.therme_*', 'Therme (Optolink): Lücken durch Abfrageintervall, kein Geräteausfall') "
-         "ON CONFLICT DO NOTHING")
 
 
 def test_lesen_und_setzen_spiegelt_genau() -> None:

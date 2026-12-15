@@ -37,7 +37,7 @@ class Weg:
     async def verbinden(self):
         self.versuche += 1
         if not self.an:
-            raise OSError("Connect call failed ('db-server.local', 5432)")
+            raise OSError("Connect call failed ('192.168.1.10', 5432)")
         return await self._orig()
 
 

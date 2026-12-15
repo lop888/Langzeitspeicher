@@ -8,7 +8,7 @@ dieser Zeit am Lock wartet, läuft weiter, sobald das Zeitlimit greift.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -129,7 +129,7 @@ async def test_final_write_takt_ueberschreibt_sicherung(hass: HomeAssistant, db:
         await asyncio.sleep(0.1)
         takt.cancel()                            # HA-Prozess endet
     # Prozessende: kein weiterer Sicherungsversuch
-    with patch.object(s, "_letzter_versuch", side_effect=lambda: asyncio.sleep(0)):
+    with patch.object(s, "_letzter_versuch", new=AsyncMock(return_value=None)):   # 0.1.36: echte Coroutine-Attrappe, keine Warnung
         await hass.config_entries.async_unload(entry.entry_id)
     with patch("custom_components.lzs.Datenbank", return_value=db):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -180,7 +180,7 @@ async def test_final_write_waehrend_takt_den_lock_haelt(hass: HomeAssistant, db:
         freigabe.set()                           # DB antwortet: N bestätigt
         await asyncio.sleep(0.1)
         takt.cancel()                            # HA-Prozess endet
-    with patch.object(s, "_letzter_versuch", side_effect=lambda: asyncio.sleep(0)):
+    with patch.object(s, "_letzter_versuch", new=AsyncMock(return_value=None)):   # 0.1.36: echte Coroutine-Attrappe, keine Warnung
         await hass.config_entries.async_unload(entry.entry_id)
     with patch("custom_components.lzs.Datenbank", return_value=db):
         assert await hass.config_entries.async_setup(entry.entry_id)

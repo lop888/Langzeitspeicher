@@ -39,7 +39,7 @@ END $$;
 SET search_path TO :"schema", public;
 DO $$
 BEGIN
-    IF (SELECT max(version) FROM schema_version) < 9 THEN
+    IF coalesce((SELECT max(version) FROM schema_version), 0) < 9 THEN   -- 0.1.36: leere Tabelle = fehlt
         RAISE EXCEPTION '009 ist nicht eingespielt – Abbruch, nichts geändert';
     END IF;
 END $$;

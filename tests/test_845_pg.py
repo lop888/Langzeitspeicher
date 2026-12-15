@@ -8,6 +8,7 @@ import pytest
 
 import test_fehler_013_pg as t
 from test_fehler_013_pg import S, anlegen, datenbank, psql, werte, zeilen  # noqa: F401
+from test_fehler_013_pg import pytestmark  # noqa: F401  (0.1.36: Freigabe LZS_PG_LOKAL=1)
 
 D = pathlib.Path(t.SKRIPT).parent
 SKRIPT = (D / "845_fehler_board_vorausrechnen.sql").resolve()

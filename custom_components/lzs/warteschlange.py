@@ -15,6 +15,8 @@ Warteschlange), geliefert wird die Datei gelöscht. Schreiben atomar (tmp + fsyn
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
@@ -56,12 +58,29 @@ class Paket:
 def _schreiben(pfad: str, text: str) -> int:
     os.makedirs(os.path.dirname(pfad), exist_ok=True)
     tmp = pfad + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, pfad)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, pfad)
+    except BaseException:
+        # 0.1.34: Platte voll o. ä. – keine halbe .tmp-Datei liegen lassen (belegt sonst
+        # genau den Platz, der fehlt); das Original (falls da) ist unverändert
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     return os.path.getsize(pfad)
+
+
+def _paket_schreiben(pfad: str, p_id: uuid.UUID, erstellt: datetime, zeilen: list) -> int:
+    """Im Executor (0.1.35): JSON bauen und schreiben. Vorher lief json.dumps() in der
+    HA-Hauptschleife – bei 20.000 Zeilen je Paket spürbar blockierend."""
+    text = json.dumps({"id": str(p_id), "erstellt": erstellt.isoformat(),
+                       "zeilen": [z.als_json() for z in zeilen]}, separators=(",", ":"))
+    return _schreiben(pfad, text)
 
 
 def _loeschen(pfad: str) -> None:
@@ -71,20 +90,55 @@ def _loeschen(pfad: str) -> None:
         pass
 
 
-def _alle_lesen(ordner: str) -> list[tuple[str, str, int]]:
+def _alle_laden(ordner: str, zeile_aus_json) -> list[tuple[str, Paket | Exception, int]]:
+    """Im Executor (0.1.35): lesen und parsen, nicht erst json.loads in der Hauptschleife.
+    0.1.36: mit Dateigröße je Eintrag, auch für unlesbare Dateien."""
+    aus: list[tuple[str, Paket | Exception, int]] = []
+    for name, text, groesse in _alle_lesen(ordner):
+        try:
+            if isinstance(text, Exception):
+                raise text
+            d = json.loads(text)
+            aus.append((name, Paket(zeilen=[zeile_aus_json(z) for z in d["zeilen"]], id=uuid.UUID(d["id"]),
+                                    erstellt=datetime.fromisoformat(d["erstellt"]), groesse=groesse), groesse))
+        except Exception as err:  # noqa: BLE001
+            aus.append((name, err, groesse))
+    return aus
+
+
+def _alle_lesen(ordner: str) -> Iterator[tuple[str, str | Exception, int]]:
+    """Alle Paketdateien lesen. Ein Fehler betrifft nur die eine Datei (0.1.34).
+
+    Vorher brach eine einzige unlesbare Datei (kein UTF-8, keine Rechte, Ordner mit
+    .json-Namen) das ganze Laden ab – und damit den Start der Integration.
+    0.1.36: Generator – Datei für Datei; _alle_laden parst jede sofort, statt erst alle
+    Texte zu sammeln (bei großem Rückstand lagen sonst alle JSON-Texte neben den Paketen).
+    """
     if not os.path.isdir(ordner):
-        return []
-    aus = []
+        return
     for name in sorted(os.listdir(ordner)):
         pfad = os.path.join(ordner, name)
         if name.endswith(".tmp"):
-            os.remove(pfad)   # abgebrochenes Schreiben: das Original (falls da) ist unverändert
+            try:
+                if os.path.isfile(pfad):
+                    os.remove(pfad)   # abgebrochenes Schreiben: das Original (falls da) ist unverändert
+            except OSError as err:
+                _LOGGER.warning("Warteschlange: %s nicht entfernbar: %s", name, err)
             continue
         if not name.endswith(ENDUNG):
             continue
-        with open(pfad, encoding="utf-8") as f:
-            aus.append((name, f.read(), os.path.getsize(pfad)))
-    return aus
+        try:
+            with open(pfad, encoding="utf-8") as f:
+                text = f.read()
+            groesse = os.path.getsize(pfad)
+        except (OSError, UnicodeDecodeError) as err:
+            try:
+                groesse = os.path.getsize(pfad) if os.path.isfile(pfad) else 0
+            except OSError:
+                groesse = 0
+            yield name, err, groesse   # 0.1.36: Größe auch für unlesbare Dateien
+            continue
+        yield name, text, groesse
 
 
 class Warteschlange:
@@ -96,6 +150,7 @@ class Warteschlange:
         self._zeile_aus_json = zeile_aus_json
         self.pakete: list[Paket] = []
         self.unlesbar: list[str] = []
+        self.unlesbar_groesse = 0   # 0.1.36: Bytes unlesbarer Dateien (liegen weiter auf der Platte)
 
     def _pfad(self, p: Paket) -> str:
         return os.path.join(self.ordner, p.dateiname)
@@ -104,23 +159,24 @@ class Warteschlange:
         """Pakete vom letzten Lauf einlesen. Unlesbare Dateien bleiben liegen (nichts löschen)."""
         self.pakete = []
         self.unlesbar = []
-        for name, text, groesse in await self.hass.async_add_executor_job(_alle_lesen, self.ordner):
-            try:
-                d = json.loads(text)
-                p = Paket(zeilen=[self._zeile_aus_json(z) for z in d["zeilen"]], id=uuid.UUID(d["id"]),
-                          erstellt=datetime.fromisoformat(d["erstellt"]), groesse=groesse)
-            except Exception as err:  # noqa: BLE001
+        self.unlesbar_groesse = 0
+        for name, p, groesse in await self.hass.async_add_executor_job(_alle_laden, self.ordner, self._zeile_aus_json):
+            if isinstance(p, Exception):
                 self.unlesbar.append(name)
-                _LOGGER.error("Warteschlange: Datei %s unlesbar, bleibt liegen: %s", name, err)
+                self.unlesbar_groesse += groesse
+                _LOGGER.error("Warteschlange: Datei %s unlesbar, bleibt liegen: %s", name, p)
                 continue
             self.pakete.append(p)
         return sum(len(p.zeilen) for p in self.pakete)
 
-    async def ablegen(self, zeilen: list) -> Paket:
-        """Neues Paket versiegeln und sicher speichern. Fehler gehen an den Aufrufer."""
-        p = Paket(zeilen=zeilen)
+    async def ablegen(self, zeilen: list, pid: uuid.UUID | None = None) -> Paket:
+        """Neues Paket versiegeln und sicher speichern. Fehler gehen an den Aufrufer.
+
+        pid (0.1.39): feste Lieferungs-ID, z. B. für beim Beenden gerettete Zeilen.
+        """
+        p = Paket(zeilen=zeilen, id=pid) if pid is not None else Paket(zeilen=zeilen)
         p.groesse = await self.hass.async_add_executor_job(
-            _schreiben, self._pfad(p), json.dumps(p.als_json(), separators=(",", ":")))
+            _paket_schreiben, self._pfad(p), p.id, p.erstellt, list(zeilen))
         self.pakete.append(p)
         return p
 
@@ -129,9 +185,13 @@ class Warteschlange:
         if not zeilen:
             await self.entfernen(p)
             return
+        # 0.1.36: erst schreiben, dann den Speicherstand ändern. Vorher war p.zeilen schon
+        # gekürzt, wenn das Schreiben scheiterte (Platte voll) – die Datei hatte noch alles,
+        # ausgeliefert und gelöscht wurde aber das gekürzte Paket, ungezählt.
+        groesse = await self.hass.async_add_executor_job(
+            _paket_schreiben, self._pfad(p), p.id, p.erstellt, list(zeilen))
         p.zeilen = zeilen
-        p.groesse = await self.hass.async_add_executor_job(
-            _schreiben, self._pfad(p), json.dumps(p.als_json(), separators=(",", ":")))
+        p.groesse = groesse
 
     async def entfernen(self, p: Paket) -> None:
         await self.hass.async_add_executor_job(_loeschen, self._pfad(p))
@@ -143,7 +203,8 @@ class Warteschlange:
 
     @property
     def groesse(self) -> int:
-        return sum(p.groesse for p in self.pakete)
+        """Belegter Platz – 0.1.36 mit unlesbaren Dateien (zählen gegen die MB-Grenze)."""
+        return sum(p.groesse for p in self.pakete) + self.unlesbar_groesse
 
     @property
     def zaehler(self) -> int:

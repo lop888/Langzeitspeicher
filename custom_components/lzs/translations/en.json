@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Set up long-term storage",
-        "description": "Connection to the database server. SQL scripts 001–004 (optionally 005) must already be applied for this schema. Connect directly to port 5432, not through PgBouncer.",
+        "description": "Connection to the database server. The SQL scripts for this schema must already be applied (001–014, order see README). Connect directly to port 5432, not through PgBouncer.",
         "data": {
           "host": "Server",
           "port": "Port",
@@ -11,7 +11,12 @@
           "schema": "Schema",
           "username": "User (writer)",
           "password": "Password",
-          "ssl": "Encryption (SSL)"
+          "ssl": "Encryption (SSL)",
+          "ssl_ca": "CA certificate (PEM file, only for “Verify”)"
+        },
+        "data_description": {
+          "ssl": "Preferred and Required encrypt, but do not check which server you are connected to. Only “Verify (CA + name)” makes sure it really is the database server.",
+          "ssl_ca": "Path to the PEM file of the CA that signed the server certificate, absolute or relative to the HA config folder (e.g. lzs_ca.pem). Empty = system root certificates."
         }
       },
       "reconfigure": {
@@ -21,15 +26,22 @@
           "port": "Port",
           "username": "User (writer)",
           "password": "Password",
-          "ssl": "Encryption (SSL)"
+          "ssl": "Encryption (SSL)",
+          "ssl_ca": "CA certificate (PEM file, only for “Verify”)"
+        },
+        "data_description": {
+          "ssl": "Preferred and Required encrypt, but do not check which server you are connected to. Only “Verify (CA + name)” makes sure it really is the database server.",
+          "ssl_ca": "Path to the PEM file of the CA that signed the server certificate, absolute or relative to the HA config folder (e.g. lzs_ca.pem). Empty = system root certificates."
         }
       }
     },
     "error": {
       "keine_verbindung": "Cannot connect to the database server (check server, port, user and password).",
-      "schema": "Schema is missing or has an unsupported version. Apply SQL scripts 001–004 on the database server.",
+      "schema": "Schema is missing or has an unsupported version. Apply the SQL scripts (001–014, see README) on the database server.",
       "schema_name": "Invalid schema name: lowercase letters, digits and underscore only, e.g. lzs or lzs_test.",
-      "port": "Invalid port (1–65535)."
+      "port": "Invalid port (1–65535).",
+      "ssl_ca": "CA file not found or not a valid PEM certificate.",
+      "ssl_zertifikat": "Server certificate rejected: not signed by the CA, expired, or the server name is not in the certificate."
     },
     "abort": {
       "already_configured": "This connection is already configured.",
@@ -170,9 +182,11 @@
     },
     "ssl": {
       "options": {
-        "bevorzugt": "Preferred (if the server supports it)",
-        "erzwungen": "Required",
-        "aus": "Off"
+        "bevorzugt": "Preferred – encrypted if the server supports it; server not verified",
+        "erzwungen": "Required – always encrypted; server not verified",
+        "pruefen_ca": "Verify (CA) – encrypted, certificate must be signed by the CA; name not checked",
+        "pruefen_voll": "Verify (CA + name) – like CA, and the server must be named in the certificate",
+        "aus": "Off – unencrypted"
       }
     }
   },

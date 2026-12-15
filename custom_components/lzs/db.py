@@ -94,6 +94,11 @@ class Lieferung:
     versuche: int = 0
     datenfehler: int = 0
     letzter_fehler: str | None = None
+    # 0.1.41: Bedeutung der Nummern (Registeridentität): Nummer -> [entity_id, Einheit, Art],
+    # Attributsatz-Nummer -> [Hash hex, JSON]. Damit wird vor dem Senden geprüft, ob die Nummern im
+    # aktuellen Ziel dasselbe bedeuten – nach einem DB-Wechsel werden sie über die Namen neu zugeordnet.
+    namen: dict | None = None
+    attr: dict | None = None
 
     @property
     def zeilen(self) -> int:
@@ -132,6 +137,8 @@ class Lieferung:
             "datenfehler": self.datenfehler,
             "letzter_fehler": self.letzter_fehler,
             "datensaetze": [[r[0].isoformat(), r[1], r[2], r[3], r[4]] for r in self.datensaetze],
+            **({"namen": {str(k): v for k, v in self.namen.items()}} if self.namen else {}),
+            **({"attr": {str(k): v for k, v in self.attr.items()}} if self.attr else {}),
         }
 
     @classmethod
@@ -142,28 +149,130 @@ class Lieferung:
             versuche=d.get("versuche", 0),
             datenfehler=d.get("datenfehler", 0),
             letzter_fehler=d.get("letzter_fehler"),
+            namen={int(k): list(v) for k, v in d["namen"].items()} if d.get("namen") else None,
+            attr={int(k): list(v) for k, v in d["attr"].items()} if d.get("attr") else None,
         )
 
+    def mit_meta(self, quelle: Lieferung) -> Lieferung:
+        """Bedeutung der Nummern von einer anderen Lieferung übernehmen (Teil-Lieferungen)."""
+        self.namen, self.attr = quelle.namen, quelle.attr
+        return self
 
+
+# SSL-Modi (Werte wie in der Konfiguration gespeichert) und was sie garantieren:
+#   aus           unverschlüsselt.
+#   bevorzugt     wie libpq "prefer": verschlüsselt, wenn der Server TLS anbietet, sonst (nur bei
+#                 ausdrücklicher Ablehnung durch den Server) unverschlüsselt. Server NICHT geprüft.
+#   erzwungen     wie libpq "require": immer verschlüsselt. Server NICHT geprüft – schützt vor
+#                 Mitlesen, nicht vor einem Angreifer, der sich als db-server ausgibt.
+#   pruefen_ca    wie libpq "verify-ca" (0.1.35): verschlüsselt, das Serverzertifikat muss von der
+#                 eingestellten CA (sonst den Stammzertifikaten des Systems) signiert sein.
+#                 Der Servername wird nicht verglichen.
+#   pruefen_voll  wie libpq "verify-full" (0.1.35): wie pruefen_ca, zusätzlich muss der
+#                 eingestellte Server (Name oder IP) im Zertifikat stehen. Nur dieser Modus
+#                 authentifiziert den Server vollständig.
 SSL_BEVORZUGT = "bevorzugt"
 SSL_ERZWUNGEN = "erzwungen"
+SSL_PRUEFEN_CA = "pruefen_ca"
+SSL_PRUEFEN_VOLL = "pruefen_voll"
 SSL_AUS = "aus"
-SSL_MODI = (SSL_BEVORZUGT, SSL_ERZWUNGEN, SSL_AUS)
+SSL_MODI = (SSL_BEVORZUGT, SSL_ERZWUNGEN, SSL_PRUEFEN_CA, SSL_PRUEFEN_VOLL, SSL_AUS)
+SSL_GEPRUEFT = (SSL_PRUEFEN_CA, SSL_PRUEFEN_VOLL)
 
 
-def ssl_kontext() -> ssl_module.SSLContext:
-    """TLS-Kontext wie libpq 'prefer'/'require': verschlüsselt, Zertifikat nicht geprüft.
+def ssl_kontext(modus: str = SSL_BEVORZUGT, ca_datei: str | None = None) -> ssl_module.SSLContext:
+    """TLS-Kontext für den Modus (siehe SSL_MODI).
 
-    Wird einmal im Executor gebaut und dann für alle Verbindungen genutzt. Ohne
-    fertigen Kontext baut asyncpg bei jeder Verbindung selbst einen und sucht
-    dabei in der Hauptschleife nach ~/.postgresql/postgresql.crt (HA meldet
-    das als blockierenden Aufruf).
+    Wird einmal im Executor gebaut (liest ggf. die CA-Datei) und dann für alle Verbindungen
+    genutzt. Ohne fertigen Kontext baut asyncpg bei jeder Verbindung selbst einen und sucht
+    dabei in der Hauptschleife nach ~/.postgresql/postgresql.crt (HA meldet das als
+    blockierenden Aufruf). Eine fehlende oder ungültige CA-Datei wirft OSError/ssl.SSLError.
     """
     ctx = ssl_module.SSLContext(ssl_module.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl_module.CERT_NONE
     ctx.minimum_version = ssl_module.TLSVersion.TLSv1_2
+    if modus not in SSL_GEPRUEFT:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl_module.CERT_NONE
+        return ctx
+    ctx.check_hostname = modus == SSL_PRUEFEN_VOLL
+    ctx.verify_mode = ssl_module.CERT_REQUIRED
+    if ca_datei:
+        ctx.load_verify_locations(cafile=ca_datei)
+    else:
+        ctx.load_default_certs(ssl_module.Purpose.SERVER_AUTH)
     return ctx
+
+
+def ist_zertifikatsfehler(err: BaseException) -> bool:
+    """Server-Zertifikat abgelehnt (nicht von der CA, Name passt nicht, abgelaufen)."""
+    while err is not None:
+        if isinstance(err, ssl_module.SSLCertVerificationError):
+            return True
+        err = err.__cause__ or err.__context__
+    return False
+
+
+TLS_WARN_TAGE = 30   # Ampel gelb, wenn das Serverzertifikat früher abläuft
+
+
+def zertifikat_lesen(der: bytes) -> dict:
+    """Kerndaten des Serverzertifikats (DER) für die Ampel; nie eine Ausnahme."""
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.x509.oid import NameOID
+
+        cert = x509.load_der_x509_certificate(der)
+
+        def _name(n, oid):
+            werte = n.get_attributes_for_oid(oid)
+            return werte[0].value if werte else None
+
+        ou = _name(cert.subject, NameOID.ORGANIZATIONAL_UNIT_NAME) or ""
+        nr = ou.rsplit(" ", 1)[-1] if ou.startswith("Zertifikat ") else None
+        bis = cert.not_valid_after_utc
+        fp = cert.fingerprint(hashes.SHA256()).hex().upper()
+        return {
+            "zertifikat_nr": int(nr) if nr and nr.isdigit() else None,
+            "zertifikat_cn": _name(cert.subject, NameOID.COMMON_NAME),
+            "aussteller": _name(cert.issuer, NameOID.COMMON_NAME),
+            "gueltig_ab": cert.not_valid_before_utc.isoformat(),
+            "gueltig_bis": bis.isoformat(),
+            "tage_rest": int((bis - datetime.now(UTC)).total_seconds() // 86400),
+            "fingerprint": ":".join(fp[i:i + 2] for i in range(0, 16, 2)) + "…",
+        }
+    except Exception as err:  # noqa: BLE001 – Anzeige darf nie den Betrieb stören
+        return {"zertifikat_fehler": str(err)}
+
+
+def tls_ampel(stand: dict, verbunden: bool) -> tuple[str, str]:
+    """(gruen|gelb|rot, Grund) aus dem TLS-Stand."""
+    if not verbunden:
+        return "rot", "keine Verbindung zum db-server"
+    if stand.get("fehler"):
+        return "gelb", f"TLS-Stand nicht abfragbar: {stand['fehler']}"
+    if not stand:
+        return "gelb", "noch nicht geprüft"
+    if stand.get("verschluesselt") is False or stand.get("server_ssl") is False:
+        return "rot", "Verbindung unverschlüsselt"
+    if not stand.get("zertifikat_geprueft"):
+        return "gelb", f"verschlüsselt, Server aber nicht geprüft (Modus {stand.get('modus')})"
+    # 0.1.39 (Prüfrunde 7): Grün nur mit vollständigen Angaben – fehlende Restlaufzeit,
+    # TLS-Version oder ein Lesefehler beim Zertifikat sind gelb, nicht stillschweigend grün
+    if stand.get("zertifikat_fehler"):
+        return "gelb", f"Serverzertifikat nicht lesbar: {stand['zertifikat_fehler']}"
+    tage = stand.get("tage_rest")
+    if tage is None:
+        return "gelb", "Restlaufzeit des Serverzertifikats unbekannt"
+    if tage < TLS_WARN_TAGE:
+        return "gelb", f"Serverzertifikat läuft in {tage} Tagen ab – Rotation prüfen"
+    version = stand.get("tls_version")
+    if not version:
+        return "gelb", "TLS-Version unbekannt"
+    if version != "TLSv1.3":
+        return "gelb", f"nur {version}"
+    nr = stand.get("zertifikat_nr")
+    return "gruen", f"{version}, Zertifikat{f' Nr. {nr}' if nr else ''} von eigener CA geprüft"
 
 
 @dataclass
@@ -175,6 +284,7 @@ class Verbindungsdaten:
     password: str
     schema: str
     ssl: str = SSL_BEVORZUGT
+    ssl_ca: str = ""    # PEM-Datei (absoluter Pfad), nur für pruefen_ca/pruefen_voll
 
 
 class Datenbank:
@@ -193,6 +303,41 @@ class Datenbank:
         # 843 vorhanden (Ausnahmen-Abgleich möglich); None = noch nicht geprüft
         self.mit_ausnahmen: bool | None = None
         self.verschluesselt: bool | None = None
+        # 0.1.35: True nur in den Prüf-Modi nach erfolgreichem TLS-Handshake
+        self.zertifikat_geprueft: bool | None = None
+
+    @property
+    def ssl_modus(self) -> str:
+        return self._d.ssl
+
+    async def tls_abfragen(self) -> dict:
+        """0.1.38: TLS-Stand einer Pool-Verbindung für die TLS-Ampel.
+
+        Version/Cipher sagt der Server (pg_stat_ssl der eigenen Verbindung), das
+        Serverzertifikat liest die Integration aus ihrer eigenen TLS-Sitzung. Pool-Verbindungen
+        leben länger als ein Zertifikat: Nach einer Rotation zeigt die Ampel das neue erst,
+        wenn die Verbindung erneuert wurde (spätestens beim HA-Neustart).
+        """
+        stand: dict = {"modus": self._d.ssl, "verschluesselt": self.verschluesselt,
+                       "zertifikat_geprueft": self.zertifikat_geprueft,
+                       "geprueft": datetime.now(UTC).isoformat(timespec="seconds")}
+        async with self.pool.acquire() as con:
+            row = await con.fetchrow(
+                "SELECT ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+            roh = getattr(con, "_con", con)
+            transport = getattr(roh, "_transport", None)
+            ssl_obj = transport.get_extra_info("ssl_object") if transport is not None else None
+        if row is not None:
+            stand.update(server_ssl=row["ssl"], tls_version=row["version"], cipher=row["cipher"])
+        der = None
+        if ssl_obj is not None:
+            try:
+                der = ssl_obj.getpeercert(binary_form=True)
+            except (ValueError, AttributeError):
+                der = None
+        if der:
+            stand.update(zertifikat_lesen(der))
+        return stand
 
     @property
     def schema(self) -> str:
@@ -210,12 +355,14 @@ class Datenbank:
     async def verbinden(self) -> None:
         if self._d.ssl == SSL_AUS:
             self._pool = await self._pool_anlegen(False)
-            self.verschluesselt = False
+            self.verschluesselt = self.zertifikat_geprueft = False
             return
-        ctx = await asyncio.get_running_loop().run_in_executor(None, ssl_kontext)
+        ctx = await asyncio.get_running_loop().run_in_executor(
+            None, ssl_kontext, self._d.ssl, self._d.ssl_ca or None)
         try:
             self._pool = await self._pool_anlegen(ctx)
             self.verschluesselt = True
+            self.zertifikat_geprueft = self._d.ssl in SSL_GEPRUEFT
         except ConnectionError as err:
             # Nur die eindeutige Ablehnung durch den Server ("rejected SSL upgrade")
             # erlaubt bei "bevorzugt" den Rückfall; Störungen beim TLS-Aufbau nicht.
@@ -223,7 +370,7 @@ class Datenbank:
                 raise
             _LOGGER.info("Server %s bietet kein SSL an, Verbindung unverschlüsselt", self._d.host)
             self._pool = await self._pool_anlegen(False)
-            self.verschluesselt = False
+            self.verschluesselt = self.zertifikat_geprueft = False
 
     async def _pool_anlegen(self, ssl) -> asyncpg.Pool:
         return await asyncpg.create_pool(
@@ -453,6 +600,16 @@ class Datenbank:
         if not entities:
             return 0
         return await self.pool.fetchval("SELECT setze_art($1::text[], $2)", entities, art)
+
+    async def lebenszeichen(self, von: datetime, bis: datetime) -> None:
+        """Lebenszeichen ins Lieferprotokoll (0.1.35): HA lief von..bis und hat alle Änderungen
+        erfasst. Zeile ohne Datensätze (zeilen_soll = 0), damit werte() eine Ruhezeit nicht
+        als Datenlücke zeigt. Braucht nur das INSERT-Recht auf lieferung (004)."""
+        await self.pool.execute(
+            """INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, zeilen_ist, summe_ist, quelle)
+               VALUES ($1, $2, $3, 0, 0, 0, 0, $4)""",
+            uuid.uuid4(), von, bis, self._quelle,
+        )
 
     async def liefern(self, lief: Lieferung) -> str:
         """Handschlag: anmelden, senden, nachzählen, bestätigen.

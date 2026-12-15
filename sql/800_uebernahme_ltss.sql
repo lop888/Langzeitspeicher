@@ -54,7 +54,7 @@ BEGIN
     IF current_schema() = 'lzs_test' THEN
         RAISE EXCEPTION 'Nicht in das laufende Beta-Schema lzs_test übernehmen';
     END IF;
-    IF (SELECT max(version) FROM schema_version) < 3 THEN
+    IF coalesce((SELECT max(version) FROM schema_version), 0) < 3 THEN   -- 0.1.36: leere Tabelle = fehlt
         RAISE EXCEPTION 'Zielschema unvollständig: zuerst 001–003 einspielen';
     END IF;
 END $$;

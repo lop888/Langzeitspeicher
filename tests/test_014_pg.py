@@ -16,6 +16,7 @@ import pytest
 
 import test_fehler_013_pg as t
 from test_fehler_013_pg import psql
+from test_fehler_013_pg import pytestmark  # noqa: F401  (0.1.36: Freigabe LZS_PG_LOKAL=1)
 
 D = pathlib.Path(t.SKRIPT).parent
 DB = "lzs_test_014"
@@ -112,9 +113,17 @@ def mess(eid: str, minuten: list[int], wert: float | None = 1.0) -> None:
 
 
 def liefern(von_min: int, bis_min: int) -> None:
-    """Lieferprotokoll: alle 5 min eine Lieferung im Bereich."""
-    q(f"INSERT INTO lieferung (von, bis) SELECT {B} + m * INTERVAL '1 minute', {B} + (m + 4) * INTERVAL '1 minute' "
-      f"FROM generate_series({von_min}, {bis_min} - 5, 5) m")
+    """Lieferprotokoll mit Lebenszeichen (ab 0.1.35): jede Minute eine Zeile ohne Datensätze,
+    von = Ende der vorigen – so schreibt es die Integration."""
+    q(f"INSERT INTO lieferung (von, bis, zeilen_soll, zeilen_ist, summe_ist) "
+      f"SELECT {B} + m * INTERVAL '1 minute', {B} + (m + 1) * INTERVAL '1 minute', 0, 0, 0 "
+      f"FROM generate_series({von_min}, {bis_min} - 1) m")
+
+
+def datenlieferung(minute: int) -> None:
+    """Lieferung mit Datensätzen (von = bis = Zeit der Zeile), wie bei jeder Zustandsänderung."""
+    q(f"INSERT INTO lieferung (von, bis, zeilen_soll, zeilen_ist) "
+      f"VALUES ({B} + INTERVAL '{minute} minutes', {B} + INTERVAL '{minute} minutes', 1, 1)")
 
 
 def werte(args: str) -> list[list[str]]:
@@ -140,6 +149,21 @@ def test_ausfall_aus_fehler_entitaet() -> None:
     r = werte(f"'sensor.m', {B}, {B} + INTERVAL '4 hours', '60'")
     assert [z[2] for z in r] == ["wert", "ausfall", "ausfall", "wert"]
     assert r[1][1] == "" and r[2][1] == ""
+
+
+def test_ausfall_ueber_alias_wie_ueber_kanonischen_namen() -> None:
+    """0.1.39 (Prüfrunde 7): Über einen Alias kam "unveraendert" statt "ausfall"."""
+    mess("sensor.m", [10], 5.0)
+    q(f"INSERT INTO messung (zeit, entitaet_id, wert_num) VALUES "
+      f"({B} + INTERVAL '50 minutes', (SELECT id FROM entitaet WHERE entity_id = 'sensor.m#f1g'), 2), "
+      f"({B} + INTERVAL '185 minutes', (SELECT id FROM entitaet WHERE entity_id = 'sensor.m#f1g'), 0)")
+    mess("sensor.m", [185], 6.0)
+    q("INSERT INTO entitaet_alias (alias, entitaet_id) "
+      "SELECT 'sensor.m_alt', id FROM entitaet WHERE entity_id = 'sensor.m'")
+    kanonisch = werte(f"'sensor.m', {B}, {B} + INTERVAL '4 hours', '60'")
+    alias = werte(f"'sensor.m_alt', {B}, {B} + INTERVAL '4 hours', '60'")
+    assert [z[2] for z in alias] == ["wert", "ausfall", "ausfall", "wert"]
+    assert alias == kanonisch
 
 
 def test_ausfall_aus_markierung() -> None:
@@ -194,6 +218,55 @@ def test_tagesraster_berliner_zeit_ueber_zeitumstellung() -> None:
                  ["2026-10-25 23:00:00+00", "wert"]]
 
 
+def test_ruhezeit_ohne_lebenszeichen_ist_unveraendert() -> None:
+    """Befund 0.1.34: eine Messung, eine Lieferung, dann 4 h keine Änderung. Vorher
+    wert, keine_daten, keine_daten, keine_daten – ohne Lebenszeichen gibt es keinen Beleg
+    für eine Lücke, der letzte Wert gilt weiter."""
+    mess("sensor.m", [5], 5.0)
+    datenlieferung(5)
+    r = werte(f"'sensor.m', {B}, {B} + INTERVAL '4 hours', '60'")
+    assert r == [["0", "5", "wert"], ["60", "5", "unveraendert"], ["120", "5", "unveraendert"],
+                 ["180", "5", "unveraendert"]]
+    r = werte(f"'sensor.m', {B}, {B} + INTERVAL '4 hours', 'roh'")
+    assert r == [["5", "5", "wert"]]                     # kein Abriss im Graphen
+
+
+def test_ruhezeit_mit_lebenszeichen_ist_unveraendert() -> None:
+    mess("sensor.m", [5], 5.0)
+    datenlieferung(5)
+    liefern(0, 240)
+    r = werte(f"'sensor.m', {B}, {B} + INTERVAL '4 hours', '60'")
+    assert [z[2] for z in r] == ["wert", "unveraendert", "unveraendert", "unveraendert"]
+
+
+def test_offene_luecke_nur_mit_lebenszeichen() -> None:
+    mess("sensor.m", [5], 5.0)
+    datenlieferung(5)
+    datenlieferung(65)                                  # alte Integration: nur Daten, dann nichts
+    r = werte(f"'sensor.m', {B}, {B} + INTERVAL '4 hours', '60'")
+    assert [z[2] for z in r] == ["wert", "unveraendert", "unveraendert", "unveraendert"]
+    liefern(0, 65)                                      # neue Integration: Lebenszeichen bis 1:05
+    r = werte(f"'sensor.m', {B}, {B} + INTERVAL '4 hours', '60'")
+    assert [z[2] for z in r] == ["wert", "unveraendert", "keine_daten", "keine_daten"]
+
+
+def test_ausfall_vor_dem_zeitraum_begonnen() -> None:
+    """0.1.35: _luecken() liest nur den Zustand vor p_von und die Ereignisse im Zeitraum."""
+    mess("sensor.m", list(range(-600, -100, 10)), 5.0)  # viele alte Rohzeilen
+    q(f"INSERT INTO messung (zeit, entitaet_id, wert_num) VALUES "
+      f"({B} - INTERVAL '90 minutes', (SELECT id FROM entitaet WHERE entity_id = 'sensor.m#f1g'), 3), "
+      f"({B} + INTERVAL '150 minutes', (SELECT id FROM entitaet WHERE entity_id = 'sensor.m#f1g'), 0)")
+    r = werte(f"'sensor.m', {B}, {B} + INTERVAL '4 hours', '60'")
+    assert [z[2] for z in r] == ["ausfall", "ausfall", "ausfall", "unveraendert"]
+
+
+def test_lieferung_24h_ohne_lebenszeichen() -> None:
+    q("INSERT INTO lieferung (zeilen_soll, zeilen_ist) VALUES (3, 3), (1, 1)")
+    q("INSERT INTO lieferung (von, bis, zeilen_soll, zeilen_ist, summe_ist) "
+      "SELECT now(), now(), 0, 0, 0 FROM generate_series(1, 50)")
+    assert q("SELECT lieferungen, zeilen, abweichungen FROM lieferung_24h") == [["2", "4", "0"]]
+
+
 # ----------------------------------------------------------------- Rohdaten
 
 def test_roh_luecken_als_null_zeile() -> None:
@@ -201,10 +274,10 @@ def test_roh_luecken_als_null_zeile() -> None:
     mess("sensor.m", [30], None)
     mess("sensor.m", [40], 6.0)
     liefern(0, 45)
-    liefern(120, 180)                        # Lücke ab ~44 min
+    liefern(120, 180)                        # Lücke ab 45 min (Ende des letzten Lebenszeichens)
     r = werte(f"'sensor.m', {B}, {B} + INTERVAL '3 hours', 'roh'")
     assert [z[2] for z in r] == ["wert", "wert", "ausfall", "wert", "keine_daten"]
-    assert r[4][0] == "44" and r[4][1] == ""
+    assert r[4][0] == "45" and r[4][1] == ""
 
 
 # ----------------------------------------------------------------- max_punkte
@@ -221,6 +294,26 @@ def test_max_punkte_waehlt_feinste_passende_stufe() -> None:
     assert schritt(10) == 86400           # Tag (auch wenn mehr als 10)
     r = q(f"SELECT count(*) FROM werte('sensor.m', {B}, {B} + INTERVAL '2 days', NULL, 200)")
     assert int(r[0][0]) <= 200
+
+
+def test_max_punkte_zaehlt_lueckenzeilen_mit() -> None:
+    """0.1.36: Rohpfad gibt zusätzlich je Lücke eine Zeile aus – die zählt bei max_punkte mit."""
+    mess("sensor.m", [10, 20], 5.0)
+    mess("sensor.m", [30], None)
+    mess("sensor.m", [40], 6.0)
+    liefern(0, 45)
+    liefern(120, 180)                        # eine Lücke ab 45 min -> Rohpfad liefert 5 Zeilen
+    def n(maxp: int) -> int:
+        return int(q(f"SELECT count(*) FROM werte('sensor.m', {B}, {B} + INTERVAL '3 hours', NULL, {maxp})")[0][0])
+    assert n(5) == 5                         # roh passt genau
+    assert n(4) <= 4                         # vorher: roh mit 5 Zeilen (4 Messungen <= 4)
+
+
+def test_leere_schema_version_bricht_ab() -> None:
+    """0.1.36: max(version) einer leeren Tabelle ist NULL – das galt vorher nicht als 'zu alt'."""
+    q("DELETE FROM schema_version")
+    r = psql("", db=DB, datei=(D / "014_werte_luecken.sql").resolve(), variablen={"schema": S}, check=False)
+    assert r.returncode != 0 and "013 ist nicht eingespielt" in r.stderr
 
 
 def test_alte_aufrufe_und_fehler() -> None:

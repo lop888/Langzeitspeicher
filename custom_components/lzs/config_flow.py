@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 from typing import Any
 
 import voluptuous as vol
@@ -19,6 +21,7 @@ from .const import (
     CONF_PORT,
     CONF_SCHEMA,
     CONF_SSL,
+    CONF_SSL_CA,
     CONF_USERNAME,
     DEFAULT_DATABASE,
     DEFAULT_OPTIONS,
@@ -57,7 +60,16 @@ from .const import (
     OPT_ATTR_GLOBS,
     OPT_ATTR_LABELS,
 )
-from .db import SSL_BEVORZUGT, SSL_MODI, Datenbank, SchemaFehler, Verbindungsdaten
+from .db import (
+    SSL_BEVORZUGT,
+    SSL_GEPRUEFT,
+    SSL_MODI,
+    Datenbank,
+    SchemaFehler,
+    Verbindungsdaten,
+    ist_zertifikatsfehler,
+    ssl_kontext,
+)
 from .logik import Fakten, Regeln, ausnahme_gueltig, entscheide, host_normalisieren, schema_gueltig
 
 
@@ -70,10 +82,20 @@ def _bereinigen(daten: dict) -> dict:
     d = dict(daten)
     if CONF_HOST in d:
         d[CONF_HOST] = host_normalisieren(d[CONF_HOST])
-    for k in (CONF_DATABASE, CONF_SCHEMA, CONF_USERNAME):
+    for k in (CONF_DATABASE, CONF_SCHEMA, CONF_USERNAME, CONF_SSL_CA):
         if k in d and isinstance(d[k], str):
             d[k] = d[k].strip()
+    if not d.get(CONF_SSL_CA):
+        d.pop(CONF_SSL_CA, None)   # leer: nicht speichern (bestehende Einträge bleiben gleich)
     return d
+
+
+def _ca_absolut(hass, daten: dict) -> dict:
+    """CA-Datei relativ zum HA-Konfigurationsordner angeben dürfen, absolut speichern."""
+    ca = daten.get(CONF_SSL_CA)
+    if ca and not os.path.isabs(ca):
+        daten = {**daten, CONF_SSL_CA: hass.config.path(ca)}
+    return daten
 
 
 def _mehrfach_entitaet() -> selector.EntitySelector:
@@ -109,14 +131,20 @@ async def _pruefen(daten: dict) -> str | None:
         Verbindungsdaten(
             host=daten[CONF_HOST], port=int(daten[CONF_PORT]), database=daten[CONF_DATABASE],
             user=daten[CONF_USERNAME], password=daten[CONF_PASSWORD], schema=daten[CONF_SCHEMA],
-            ssl=daten.get(CONF_SSL, SSL_BEVORZUGT),
+            ssl=daten.get(CONF_SSL, SSL_BEVORZUGT), ssl_ca=daten.get(CONF_SSL_CA) or "",
         ),
         quelle=f"ha_{DOMAIN}_einrichtung",
     )
+    modus, ca = daten.get(CONF_SSL, SSL_BEVORZUGT), daten.get(CONF_SSL_CA) or ""
+    if modus in SSL_GEPRUEFT and ca:
+        try:   # CA-Datei vorab laden: eigener Fehler statt "keine Verbindung"
+            await asyncio.get_running_loop().run_in_executor(None, ssl_kontext, modus, ca)
+        except (OSError, ValueError):
+            return "ssl_ca"
     try:
         await db.verbinden()
-    except Exception:  # noqa: BLE001
-        return "keine_verbindung"
+    except Exception as err:  # noqa: BLE001
+        return "ssl_zertifikat" if ist_zertifikatsfehler(err) else "keine_verbindung"
     try:
         await db.schema_pruefen()
     except SchemaFehler:
@@ -136,7 +164,7 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         fehler: dict[str, str] = {}
         if user_input is not None:
-            user_input = _bereinigen(user_input)
+            user_input = _ca_absolut(self.hass, _bereinigen(user_input))
             await self.async_set_unique_id(_eindeutige_id(user_input))
             self._abort_if_unique_id_configured()
             if (f := await _pruefen(user_input)) is None:
@@ -149,7 +177,6 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
 
         vorgabe = user_input or {}
         schema = vol.Schema({
-            # 0.1.33: keine feste IP als Vorgabe (vor der Veröffentlichung entfernt)
             vol.Required(CONF_HOST, description={"suggested_value": vorgabe.get(CONF_HOST)}): str,
             vol.Required(CONF_PORT, default=vorgabe.get(CONF_PORT, DEFAULT_PORT)): int,
             vol.Required(CONF_DATABASE, default=vorgabe.get(CONF_DATABASE, DEFAULT_DATABASE)): str,
@@ -159,6 +186,7 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
             vol.Required(CONF_SSL, default=vorgabe.get(CONF_SSL, SSL_BEVORZUGT)): _auswahl(SSL_MODI, "ssl"),
+            vol.Optional(CONF_SSL_CA, default=vorgabe.get(CONF_SSL_CA, "")): str,
         })
         return self.async_show_form(step_id="user", data_schema=schema, errors=fehler)
 
@@ -167,7 +195,7 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reconfigure_entry()
         fehler: dict[str, str] = {}
         if user_input is not None:
-            daten = _bereinigen({**entry.data, **user_input})
+            daten = _ca_absolut(self.hass, _bereinigen({**entry.data, **user_input}))
             neue_id = _eindeutige_id(daten)
             # Gleiche Verbindung schon als anderer Eintrag vorhanden? Dann nicht doppeln.
             andere = [e for e in self._async_current_entries(include_ignore=False)
@@ -186,6 +214,7 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
             vol.Required(CONF_SSL, default=d.get(CONF_SSL, SSL_BEVORZUGT)): _auswahl(SSL_MODI, "ssl"),
+            vol.Optional(CONF_SSL_CA, default=d.get(CONF_SSL_CA, "")): str,
         })
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=fehler)
 

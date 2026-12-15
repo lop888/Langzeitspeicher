@@ -19,6 +19,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import (
     BETA, DOMAIN, SCHEMA_VERSION_MAX, SCHEMA_VERSION_MIN, VERSION, VERSION_ERSTELLT,
 )
+from .db import tls_ampel
 from .const import LISTEN_EDITIERBAR, OPT_BETA_LABEL, OPT_BETA_MODE, WERTE_SETZBAR
 from .entity import LzsEntitaet
 from .schreiber import Schreiber
@@ -62,6 +63,18 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
             "hinweis": s.schema_stand.get("hinweis"),
             "sql_843": getattr(s.db, "mit_ausnahmen", None),
             "geprueft": s.schema_stand["geprueft"].isoformat() if s.schema_stand.get("geprueft") else None,
+        },
+    ),
+    LzsSensorBeschreibung(
+        # 0.1.38: TLS-Ampel der DB-Verbindung (alle 10 min mit dem DB-Zustand geprüft)
+        key="tls", name="TLS-Ampel", icon="mdi:shield-lock-outline",
+        device_class=SensorDeviceClass.ENUM, options=["gruen", "gelb", "rot"],
+        wert=lambda s: tls_ampel(s.tls_stand, bool(getattr(s.db, "verbunden", False)) and not s.offline)[0],
+        attribute=lambda s: {
+            "grund": tls_ampel(s.tls_stand, bool(getattr(s.db, "verbunden", False)) and not s.offline)[1],
+            **{k: s.tls_stand.get(k) for k in (
+                "modus", "tls_version", "cipher", "zertifikat_nr", "zertifikat_cn", "aussteller",
+                "gueltig_bis", "tage_rest", "fingerprint", "geprueft")},
         },
     ),
     LzsSensorBeschreibung(
@@ -231,6 +244,7 @@ class LzsLogbuchSensor(LzsEntitaet, SensorEntity):
             "status": lb.status,
             "datenbank": lb.datenbank_name,
             "eintraege_gesamt": lb.gesamt,
+            "gesamt_veraltet": lb.gesamt_veraltet,
             "offen": lb.offen,
             "verworfen": lb.verworfen,
             "eintraege": lb.letzte,

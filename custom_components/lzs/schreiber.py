@@ -6,6 +6,7 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+import json
 import logging
 import time
 import uuid
@@ -31,6 +32,7 @@ from .const import (
     DEFAULT_OPTIONS,
     DOMAIN,
     HALBIEREN_MAX_AUFRUFE,
+    LEBENSZEICHEN_S,
     LETZTER_VERSUCH_SEKUNDEN,
     LIEFERUNG_MAX_ALTER_TAGE,
     NACHSENDEN_MAX_LIEFERUNGEN,
@@ -62,6 +64,20 @@ from .const import (
 )
 from .db import Datenbank, Lieferung, SchemaFehler, ist_datenfehler
 from .warteschlange import Paket, Warteschlange
+
+# 0.1.39: feste ID für beim Beenden gerettete lose Zeilen. Aus dem Inhalt abgeleitet, damit
+# derselbe Rest nach einem Absturz dieselbe Lieferungs-ID bekommt – die DB erkennt ihn dann.
+_REST_NS = uuid.UUID("6f1c2a4e-0d3b-4c1e-9a7b-5e2f8c0d1a39")
+
+
+def _rest_id_039(zeilen: list) -> uuid.UUID:
+    return uuid.uuid5(_REST_NS, json.dumps([z.als_json() for z in zeilen], default=str, sort_keys=True))
+
+
+def _rest_id(zeilen: list, quelle: str) -> uuid.UUID:
+    """0.1.41: die Quelle (Eintrag) gehört zur ID – zwei unabhängige Schreiber mit zufällig gleichem
+    Rest sind zwei Lieferungen, nicht eine."""
+    return uuid.uuid5(_REST_NS, quelle + "|" + json.dumps([z.als_json() for z in zeilen], default=str, sort_keys=True))
 from .logik import (
     AKTION_NULL,
     AKTION_VERWERFEN,
@@ -162,6 +178,10 @@ class Schreiber:
         self.hass = hass
         self.db = db
         self.entry_id = entry_id
+        # 0.1.41: geretteter loser Rest vom letzten Beenden (feste ID, Zeilen-Objekte), solange er
+        # nicht geliefert, versiegelt oder als Nachlieferung gesichert ist
+        self._rest: tuple[uuid.UUID, list] | None = None
+        self._meta: tuple[dict | None, dict | None] = (None, None)   # 0.1.41: zu _datensaetze
         self.logbuch = None   # Index-Gedächtnis (0.1.23), gesetzt von __init__
         self.opt: dict = {}
         self.regeln = Regeln()
@@ -220,6 +240,9 @@ class Schreiber:
             hass, hass.config.path(".storage", f"{DOMAIN}_{entry_id}_warteschlange"), Zeile.aus_json)
         self._offen_paket: Paket | None = None   # Paket, aus dem self.offen gebildet ist
         self._zuletzt_versiegelt: datetime | None = None
+        self._versiegeln_pause_bis: datetime | None = None
+        # 0.1.39: eine Sicherung (Quarantäne/Nachlieferungen) ist gescheitert und steht noch aus
+        self._sicherung_offen = False
         self._warteschlange_voll_gemeldet = False
         self._lock = asyncio.Lock()
         self._abmelden: list = []
@@ -231,6 +254,10 @@ class Schreiber:
         self._start_bis: datetime | None = None
         self._gestartet = False
         self._startbestand_offen = False
+        # Lebenszeichen (0.1.35): ab wann HA nachweislich alle Änderungen erfasst
+        # (Ende der Startsperre) und wann zuletzt eins bestätigt wurde
+        self._lebend_bis: datetime | None = None
+        self._lebenszeichen_zuletzt: datetime | None = None
         # Gesetzt mit Beginn des letzten Lieferversuchs beim Beenden: Ab dann liefert
         # kein Takt mehr, und jede Sicherung ist eine volle Sicherung.
         self._beendet = False
@@ -241,6 +268,8 @@ class Schreiber:
         # 0.1.33: beim Start war der db-server nicht erreichbar – puffern, bis er da ist
         self.offline = False
         self.schema_stand: dict = {"status": "ok", "fehlt": [], "meldung": None, "geprueft": None}
+        # 0.1.38: TLS-Stand der DB-Verbindung für die TLS-Ampel
+        self.tls_stand: dict = {}
 
         self.stats = {
             "zeilen_gesamt": 0,
@@ -333,23 +362,48 @@ class Schreiber:
         if gespeichert.get("offen"):
             self.nachliefern.append(Lieferung.aus_json(gespeichert["offen"]))
         rest = [Zeile.aus_json(d) for d in gespeichert.get("puffer", [])]
+        rest_id = None
+        if rest:
+            rest_id = _rest_id(rest, self.entry_id)
+            alt_id = _rest_id_039(rest)
+            if any(p.id == alt_id for p in self.warteschlange.pakete):
+                rest_id = alt_id   # Paket aus 0.1.39 mit der alten ID: dieselbe ID weiterverwenden
+        versiegelt_rest = 0
         if rest and offline:
-            self.puffer = rest   # lose Zeilen: werden versiegelt oder nach dem Verbinden geliefert
+            # 0.1.39: sofort als Paket mit fester ID versiegeln statt lose im Puffer. Vorher
+            # blieben die Zeilen nach der Lieferung lose in der Sicherung; ein Absturz danach
+            # lieferte sie beim nächsten Start unter neuer ID ein zweites Mal.
+            try:
+                if not any(p.id == rest_id for p in self.warteschlange.pakete):
+                    await self.warteschlange.ablegen(rest, pid=rest_id)
+                versiegelt_rest = len(rest)
+            except Exception as err:  # noqa: BLE001 – Platte: wie bisher lose im Puffer behalten
+                self._fehler(f"Gerettete Zeilen nicht versiegelt ({err}), bleiben im Puffer")
+                self.puffer = rest
+                # 0.1.41: als eigener Rest mit fester ID weiterführen – vorher ging er mit neuen Zeilen
+                # unter neuer ID raus und kam nach einem Neustart aus der alten Sicherung ein zweites Mal
+                self._rest = (rest_id, list(rest))
         elif rest:
             self.puffer = rest
+            self._rest = (rest_id, list(rest))   # Lieferung und zu alter Teil bekommen feste IDs
             if not await self._lieferung_bilden():
                 # Register nicht erreichbar: Start scheitern lassen, Gespeichertes bleibt
                 raise ConnectionError(self.stats["letzter_fehler"] or "Register nicht erreichbar")
             if self.offen is not None:
                 self.nachliefern.append(self.offen)
                 self.offen = None
-        n = sum(l.zeilen for l in self.nachliefern)
+        n = sum(l.zeilen for l in self.nachliefern) + versiegelt_rest
         if n:
             self.stats["wiederhergestellt"] = n
             _LOGGER.warning("%d Zeilen vom letzten Beenden wiederhergestellt, werden nachgeliefert", n)
             if rest or gespeichert.get("offen"):
                 # Puffer -> feste Lieferungen; offline bleibt der Puffer lose und gesichert
-                await self._sichern(mit_puffer=offline)
+                try:
+                    await self._sichern(mit_puffer=offline)
+                except Exception as err:  # noqa: BLE001
+                    # 0.1.41: nicht am Start scheitern – die alte Sicherung bleibt gültig (feste IDs,
+                    # Paket schon auf der Platte); nachgeholt im nächsten Takt
+                    self._fehler(f"Sicherung beim Start nicht geschrieben ({err}), wird nachgeholt")
         if offline:
             self.offline = True
             self.schema_stand = {"status": "offline", "fehlt": [], "geprueft": None,
@@ -399,10 +453,21 @@ class Schreiber:
         # HA entlädt den Eintrag beim Stopp nicht: Timer und Listener selbst lösen,
         # sonst liefert ein Takt nach der Sicherung weiter (Audit Runde 5, Befund 2)
         self.abmelden()
-        # Fehler in der Wartezeit (Mindestdauer) nicht verlieren: Ob er kurz geblieben
-        # wäre, weiß niemand mehr – lieber ein kurzer Ausfall zu viel als ein echter zu wenig
-        self._fehler_faellig(alle=True)
-        await self._letzter_versuch()
+        try:
+            # Fehler in der Wartezeit (Mindestdauer) nicht verlieren: Ob er kurz geblieben
+            # wäre, weiß niemand mehr – lieber ein kurzer Ausfall zu viel als ein echter zu wenig
+            self._fehler_faellig(alle=True)
+            await self._letzter_versuch()
+        finally:
+            # 0.1.40: Index-Logbuch erst NACH dem letzten Lieferlauf abschließen (der kann noch eine
+            # Neuaufnahme melden) – vorher hatte das Logbuch beim normalen HA-Stopp gar keinen Abschluss
+            # und offene Einträge gingen verloren (nur beim Entladen wurden sie gesichert)
+            lb = self.logbuch
+            if lb is not None:
+                try:
+                    await lb.stoppen()
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning("Logbuch beim Beenden nicht abgeschlossen: %s", err)
 
     async def _letzter_versuch(self) -> None:
         """Beim Beenden: einmal begrenzt liefern, Rest dauerhaft sichern.
@@ -430,6 +495,8 @@ class Schreiber:
         sperre = int(self.opt.get(OPT_STARTSPERRE, 0) or 0)
         self._start_bis = dt_util.utcnow() + timedelta(seconds=sperre) if sperre > 0 else None
         self._gestartet = True
+        # Erst ab Ende der Startsperre werden Änderungen erfasst: ab dann reicht das Lebenszeichen
+        self._lebend_bis = self._start_bis or dt_util.utcnow()
         self._startbestand_offen = True
         await self.leeren()
 
@@ -1273,13 +1340,42 @@ class Schreiber:
                 if (self._startbestand_offen and self._gestartet and self._fehler_in_folge == 0
                         and not self.nachliefern and not self.warteschlange.pakete):
                     await self._startbestand_versuchen()
+                await self._lebenszeichen_senden(jetzt, letzter)
             # DB nicht erreichbar oder Schema gesperrt: Puffer auf die Platte (0.1.31)
             if (self._fehler_in_folge > 0 or self.schema_sperre is not None) and not self._beendet:
                 await self._versiegeln(jetzt)
+            elif self._sicherung_offen and not self._beendet:
+                # 0.1.39: eine gescheiterte Sicherung (z. B. Quarantäne) im nächsten Takt nachholen
+                try:
+                    await self._sichern(mit_puffer=False)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Sicherung weiter nicht möglich: %s", err)
             # Sensoren höchstens einmal pro Minute aktualisieren, damit sie
             # nicht selbst alle paar Sekunden neue Zeilen erzeugen
             if self._zuletzt_gemeldet is None or (jetzt - self._zuletzt_gemeldet).total_seconds() >= 60:
                 self._melden()
+
+    async def _lebenszeichen_senden(self, jetzt: datetime, letzter: bool = False) -> None:
+        """Höchstens alle LEBENSZEICHEN_S (beim Beenden immer) ein Lebenszeichen senden.
+
+        Nur wenn HA nachweislich erfasst (nach der Startsperre) und nichts aus der Vergangenheit
+        mehr aussteht (Nachlieferungen, Warteschlange): Das Lebenszeichen sagt "bis hier ist
+        alles da". Ein Fehler zählt nicht als Lieferfehler – fehlt es, zeigt werte() die Zeit
+        als Lücke, und das nächste deckt sie ab, solange HA nicht neu gestartet wurde.
+        """
+        if (self._lebend_bis is None or self._fehler_in_folge or self.offen is not None
+                or self.nachliefern or self.warteschlange.pakete or jetzt <= self._lebend_bis):
+            return
+        if (not letzter and self._lebenszeichen_zuletzt is not None
+                and (jetzt - self._lebenszeichen_zuletzt).total_seconds() < LEBENSZEICHEN_S):
+            return
+        try:
+            await self.db.lebenszeichen(self._lebend_bis, jetzt)
+        except Exception as err:  # noqa: BLE001 – die nächste Lieferung zeigt einen echten DB-Fehler
+            _LOGGER.debug("Lebenszeichen nicht geschrieben: %s", err)
+            return
+        self._lebend_bis = jetzt
+        self._lebenszeichen_zuletzt = jetzt
 
     async def _lieferung_bilden(self) -> bool:
         if (len(self._attr_ids) > ATTR_CACHE_MAX
@@ -1289,7 +1385,14 @@ class Schreiber:
             # Satz. Das Nachschlagen hält den Satz auf dem Server frisch (010).
             self._attr_ids.clear()
             self._attr_ids_seit = dt_util.utcnow()
-        zeilen, self.puffer = self.puffer, []
+        rid = None
+        rz = self._rest_vorn()
+        if rz is not None:
+            # 0.1.41: geretteter Rest als eigene Lieferung mit seiner festen ID
+            rid = self._rest[0]
+            zeilen, self.puffer = self.puffer[:len(rz)], self.puffer[len(rz):]
+        else:
+            zeilen, self.puffer = self.puffer, []
         try:
             datensaetze = await self._datensaetze(zeilen)
             # Zu alte Zeilen (wie _zu_alt) getrennt halten: Sonst ginge die ganze Lieferung
@@ -1307,13 +1410,50 @@ class Schreiber:
         if alt:
             alt_ids = {id(d) for d in alt}
             datensaetze = [d for d in datensaetze if id(d) not in alt_ids]
-            await self._alt_in_quarantaene(Lieferung(datensaetze=alt))
-        self.offen = Lieferung(datensaetze=datensaetze) if datensaetze else None
+        # 0.1.39: frische Zeilen zuerst übernehmen – scheiterte vorher die Quarantäne-Sicherung,
+        # waren sie weder im Puffer noch in der offenen Lieferung
+        namen, attr = self._meta
+        self.offen = (Lieferung(datensaetze=datensaetze, id=rid, namen=namen, attr=attr) if rid
+                      else Lieferung(datensaetze=datensaetze, namen=namen, attr=attr)) if datensaetze else None
+        if alt:
+            lief_alt = (Lieferung(datensaetze=alt, id=uuid.uuid5(rid, "zu_alt"), namen=namen, attr=attr) if rid
+                        else Lieferung(datensaetze=alt, namen=namen, attr=attr))
+            try:
+                await self._alt_in_quarantaene(lief_alt)
+            except Exception as err:  # noqa: BLE001 – Platte: in der Quarantäne im Speicher halten
+                if not any(q is lief_alt for q in self.quarantaene):
+                    self.quarantaene.append(lief_alt)
+                self._sicherung_offen = True
+                self._fehler(f"Quarantäne nicht auf die Platte gesichert ({err}), wird nachgeholt")
         return True
+
+    def _rest_vorn(self) -> list | None:
+        """Zeilen des geretteten Rests, wenn sie noch vorn im Puffer stehen (sonst None)."""
+        if self._rest is None:
+            return None
+        rz = self._rest[1]
+        if len(self.puffer) >= len(rz) and all(a is b for a, b in zip(self.puffer, rz)):
+            return rz
+        return None
+
+    def _rest_ausstehend(self) -> list | None:
+        """0.1.41: Rest, der nur im Speicher existiert (Puffer oder offene Lieferung, noch nicht als
+        Nachlieferung gesichert) – gehört in jede Sicherung, damit er einen Neustart übersteht."""
+        if self._rest is None:
+            return None
+        if self._rest_vorn() is not None:
+            return self._rest[1]
+        if self.offen is not None and self.offen.id == self._rest[0] and not self._ist_nachlieferung(self.offen):
+            return self._rest[1]
+        return None
 
     async def _alt_in_quarantaene(self, lief_alt: Lieferung) -> None:
         if any(q.id == lief_alt.id for q in self.quarantaene):
-            return   # Paket nach Absturz erneut gebildet: Teil liegt schon in der Quarantäne
+            # Paket nach Absturz erneut gebildet: Teil liegt schon in der Quarantäne. 0.1.41: aber
+            # erst dann wirklich sicher, wenn die Quarantäne auch auf der Platte steht
+            if self._sicherung_offen:
+                await self._sichern(mit_puffer=False)
+            return
         lief_alt.letzter_fehler = (f"zu alt (Daten ab {lief_alt.von:%d.%m.%Y %H:%M} UTC), getrennt von "
                                    "den frischen Zeilen und nicht automatisch gesendet – siehe README, "
                                    "Abschnitt Quarantäne")
@@ -1336,11 +1476,18 @@ class Schreiber:
         alt = [d for d in datensaetze if d[0] < grenze]
         if alt:
             datensaetze = [d for d in datensaetze if d[0] >= grenze]
-            await self._alt_in_quarantaene(Lieferung(datensaetze=alt, id=uuid.uuid5(p.id, "zu_alt")))
+            try:
+                await self._alt_in_quarantaene(Lieferung(datensaetze=alt, id=uuid.uuid5(p.id, "zu_alt"),
+                                                         namen=self._meta[0], attr=self._meta[1]))
+            except Exception as err:  # noqa: BLE001
+                # 0.1.41: Quarantäne nicht auf der Platte – Paket bleibt liegen, nächster Takt versucht es
+                # erneut (vorher galt der Teil beim nächsten Takt als gesichert, die Datei wurde gelöscht)
+                self._fehler(f"Quarantäne nicht gesichert ({err}), Paket bleibt auf der Platte")
+                return False
         if not datensaetze:
             await self.warteschlange.entfernen(p)
             return True
-        self.offen = Lieferung(datensaetze=datensaetze, id=p.id)
+        self.offen = Lieferung(datensaetze=datensaetze, id=p.id, namen=self._meta[0], attr=self._meta[1])
         self._offen_paket = p
         return True
 
@@ -1348,6 +1495,13 @@ class Schreiber:
         """Lieferung aus einem Paket ist angekommen oder sicher in der Quarantäne: Datei weg."""
         p, self._offen_paket = self._offen_paket, None
         if p is not None and p.id == lief.id:
+            if self._sicherung_offen:
+                # 0.1.41: Datei erst löschen, wenn alles andere (z. B. abgetrennte Quarantäne) auf der Platte steht
+                try:
+                    await self._sichern(mit_puffer=False)
+                except Exception as err:  # noqa: BLE001 – Paket bleibt, wird erneut (doppelsicher) geliefert
+                    self._fehler(f"Sicherung vor dem Löschen des Pakets fehlgeschlagen ({err}), Paket bleibt")
+                    return
             await self.warteschlange.entfernen(p)
 
     async def _datensaetze(self, zeilen: list[Zeile]) -> list[tuple]:
@@ -1368,6 +1522,15 @@ class Schreiber:
             await self._art_uebernehmen(nur=set(neue_ent))
         if neue_attr:
             self._attr_ids.update(await self.db.attribute_registrieren(list(neue_attr.values())))
+        # 0.1.41: Bedeutung der Nummern für _ziel_pruefen (gilt für die nächste gebildete Lieferung)
+        namen: dict = {}
+        attr: dict = {}
+        for z in zeilen:
+            nr, art, einheit = self._register[z.entity_id][:3]
+            namen.setdefault(nr, [z.entity_id, einheit, art])
+            if z.attr_hash is not None:
+                attr.setdefault(self._attr_ids[z.attr_hash], [z.attr_hash.hex(), z.attr_json])
+        self._meta = (namen or None, attr or None)
         return [
             (z.zeit, self._register[z.entity_id][0], z.wert_num, z.wert_text,
              self._attr_ids[z.attr_hash] if z.attr_hash is not None else None)
@@ -1384,12 +1547,16 @@ class Schreiber:
         if self._zuletzt_versiegelt is None:
             self._zuletzt_versiegelt = jetzt   # Uhr startet mit dem Ausfall
             return
+        if self._versiegeln_pause_bis is not None and jetzt < self._versiegeln_pause_bis:
+            return   # 0.1.34: nach Schreibfehler (Platte voll) nicht bei jedem Takt erneut
         if (len(self.puffer) < VERSIEGELN_ZEILEN
                 and (jetzt - self._zuletzt_versiegelt).total_seconds() < VERSIEGELN_S):
             return
         if (self.offen is not None and self._offen_paket is None
                 and not self._ist_nachlieferung(self.offen)):
             self.nachliefern.insert(0, self.offen)
+            self._sicherung_offen = True   # 0.1.39: vorgemerkt ist noch nicht gesichert
+        if self._sicherung_offen:
             try:
                 await self._sichern(mit_puffer=False)
             except Exception as err:  # noqa: BLE001
@@ -1402,8 +1569,12 @@ class Schreiber:
             await self.warteschlange.ablegen(zeilen)
         except Exception as err:  # noqa: BLE001 – Platte voll/defekt: im Speicher behalten
             self.puffer = zeilen + self.puffer
+            # 0.1.34: Pause wie beim normalen Versiegeln, sonst bei großem Puffer jeder Takt
+            # (alle 5 s) ein neuer Schreibversuch samt Log-Warnung
+            self._versiegeln_pause_bis = jetzt + timedelta(seconds=VERSIEGELN_S)
             self._fehler(f"Warteschlange: Paket nicht auf die Platte geschrieben ({err}), Werte bleiben im Speicher")
             return
+        self._versiegeln_pause_bis = None
         self.stats["versiegelt"] += len(zeilen)
         await self._warteschlange_begrenzen()
 
@@ -1446,8 +1617,10 @@ class Schreiber:
                          f"{self.stats['verworfen_warteschlange']})")
         if ws.groesse > grenze and not self._warteschlange_voll_gemeldet:
             self._warteschlange_voll_gemeldet = True
+            unl = (f"; davon {ws.unlesbar_groesse // 1048576} MB in unlesbaren Dateien ({len(ws.unlesbar)}), "
+                   f"die liegen bleiben" if ws.unlesbar_groesse else "")
             self._fehler(f"Warteschlange enthält nur noch Zählerstände/Ausfälle und ist trotzdem über "
-                         f"{grenze // 1048576} MB – es wird nichts davon verworfen")
+                         f"{grenze // 1048576} MB – es wird nichts davon verworfen{unl}")
 
     def _attr_merker_vergessen(self, verworfen: list[Zeile]) -> None:
         """Ging ein Attributsatz mit verworfenen Zeilen verloren, beim nächsten Event neu senden."""
@@ -1480,13 +1653,19 @@ class Schreiber:
             # und nach 30 Tagen schützt das Lieferprotokoll nicht mehr vor Doppelschreiben.
             lief.letzter_fehler = (f"zu alt (Daten ab {lief.von:%d.%m.%Y %H:%M} UTC), nicht automatisch "
                                    "gesendet – siehe README, Abschnitt Quarantäne")
+            try:
+                await self._in_quarantaene(lief)
+            except Exception as err:  # noqa: BLE001
+                # 0.1.41: offen bleibt (Nachlieferung bleibt in der alten Sicherung), nächster Takt
+                self._fehler(f"Quarantäne nicht gesichert ({err}), wird erneut versucht")
+                return False
             self._aus_nachliefern(lief)
-            await self._in_quarantaene(lief)
             self.offen = None
             await self._paket_erledigt(lief)
             return True
         lief.versuche += 1
         try:
+            await self._ziel_pruefen(lief)
             ergebnis = await self.db.liefern(lief)
         except Exception as err:  # noqa: BLE001
             lief.letzter_fehler = f"{type(err).__name__}: {err}"
@@ -1511,11 +1690,47 @@ class Schreiber:
         self.stats["lieferungen"] += 1
         self.stats["letzte_lieferung"] = dt_util.utcnow()
         self.offen = None
+        if self._rest is not None and lief.id == self._rest[0]:
+            self._rest = None
         await self._paket_erledigt(lief)
         if self._aus_nachliefern(lief):
-            await self._sichern(mit_puffer=False)
+            try:
+                await self._sichern(mit_puffer=False)
+            except Exception as err:  # noqa: BLE001 – geliefert ist geliefert; alte Sicherung ist doppelsicher
+                self._fehler(f"Sicherung nach Lieferung fehlgeschlagen ({err}), wird nachgeholt")
         self._erfolg()
         return True
+
+    async def _ziel_pruefen(self, lief: Lieferung) -> None:
+        """0.1.41: Bedeuten die Nummern der Lieferung im aktuellen Ziel noch dasselbe?
+
+        Nach einem Wechsel der DB (Reconfigure, Restore) kann dieselbe Nummer eine andere Entität sein –
+        vorher landete ein offener Gaswert unter Wasser. Jetzt werden die Nummern über die mitgesicherten
+        Namen (und Attribut-Hashes) im aktuellen Register nachgeschlagen, fehlende dort angelegt, und nur
+        bei Abweichung umgeschrieben. Lieferungen ohne diese Angaben (vor 0.1.41 gesichert) bleiben wie sie sind.
+        """
+        if not lief.namen:
+            return
+        fehlt = [m for m in lief.namen.values() if m[0] not in self._register]
+        if fehlt:
+            self._register.update(await self.db.entitaeten_registrieren([(n, e, a) for n, e, a in fehlt]))
+        ekarte = {int(nr): self._register[m[0]][0] for nr, m in lief.namen.items()}
+        akarte: dict = {}
+        if lief.attr:
+            neu = [(bytes.fromhex(h), j) for h, j in lief.attr.values() if bytes.fromhex(h) not in self._attr_ids]
+            if neu:
+                self._attr_ids.update(await self.db.attribute_registrieren(neu))
+            akarte = {int(a): self._attr_ids[bytes.fromhex(h)] for a, (h, _j) in lief.attr.items()}
+        if all(k == v for k, v in ekarte.items()) and all(k == v for k, v in akarte.items()):
+            return
+        lief.datensaetze = [(d[0], ekarte.get(d[1], d[1]), d[2], d[3],
+                             akarte.get(d[4], d[4]) if d[4] is not None else None) for d in lief.datensaetze]
+        lief.namen = {ekarte[int(nr)]: m for nr, m in lief.namen.items()}
+        if lief.attr:
+            lief.attr = {akarte[int(a)]: v for a, v in lief.attr.items()}
+        self.stats["zielwechsel_umgeschrieben"] = self.stats.get("zielwechsel_umgeschrieben", 0) + lief.zeilen
+        _LOGGER.warning("Lieferung %s: Nummern bedeuten im aktuellen Ziel etwas anderes (DB gewechselt?) – "
+                        "über die Entitätsnamen neu zugeordnet (%d Datensätze)", lief.id, lief.zeilen)
 
     def _aus_nachliefern(self, lief: Lieferung) -> bool:
         for i, l in enumerate(self.nachliefern):
@@ -1544,10 +1759,12 @@ class Schreiber:
         self._fehler_in_folge = 0
         self._naechster_versuch = None
         self._zuletzt_versiegelt = None
+        self._versiegeln_pause_bis = None
 
     async def _in_quarantaene(self, lief: Lieferung) -> None:
         """Nicht schreibbare Lieferung beiseitelegen statt alles zu blockieren. Nichts geht verloren."""
-        self.quarantaene.append(lief)
+        if not any(q.id == lief.id for q in self.quarantaene):   # 0.1.41: bei Wiederholung nicht mehrfach
+            self.quarantaene.append(lief)
         await self._quarantaene_speichern()
         self.stats["schreibfehler"] += 1
         self._fehler(
@@ -1583,7 +1800,7 @@ class Schreiber:
         teile: list[Lieferung] = []
         for haelfte in (lief.datensaetze[:mitte], lief.datensaetze[mitte:]):
             teil = Lieferung(datensaetze=haelfte, datenfehler=lief.datenfehler,
-                             letzter_fehler=lief.letzter_fehler)
+                             letzter_fehler=lief.letzter_fehler).mit_meta(lief)
             teile += await self._halbierend_liefern(teil, budget)
         if sum(t.zeilen for t in teile) == lief.zeilen:
             return [lief]  # nichts ging durch: zusammenlassen
@@ -1626,13 +1843,24 @@ class Schreiber:
             "lieferungen": [l.als_json() for l in self.quarantaene],
             "nachliefern": [l.als_json() for l in self.nachliefern],
         }
+        rz = self._rest_ausstehend()
         if mit_puffer:
             offen = self.offen if not self._ist_nachlieferung(self.offen) else None
             if self._offen_paket is not None:
                 offen = None   # liegt schon als Paket auf der Platte
             daten["offen"] = offen.als_json() if offen is not None else None
             daten["puffer"] = [z.als_json() for z in self.puffer]
+            if offen is not None and self._rest is not None and offen.id == self._rest[0]:
+                rz = None   # steckt als "offen" mit seiner ID in der Sicherung
+        elif rz is not None:
+            # 0.1.41: geretteter Rest nur im Speicher – mit in die Sicherung (feste ID, doppelsicher).
+            # Vorher ersetzte z. B. die Quarantäne-Sicherung beim Start den einzigen vollständigen Stand.
+            daten["puffer"] = [z.als_json() for z in rz]
+        self._sicherung_offen = True   # 0.1.41: erst nach gelungenem Schreiben gilt es als gesichert
         await self._store.async_save(daten)
+        self._sicherung_offen = False
+        if rz is None and self._rest is not None and not mit_puffer:
+            self._rest = None   # Rest ist geliefert oder als Nachlieferung/Quarantäne gesichert
 
     async def quarantaene_wiederholen(self, auch_alte: bool = False) -> dict:
         """Lieferungen aus der Quarantäne erneut senden.
@@ -1662,7 +1890,7 @@ class Schreiber:
                 arbeit = lief
                 if vor:
                     gesperrt_lief = lief if len(vor) == lief.zeilen else Lieferung(
-                        datensaetze=vor, versuche=lief.versuche, datenfehler=lief.datenfehler)
+                        datensaetze=vor, versuche=lief.versuche, datenfehler=lief.datenfehler).mit_meta(lief)
                     gesperrt_lief.letzter_fehler = (
                         f"vor der Rohdatengrenze (Daten ab {gesperrt_lief.von:%d.%m.%Y %H:%M} UTC, Grenze "
                         f"{grenze:%d.%m.%Y} 00:00 UTC): Rohdaten dieses Zeitraums sind auf dem db-server "
@@ -1677,17 +1905,18 @@ class Schreiber:
                     # erkennt das Lieferprotokoll sie weiterhin (kein Doppelschreiben)
                     arbeit = Lieferung(datensaetze=[d for d in lief.datensaetze if d[0] >= grenze],
                                        id=lief.id, versuche=lief.versuche, datenfehler=lief.datenfehler,
-                                       letzter_fehler=lief.letzter_fehler)
+                                       letzter_fehler=lief.letzter_fehler).mit_meta(lief)
                 if self._zu_alt(arbeit) and not auch_alte:
                     rest.append(arbeit)
                     continue
                 try:
+                    await self._ziel_pruefen(arbeit)
                     fehlend = await self.db.fehlende_datensaetze(arbeit)
                     if not fehlend:
                         schon += 1
                         continue
                     kandidat = arbeit if len(fehlend) == arbeit.zeilen else Lieferung(
-                        datensaetze=fehlend, datenfehler=lief.datenfehler)
+                        datensaetze=fehlend, datenfehler=lief.datenfehler).mit_meta(arbeit)
                     # Bei Datenfehler halbieren: Gutes geht in die DB, nur Fehlerhaftes bleibt
                     uebrig = await self._halbierend_liefern(kandidat, [HALBIEREN_MAX_AUFRUFE])
                     if uebrig:
@@ -1754,7 +1983,9 @@ class Schreiber:
             return False
         self._register, self._art_fest, self._alias = register, art_fest, alias
         self.offline = False
-        self._naechster_versuch = None   # sofort liefern; _erfolg setzt den Rest zurück
+        # 0.1.41: Verbindung steht – Fehlerfolge zurücksetzen, auch wenn nichts zu liefern ist (vorher blieben
+        # Startbestand und Lebenszeichen gesperrt, bis die erste Lieferung kam)
+        self._erfolg()
         self.schema_freigeben()
         await self._art_uebernehmen()
         _LOGGER.warning("db-server wieder erreichbar, Register geladen (%d Entitäten) – "
@@ -1796,6 +2027,14 @@ class Schreiber:
             # Keine veralteten Werte stehen lassen: Sensoren zeigen dann "unbekannt"
             self.stats["db_zustand"] = {"fehler": str(err)}
             self._fehler(f"Zustand nicht abrufbar: {err}")
+        # TLS-Ampel (0.1.38): darf den Betrieb nie stören – alles im Schutzblock
+        try:
+            if getattr(self.db, "verbunden", False) and not self.offline:
+                self.tls_stand = await self.db.tls_abfragen()
+            else:
+                self.tls_stand = {}
+        except Exception as err:  # noqa: BLE001
+            self.tls_stand = {"fehler": str(err), "modus": getattr(self.db, "ssl_modus", None)}
         self._melden()
 
     # ----------------------------------------------------------------- Diagnose

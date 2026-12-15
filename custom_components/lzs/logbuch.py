@@ -17,7 +17,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta
+import json
 import logging
+import uuid
 
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, HomeAssistant, callback
@@ -64,6 +66,15 @@ def _text(v) -> str | None:
     return None if v is None else str(v)
 
 
+def _mit_id(e: dict) -> dict:
+    """0.1.40: feste Ereignis-ID je Eintrag (doppelsicheres Einfügen). Einträge aus einer älteren
+    Sicherung ohne ID bekommen eine aus ihrem Inhalt abgeleitete – dieselbe bei jedem Laden."""
+    if not e.get("id"):
+        roh = json.dumps([e.get(k) for k in ("zeit", "entity_id", "art", "alt", "neu", "notiz")], ensure_ascii=False)
+        e = {**e, "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "lzs-logbuch:" + roh))}
+    return e
+
+
 class Logbuch:
     def __init__(self, hass: HomeAssistant, daten: Verbindungsdaten, logbuch_db: str,
                  entry_id: str, im_index) -> None:
@@ -91,7 +102,12 @@ class Logbuch:
         self.letzte: list[dict] = []
         self.letzte_aenderung: datetime | None = None
         self.gesamt: int | None = None
+        self.gesamt_veraltet = False   # 0.1.40: Zählen nach dem Schreiben scheiterte – beim nächsten Takt erneut
         self.verworfen = 0
+        self._im_flug: set[str] = set()   # 0.1.40: IDs der gerade geschriebenen Einträge
+        self._mit_ereignis = False        # Spalte ereignis (logbuch_002) vorhanden
+        self._ungesichert = False         # offline gesammelt, noch nicht in .storage
+        self._stopp_task: asyncio.Task | None = None
 
     # ------------------------------------------------------------------ Ablauf
 
@@ -99,7 +115,7 @@ class Logbuch:
         """Nie werfen: Der Langzeitspeicher läuft auch ohne Logbuch."""
         try:
             gespeichert = await self._store.async_load() or {}
-            self._offen = list(gespeichert.get("offen", []))
+            self._offen = [_mit_id(e) for e in gespeichert.get("offen", [])]
             self._stand_offen = dict(gespeichert.get("stand_offen", {}))
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Logbuch: gespeicherte Einträge nicht lesbar: %s", err)
@@ -116,30 +132,50 @@ class Logbuch:
             t.cancel()
 
     async def stoppen(self) -> None:
+        """Abschluss bei Entladen UND beim normalen HA-Stopp (0.1.40: vom Schreiber nach seinem letzten
+        Lieferversuch aufgerufen). Mehrfacher Aufruf wartet auf denselben Abschluss statt erneut zu schreiben."""
+        if self._stopp_task is None:
+            self._stopp_task = asyncio.ensure_future(self._abschluss())
+        await asyncio.shield(self._stopp_task)
+
+    async def _abschluss(self) -> None:
         self._gestoppt = True
         for ab in self._abmelden:
             ab()
         self._abmelden.clear()
         try:
-            await asyncio.wait_for(self._schreiben(), timeout=10)
-        except Exception:  # noqa: BLE001 – Rest bleibt in .storage
-            pass
-        await self._sichern()
-        if self._db is not None:
-            await self._db.schliessen()
-            self._db = None
+            try:
+                await asyncio.wait_for(self._schreiben(), timeout=10)
+            except Exception:  # noqa: BLE001 – Rest bleibt in .storage
+                pass
+        finally:
+            # immer sichern: auch "alles geschrieben" ersetzt eine ältere Sicherung
+            await self._sichern()
+            if self._db is not None:
+                db, self._db = self._db, None
+                try:
+                    await db.schliessen()
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def _sichern(self) -> None:
         try:
-            await self._store.async_save({"offen": self._offen, "stand_offen": self._stand_offen})
+            await self._store.async_save({"offen": list(self._offen), "stand_offen": dict(self._stand_offen)})
+            self._ungesichert = False
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Logbuch: offene Einträge nicht gesichert: %s", err)
 
     async def _takt(self, _now=None) -> None:
+        if self._gestoppt:
+            return
         if self._db is None and (self._naechster_versuch is None or dt_util.utcnow() >= self._naechster_versuch):
             await self._verbinden()
-            if self._db is None and self._offen:
-                await self._sichern()   # offline: Gesammeltes übersteht einen Neustart
+        if self._db is None and self._ungesichert and (self._offen or self._stand_offen):
+            # 0.1.40: offline jeden Takt sichern, nicht nur beim fälligen Verbindungsversuch –
+            # vorher ging ein Eintrag aus der 600-s-Wartezeit bei einem Neustart verloren
+            await self._sichern()
+        if self._db is not None and self.gesamt_veraltet:
+            await self._zaehlen()
         if self._db is not None and not self._bereit and self._eingeschwungen():
             self._erstabgleich()
         if self._bereit:
@@ -175,6 +211,12 @@ class Logbuch:
                 await db.schliessen()
                 self._status(f"Tabellen fehlen in {self.datenbank_name}/{self._daten.schema} – Skript logbuch_001 einspielen")
                 return
+            try:   # 0.1.40: Ereignis-ID (logbuch_002) – ohne sie wie bisher, nur ohne Doppelschutz
+                self._mit_ereignis = bool(await db.pool.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = $1 "
+                    "AND table_name = 'index_logbuch' AND column_name = 'ereignis')", self._daten.schema))
+            except Exception:  # noqa: BLE001
+                self._mit_ereignis = False
             stand = {r["entity_id"]: {"einheit": r["einheit"], "device_class": r["device_class"],
                                       "state_class": r["state_class"]}
                      for r in await db.pool.fetch("SELECT entity_id, einheit, device_class, state_class FROM index_stand")}
@@ -259,6 +301,7 @@ class Logbuch:
                 if eid in index:   # war beim Ausgangsstand/Aufnehmen noch nicht verfügbar: still nachtragen
                     self._stand[eid] = k["m"]
                     self._stand_offen[eid] = k["m"]
+                    self._ungesichert = True
                 continue
             self._vergleichen(eid, k["m"], k["notiz"], k["seit"])
 
@@ -274,6 +317,7 @@ class Logbuch:
         if geaendert:
             self._stand[eid] = neu
             self._stand_offen[eid] = neu
+            self._ungesichert = True
 
     @callback
     def _zustand(self, event: Event) -> None:
@@ -346,17 +390,35 @@ class Logbuch:
     def _eintrag(self, eid: str, art: str, alt, neu, notiz: str | None = None,
                  zeit: datetime | None = None) -> None:
         e = {"zeit": (zeit or dt_util.utcnow()).isoformat(), "entity_id": eid, "art": art,
-             "alt": _text(alt), "neu": _text(neu), "notiz": notiz}
+             "alt": _text(alt), "neu": _text(neu), "notiz": notiz, "id": str(uuid.uuid4())}
         self._offen.append(e)
-        if len(self._offen) > LOGBUCH_MAX_OFFEN:
-            weg = len(self._offen) - LOGBUCH_MAX_OFFEN
-            del self._offen[:weg]
-            self.verworfen += weg
+        self._ungesichert = True
+        self._begrenzen()
         self.letzte = [{**e, "zeit": e["zeit"][:19]}, *self.letzte][:10]
         z = dt_util.parse_datetime(e["zeit"])
         if self.letzte_aenderung is None or z > self.letzte_aenderung:
             self.letzte_aenderung = z
         _LOGGER.info("Logbuch: %s %s %s -> %s", eid, art, alt, neu)
+        self._melden()
+
+    def _begrenzen(self) -> None:
+        """Höchstens LOGBUCH_MAX_OFFEN Einträge sammeln (die ältesten fallen weg). 0.1.40: nie während
+        eines Schreibvorgangs – vorher löschte das vorn aus der laufenden Liste, und die Bestätigung
+        entfernte danach pauschal die Batchlänge: ein neuer Eintrag ging verloren (10.000 + 1)."""
+        if self._im_flug or len(self._offen) <= LOGBUCH_MAX_OFFEN:
+            return
+        weg = len(self._offen) - LOGBUCH_MAX_OFFEN
+        del self._offen[:weg]
+        self.verworfen += weg
+
+    async def _zaehlen(self) -> None:
+        try:
+            zeile = await self._db.pool.fetchrow("SELECT count(*) AS n FROM index_logbuch")
+            self.gesamt = zeile["n"]
+            self.gesamt_veraltet = False
+        except Exception as err:  # noqa: BLE001 – nur die Anzeige; nächster Takt versucht es erneut
+            self.gesamt_veraltet = True
+            _LOGGER.debug("Logbuch: Anzahl nicht abrufbar: %s", err)
         self._melden()
 
     async def _schreiben(self) -> None:
@@ -367,44 +429,73 @@ class Logbuch:
             # erste nach einem Fehler die Verbindung schließt
             if self._db is None:
                 return
+            self._offen = [e if e.get("id") else _mit_id(e) for e in self._offen]
             eintraege = list(self._offen)
             stand = dict(self._stand_offen)
             if not eintraege and not stand:
                 return
             quelle = DOMAIN
+            ids = {e["id"] for e in eintraege}
+            self._im_flug = ids
+            bestaetigt = False
             try:
-                async with self._db.pool.acquire() as con, con.transaction():
-                    if eintraege:
-                        await con.executemany(
-                            "INSERT INTO index_logbuch (zeit, entity_id, art, alt, neu, notiz, quelle) "
-                            "VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                            [(dt_util.parse_datetime(e["zeit"]), e["entity_id"], e["art"], e["alt"], e["neu"],
-                              e["notiz"], quelle) for e in eintraege])
-                    hoch = [(k, v.get("einheit"), v.get("device_class"), v.get("state_class"))
-                            for k, v in stand.items() if v is not None]
-                    if hoch:
-                        await con.executemany(
-                            "INSERT INTO index_stand (entity_id, einheit, device_class, state_class, geaendert) "
-                            "VALUES ($1, $2, $3, $4, now()) ON CONFLICT (entity_id) DO UPDATE SET "
-                            "einheit = EXCLUDED.einheit, device_class = EXCLUDED.device_class, "
-                            "state_class = EXCLUDED.state_class, geaendert = now()", hoch)
-                    weg = [k for k, v in stand.items() if v is None]
-                    if weg:
-                        await con.execute("DELETE FROM index_stand WHERE entity_id = ANY($1::text[])", weg)
-                zeile = await self._db.pool.fetchrow("SELECT count(*) AS n FROM index_logbuch")
-                self.gesamt = zeile["n"]
-            except Exception as err:  # noqa: BLE001 – bleibt offen, nächster Takt / nach Neuverbindung
-                db, self._db = self._db, None
-                if db is not None:
-                    await db.schliessen()
-                self._status(f"nicht erreichbar: {err}")
-                await self._sichern()
-                return
-            # Nur das Geschriebene entfernen (während des Schreibens kann Neues dazugekommen sein)
-            del self._offen[:len(eintraege)]
-            for k, v in stand.items():
-                if self._stand_offen.get(k, "x") == v:
-                    self._stand_offen.pop(k, None)
+                try:
+                    async with self._db.pool.acquire() as con:
+                        async with con.transaction():
+                            if eintraege and self._mit_ereignis:
+                                # 0.1.40: feste Ereignis-ID – ein Eintrag, der schon in der DB steht (Bestätigung
+                                # verloren, Neustart mit alter Sicherung), wird nicht ein zweites Mal geschrieben
+                                await con.executemany(
+                                    "INSERT INTO index_logbuch (zeit, entity_id, art, alt, neu, notiz, quelle, ereignis) "
+                                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid) ON CONFLICT (ereignis) DO NOTHING",
+                                    [(dt_util.parse_datetime(e["zeit"]), e["entity_id"], e["art"], e["alt"], e["neu"],
+                                      e["notiz"], quelle, e["id"]) for e in eintraege])
+                            elif eintraege:
+                                await con.executemany(
+                                    "INSERT INTO index_logbuch (zeit, entity_id, art, alt, neu, notiz, quelle) "
+                                    "VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                                    [(dt_util.parse_datetime(e["zeit"]), e["entity_id"], e["art"], e["alt"], e["neu"],
+                                      e["notiz"], quelle) for e in eintraege])
+                            hoch = [(k, v.get("einheit"), v.get("device_class"), v.get("state_class"))
+                                    for k, v in stand.items() if v is not None]
+                            if hoch:
+                                await con.executemany(
+                                    "INSERT INTO index_stand (entity_id, einheit, device_class, state_class, geaendert) "
+                                    "VALUES ($1, $2, $3, $4, now()) ON CONFLICT (entity_id) DO UPDATE SET "
+                                    "einheit = EXCLUDED.einheit, device_class = EXCLUDED.device_class, "
+                                    "state_class = EXCLUDED.state_class, geaendert = now()", hoch)
+                            weg = [k for k, v in stand.items() if v is None]
+                            if weg:
+                                await con.execute("DELETE FROM index_stand WHERE entity_id = ANY($1::text[])", weg)
+                        bestaetigt = True   # Transaktion committet – ab hier zählt es als geschrieben
+                except Exception as err:  # noqa: BLE001
+                    db, self._db = self._db, None
+                    if db is not None:
+                        try:
+                            await db.schliessen()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if not bestaetigt:   # bleibt offen, nächster Takt / nach Neuverbindung
+                        self._status(f"nicht erreichbar: {err}")
+                        self._ungesichert = True
+                        await self._sichern()
+                        return
+                    # 0.1.40: Commit gelungen, nur die Rückgabe der Verbindung scheiterte – vorher blieb der
+                    # Eintrag offen und kam ein zweites Mal in die DB
+                    _LOGGER.warning("Logbuch: geschrieben, Verbindung danach verworfen: %s", err)
+                # Bestätigt: genau die geschriebenen Einträge entfernen (nach ID, nicht nach Anzahl –
+                # während des Schreibens kann Neues dazugekommen und Altes begrenzt worden sein)
+                self._offen = [e for e in self._offen if e["id"] not in ids]
+                for k, v in stand.items():
+                    if self._stand_offen.get(k, "x") == v:
+                        self._stand_offen.pop(k, None)
+            finally:
+                self._im_flug = set()
+                self._begrenzen()
+            if self._db is not None:
+                await self._zaehlen()
+            else:
+                self.gesamt_veraltet = True
             self._status("ok" if self._bereit else WARTET)
             await self._sichern()
 
