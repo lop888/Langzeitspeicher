@@ -99,6 +99,8 @@ class Lieferung:
     # aktuellen Ziel dasselbe bedeuten – nach einem DB-Wechsel werden sie über die Namen neu zugeordnet.
     namen: dict | None = None
     attr: dict | None = None
+    # 0.1.43: Lieferung ohne Namen aus einem anderen Ziel (DB gewechselt) – Nummern nicht prüfbar, nie senden
+    ziel_alt: str | None = None
 
     @property
     def zeilen(self) -> int:
@@ -139,6 +141,7 @@ class Lieferung:
             "datensaetze": [[r[0].isoformat(), r[1], r[2], r[3], r[4]] for r in self.datensaetze],
             **({"namen": {str(k): v for k, v in self.namen.items()}} if self.namen else {}),
             **({"attr": {str(k): v for k, v in self.attr.items()}} if self.attr else {}),
+            **({"ziel_alt": self.ziel_alt} if self.ziel_alt else {}),
         }
 
     @classmethod
@@ -151,11 +154,12 @@ class Lieferung:
             letzter_fehler=d.get("letzter_fehler"),
             namen={int(k): list(v) for k, v in d["namen"].items()} if d.get("namen") else None,
             attr={int(k): list(v) for k, v in d["attr"].items()} if d.get("attr") else None,
+            ziel_alt=d.get("ziel_alt"),
         )
 
     def mit_meta(self, quelle: Lieferung) -> Lieferung:
         """Bedeutung der Nummern von einer anderen Lieferung übernehmen (Teil-Lieferungen)."""
-        self.namen, self.attr = quelle.namen, quelle.attr
+        self.namen, self.attr, self.ziel_alt = quelle.namen, quelle.attr, quelle.ziel_alt
         return self
 
 
@@ -295,6 +299,8 @@ class Datenbank:
             raise SchemaFehler(f"Ungültiger Schemaname: {daten.schema!r}", art="ungueltig")
         self._d = daten
         self._quelle = quelle
+        # 0.1.43: Kennung des Ziels (ohne Zugangsdaten) – erkennt einen Wechsel der DB zwischen zwei Starts
+        self.ziel = f"{daten.host}:{daten.port}/{daten.database}/{daten.schema}"
         self._pool: asyncpg.Pool | None = None
         self.version: int | None = None
         # 0.1.33: zuletzt auf dem Server gelesene Version, auch wenn sie nicht passt

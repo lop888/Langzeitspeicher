@@ -44,3 +44,38 @@ async def test_ziel_pruefen_ordnet_entitaet_und_attribute_neu(hass):
     unveraendert = Lieferung(datensaetze=[(t, gas, 1.0, None, None)], namen={gas: ["sensor.gas", "m³", "letzter"]})
     await s._ziel_pruefen(unveraendert)
     assert unveraendert.datensaetze == [(t, gas, 1.0, None, None)]
+
+
+async def test_altlieferung_ohne_namen_nach_dbwechsel_gesperrt(hass, hass_storage, tmp_path):
+    """0.1.43 (Nachprüfung Luna 15.12.): Lieferung ohne Namen (vor 0.1.42 gesichert), dann andere DB –
+    nicht senden (vorher landete der Gaswert unter Wasser), sondern gesperrt in die Quarantäne."""
+    import uuid as _uuid
+    from datetime import timezone
+    from homeassistant.util import dt as dt_util
+    from custom_components.lzs.db import Lieferung
+    from custom_components.lzs.schreiber import Schreiber
+    b = FalscheDB()
+    await b.entitaeten_registrieren([("sensor.water", None, "mittel")])   # Nr. 1 = Wasser
+    b.ziel = "db-b:5432/homeassistant/lzs"
+    alt = Lieferung(datensaetze=[(dt_util.utcnow(), 1, 123.4, None, None)], id=_uuid.uuid4())   # ohne namen
+    hass_storage["lzs_zw_test_quarantaene"] = {"version": 1, "key": "lzs_zw_test_quarantaene", "data": {
+        "lieferungen": [], "nachliefern": [alt.als_json()], "ziel": "db-a:5432/homeassistant/lzs"}}
+    s = Schreiber(hass, b, dict(DEFAULT_OPTIONS), "zw_test")
+    s.warteschlange.ordner = str(tmp_path / "ws")
+    with patch("custom_components.lzs.schreiber.async_at_started", return_value=lambda: None):
+        await s.starten()
+    s.abmelden()
+    s._naechster_versuch = None
+    await s.leeren()
+    assert b.messung == [] and [q.id for q in s.quarantaene] == [alt.id]
+    r = await s.quarantaene_wiederholen(auch_alte=True)
+    assert b.messung == [] and r["verbleibend"] == 1
+    # gleiche DB wie vorher: nichts gesperrt
+    hass_storage["lzs_zw2_quarantaene"] = {"version": 1, "key": "lzs_zw2_quarantaene", "data": {
+        "lieferungen": [], "nachliefern": [alt.als_json()], "ziel": b.ziel}}
+    s2 = Schreiber(hass, b, dict(DEFAULT_OPTIONS), "zw2")
+    s2.warteschlange.ordner = str(tmp_path / "ws2")
+    with patch("custom_components.lzs.schreiber.async_at_started", return_value=lambda: None):
+        await s2.starten()
+    s2.abmelden()
+    assert len(s2.nachliefern) == 1 and not s2.quarantaene

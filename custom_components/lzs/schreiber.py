@@ -347,6 +347,7 @@ class Schreiber:
             self._alias = await self.db.alias_laden()
         gespeichert = await self._store.async_load() or {}
         self.quarantaene = [Lieferung.aus_json(d) for d in gespeichert.get("lieferungen", [])]
+        ziel_vorher = gespeichert.get("ziel")
         if self.quarantaene:
             _LOGGER.warning("%d Lieferungen in Quarantäne (Dienst %s.quarantaene_wiederholen)",
                             len(self.quarantaene), DOMAIN)
@@ -361,6 +362,7 @@ class Schreiber:
                             ws, len(self.warteschlange.pakete))
         if gespeichert.get("offen"):
             self.nachliefern.append(Lieferung.aus_json(gespeichert["offen"]))
+        self._zielwechsel_sperren(ziel_vorher)
         rest = [Zeile.aus_json(d) for d in gespeichert.get("puffer", [])]
         rest_id = None
         if rest:
@@ -1701,6 +1703,36 @@ class Schreiber:
         self._erfolg()
         return True
 
+    @property
+    def _ziel(self) -> str | None:
+        return getattr(self.db, "ziel", None)
+
+    def _zielwechsel_sperren(self, ziel_vorher: str | None) -> None:
+        """0.1.43: DB seit der letzten Sicherung gewechselt? Lieferungen ohne Namen (vor 0.1.42 gesichert)
+        lassen sich dann nicht prüfen – sie kommen gesperrt in die Quarantäne statt blind gesendet zu werden.
+        Vorher landete so ein alter Wert unter der Entität, die im neuen Ziel dieselbe Nummer hat."""
+        ziel = self._ziel
+        if not ziel_vorher or not ziel or ziel_vorher == ziel:
+            return
+        gesperrt = 0
+        for lief in [l for l in self.nachliefern if not l.namen]:
+            self.nachliefern.remove(lief)
+            if not any(q.id == lief.id for q in self.quarantaene):
+                self.quarantaene.append(lief)
+            lief.ziel_alt = ziel_vorher
+            gesperrt += lief.zeilen
+        for q in self.quarantaene:
+            if not q.namen and not q.ziel_alt:
+                q.ziel_alt = ziel_vorher
+        for q in self.quarantaene:
+            if q.ziel_alt and "DB gewechselt" not in (q.letzter_fehler or ""):
+                q.letzter_fehler = (f"DB gewechselt ({q.ziel_alt} → {ziel}), Lieferung ohne Entitätsnamen gesichert: "
+                                    "Nummern nicht prüfbar, wird nicht gesendet")
+        if gesperrt:
+            self._sicherung_offen = True
+            self._fehler(f"DB gewechselt ({ziel_vorher} → {ziel}): {gesperrt} Zeilen aus älteren Lieferungen ohne "
+                         "Entitätsnamen gesperrt (Quarantäne) – sie würden sonst unter fremden Entitäten landen")
+
     async def _ziel_pruefen(self, lief: Lieferung) -> None:
         """0.1.41: Bedeuten die Nummern der Lieferung im aktuellen Ziel noch dasselbe?
 
@@ -1710,6 +1742,9 @@ class Schreiber:
         bei Abweichung umgeschrieben. Lieferungen ohne diese Angaben (vor 0.1.41 gesichert) bleiben wie sie sind.
         """
         if not lief.namen:
+            if lief.ziel_alt and lief.ziel_alt != self._ziel:
+                raise ValueError(f"DB gewechselt ({lief.ziel_alt} → {self._ziel}), Lieferung ohne Entitätsnamen: "
+                                 "Nummern nicht prüfbar, wird nicht gesendet")
             return
         fehlt = [m for m in lief.namen.values() if m[0] not in self._register]
         if fehlt:
@@ -1843,6 +1878,8 @@ class Schreiber:
             "lieferungen": [l.als_json() for l in self.quarantaene],
             "nachliefern": [l.als_json() for l in self.nachliefern],
         }
+        if self._ziel:
+            daten["ziel"] = self._ziel   # 0.1.43: erkennt beim nächsten Start einen DB-Wechsel
         rz = self._rest_ausstehend()
         if mit_puffer:
             offen = self.offen if not self._ist_nachlieferung(self.offen) else None

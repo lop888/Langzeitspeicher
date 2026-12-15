@@ -8,7 +8,7 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.42"
+VERSION = "0.1.43"
 VERSION_ERSTELLT = "2026-12-15"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen

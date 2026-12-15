@@ -6,7 +6,7 @@ Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
 die Integration filtert, puffert und liefert. Alles wird über die HA-Oberfläche
 eingestellt.
 
-> **Status: Vorabversion (0.1.x, aktuell 0.1.42).** Seit Ende 2026 im täglichen Einsatz mit rund
+> **Status: Vorabversion (0.1.x, aktuell 0.1.43).** Seit Ende 2026 im täglichen Einsatz mit rund
 > 2.000 Entitäten und ~1,5 Mio. Zeilen am Tag. Schnittstellen und Skripte können sich
 > noch ändern. Vor dem Einsatz bitte [Einrichtung](#einrichtung) ganz lesen.
 
@@ -378,7 +378,8 @@ Version und Beta parallel in derselben HA-Instanz.
 - Während eines Offline-Starts entstehen keine Fehler-Entitäten (die Schema-Version ist noch unbekannt).
 - Daten älter als die Rohdatengrenze (10 Tage) lassen sich nicht mehr gefahrlos nachliefern.
 - Lieferungen, die noch mit einer Version vor 0.1.42 gesichert wurden, kennen die Bedeutung ihrer
-  Nummern nicht: mit solchem Rückstand nicht auf eine andere DB umstellen.
+  Nummern nicht: Nach einem DB-Wechsel kommen sie gesperrt in die Quarantäne (ab 0.1.43) und müssen
+  von Hand geklärt werden – besser vor dem Wechsel alles ausliefern lassen.
 - Oberfläche und Doku sind deutsch; englische Übersetzungen der Oberfläche sind vorhanden.
 
 ## Entstehung

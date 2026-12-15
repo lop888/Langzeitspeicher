@@ -2,6 +2,18 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.43 – 2026-12-15 (nur Integration, kein SQL)
+
+Nachprüfung 15.12.2026 (unabhängige KI-Prüfung, Stand 0.1.42): ein mittlerer Befund zur Integration.
+
+- **Altlieferungen ohne Entitätsnamen nach einem DB-Wechsel gesperrt:** Lieferungen, die noch vor 0.1.42
+  gesichert wurden, kennen die Bedeutung ihrer Nummern nicht und wurden nach einem Wechsel der DB ungeprüft
+  gesendet (ein alter Gaswert landete unter Wasser). Die Sicherung merkt sich jetzt das Ziel
+  (Server:Port/DB/Schema, ohne Zugangsdaten). Ist es beim nächsten Start ein anderes, kommen solche
+  Lieferungen gesperrt in die Quarantäne – mit Hinweis im Log und am Quarantäne-Eintrag; auch
+  `quarantaene_wiederholen` sendet sie nicht. Gleiches Ziel: unverändert. Test:
+  `tests/test_zielwechsel_nachtest_0141.py` (gegen 0.1.42: rot).
+
 ## 0.1.42 – 2026-12-15 (Integration; server/pg_tls.sh neu installieren; kein SQL)
 
 Punkt 5 der Reihenfolge vom 14.12.: Registeridentität und pg_tls-Feinschliff.
