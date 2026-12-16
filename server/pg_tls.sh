@@ -17,6 +17,9 @@
 # 15.12.2026 (lzs 0.1.41): Rotation nur mit gesichertem aktivem Paar (sonst fehler_sicherung),
 # Rückweg wird geprüft (fehler_rueckweg), Startschutz prüft erst unter der Sperre, fehlende Reserve
 # hat eigene Zustände (ok_ohne_reserve, startschutz_ohne_reserve).
+# 16.12.2026 (lzs 0.1.44): Die Servernamen (PG_TLS_SAN) werden bei "einrichten" gemerkt. Vorher galten sie
+# nur für den Lauf, in dem sie gesetzt waren: Die tägliche Rotation per Cron erzeugte neue Reserven mit den
+# Standardnamen – mit "Prüfen (CA + Name)" und einer IP in HA scheiterte dann die übernächste Rotation.
 # =============================================================================
 set -u
 
@@ -31,7 +34,7 @@ CA_DAYS=73000           # CA: ca. 200 Jahre
 CN="db-server"
 # Namen/Adressen, unter denen HA den Server erreicht (bei "Prüfen (CA + Name)" muss der in HA
 # eingetragene Server hier stehen), z. B. PG_TLS_SAN="DNS:db-server,IP:192.168.1.10,IP:127.0.0.1"
-SAN="${PG_TLS_SAN:-DNS:db-server,IP:127.0.0.1}"
+SAN_STANDARD="DNS:db-server,IP:127.0.0.1"
 
 TLS_DIR="${TLS_DIR:-/etc/postgresql/tls}"       # aktives Paar, für postgres lesbar
 CA_DIR="${CA_DIR:-/root/pg-ca}"                 # CA-Schlüssel + Reserve, nur root
@@ -64,6 +67,16 @@ fp()      { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | cut 
 ablauf()  { openssl x509 -in "$1" -noout -enddate 2>/dev/null | cut -d= -f2; }
 ablauf_epoch() { local d; d=$(ablauf "$1"); [ -n "$d" ] && date -d "$d" +%s || echo 0; }
 nummer()  { openssl x509 -in "$1" -noout -subject 2>/dev/null | sed -n 's/.*OU *= *Zertifikat \([0-9]*\).*/\1/p'; }
+# Servernamen eines Zertifikats im Format von PG_TLS_SAN ("DNS:x,IP:1.2.3.4"), leer wenn keine
+san_aus() { openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | sed -n '2p' | sed 's/IP Address:/IP:/g; s/ //g'; }
+# Servernamen für neue Zertifikate (0.1.44): ausdrücklich gesetzt > bei "einrichten" gemerkt >
+# aus dem aktiven Zertifikat (Anlagen von vor 0.1.44) > Standard
+san() {
+  if [ -n "${PG_TLS_SAN:-}" ]; then echo "$PG_TLS_SAN"; return; fi
+  local s; s=$(state_get san "")
+  [ -n "$s" ] || s=$(san_aus "$TLS_DIR/server.crt")
+  echo "${s:-$SAN_STANDARD}"
+}
 
 # Zertifikat + Schlüssel in Ordnung? (passen zusammen, von der CA, noch > 1 Tag gültig)
 paar_ok() {
@@ -99,7 +112,7 @@ paar_erzeugen() {
   tmp=$(mktemp -d) || return 1
   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tmp/server.key" 2>/dev/null &&
   openssl req -new -key "$tmp/server.key" -subj "/CN=$CN/OU=Zertifikat $n" -out "$tmp/server.csr" 2>/dev/null &&
-  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$SAN" > "$tmp/ext" &&
+  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$(san)" > "$tmp/ext" &&
   openssl x509 -req -in "$tmp/server.csr" -CA "$CA_DIR/ca.crt" -CAkey "$CA_DIR/ca.key" \
     -set_serial "0x$(openssl rand -hex 16)" -days "$days" -sha256 -extfile "$tmp/ext" \
     -out "$tmp/server.crt" 2>/dev/null || { rm -rf "$tmp"; return 1; }
@@ -207,6 +220,8 @@ cmd_einrichten() {
   sperren 30 || { echo "Ein anderer pg_tls-Lauf ist aktiv – später erneut versuchen"; exit 1; }
   log "=== Einrichtung startet ==="
   install -d -m 755 "$STATE_DIR"; touch "$LOG"; chmod 640 "$LOG"
+  # 0.1.44: Servernamen merken, damit Cron-Rotationen dieselben Namen eintragen
+  state_set san "$(san)"; log "Servernamen für alle Zertifikate: $(state_get san)"
 
   ca_anlegen || { log "FEHLER: CA konnte nicht angelegt werden"; exit 1; }
 
@@ -383,6 +398,9 @@ cmd_status() {
   echo "Aktiv                 : Nr. $(nummer "$TLS_DIR/server.crt"), seit $(date -d "@$seit" '+%F %T'), gültig bis $(ablauf "$TLS_DIR/server.crt")"
   echo "Reserve               : Nr. $(nummer "$RES_DIR/server.crt"), gültig bis $(ablauf "$RES_DIR/server.crt")"
   echo "CA                    : gültig bis $(ablauf "$CA_DIR/ca.crt")"
+  echo "Servernamen aktiv     : $(san_aus "$TLS_DIR/server.crt")"
+  echo "Servernamen Reserve   : $(san_aus "$RES_DIR/server.crt")"
+  echo "Servernamen künftig   : $(san)"
   echo "Nächste Rotation ab   : $(date -d "@$(( seit + ROTATE_DAYS*86400 ))" '+%F') (Cron täglich 04:15)"
   echo "Rotationen / Fehlvers.: $(state_get rotationen 0) / $(state_get fehlversuche 0)"
   echo "Server liefert aus    : $(server_fp | cut -c1-23)…  (leer = Kette ungültig)"

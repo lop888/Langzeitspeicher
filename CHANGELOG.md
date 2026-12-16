@@ -2,7 +2,7 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
-## 0.1.44 – 2026-12-16 (Integration + SQL 015; erst Integration, dann SQL)
+## 0.1.44 – 2026-12-16 (Integration + SQL 015; erst Integration, dann SQL; server/pg_tls.sh neu installieren)
 
 Prüfung 16.12.2026 (Claude, Stand 0.1.43). Messung auf dem db-server: `werte()` über 30 Tage für
 `sensor.gw3000a_outdoor_temperature` 1.792 ms, davon `_luecken` 1.466 ms mit ~46 MB Temp-Dateien.
@@ -35,6 +35,16 @@ Prüfung 16.12.2026 (Claude, Stand 0.1.43). Messung auf dem db-server: `werte()`
   30 Tagen löscht – vorher wurde eine HA-Auszeit nach 30 Tagen zu „unveraendert“. Selbsttest
   `999_selbsttest_015.sql` (läuft in `980_selbsttest_probe.sh`), Simulation `tools/sim015/sim.py`
   (18 Szenarien, gegen 014: 3 rot), `997_abgleich_skripte.sql` auf 015 aktualisiert.
+- **server/pg_tls.sh merkt sich die Servernamen:** `PG_TLS_SAN` galt nur in dem Lauf, in dem es gesetzt war.
+  Die tägliche Rotation per Cron erzeugte neue Reserven mit den Standardnamen (`db-server`, `127.0.0.1`).
+  Mit „Prüfen (CA + Name)“ und der Server-IP in HA rückte ab der zweiten Rotation ein Zertifikat ohne diese
+  IP nach, und HA lehnte den Server ab. Jetzt merkt sich `einrichten` die Namen; Anlagen von vor 0.1.44
+  übernehmen sie aus dem aktiven Zertifikat. `status` zeigt die Namen von aktivem Zertifikat, Reserve und
+  künftigen Zertifikaten. Neu installieren: `sudo install -m 755 server/pg_tls.sh /usr/local/sbin/pg_tls.sh`;
+  eine schon falsch erzeugte Reserve danach mit `sudo rm -rf /root/pg-ca/reserve && sudo pg_tls.sh rotieren`
+  neu erzeugen lassen (rotiert nur, wenn fällig). Test: `tests/test_pg_tls_0144.py` (gegen 0.1.43: 2 rot).
+- **README:** eigener Abschnitt zur Verschlüsselung Schritt für Schritt (CA nach HA, `hostssl`, CA-Schlüssel
+  sichern), 015 in der Einrichtungsschleife.
 - Tests: `tests/test_pruefung_0144.py` (11, gegen 0.1.43: 9 rot, einer hängt – genau der Stau aus Punkt D),
   `tests/test_db_pg.py::test_eingang_ohne_truncate_immer_leer`.
 

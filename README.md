@@ -131,7 +131,7 @@ psql -d homeassistant -v schema=lzs -f 001_grundschema.sql
 psql -d homeassistant -v schema=lzs -f 002_stufen.sql
 psql -d homeassistant -v schema=lzs -f 003_abfrage.sql
 psql -d homeassistant -v schema=lzs -v writer_pw='…' -v reader_pw='…' -f 004_rechte.sql
-for n in 005 006 007 008 009 010 011 012 013 014; do
+for n in 005 006 007 008 009 010 011 012 013 014 015; do
   psql -d homeassistant -v schema=lzs -v ON_ERROR_STOP=1 -f ${n}_*.sql || break
 done
 ```
@@ -147,8 +147,8 @@ host  homeassistant  lzs_writer  192.168.1.0/24  scram-sha-256
 Optional (empfohlen): Ausfall-Liste und Board-Funktionen `842`–`845`, Job-Wächter `860`.
 Index-Gedächtnis (optional, eigene DB): `logbuch_001_einrichten.sql`, danach
 `logbuch_002_ereignis_id.sql` (doppelsicheres Schreiben ab 0.1.40).
-Verschlüsselte Verbindung mit eigener CA und rollenden Zertifikaten: `server/pg_tls.sh`
-(`pruefen`, dann `einrichten`; Namen/Adressen des Servers per `PG_TLS_SAN`).
+Verschlüsselte Verbindung mit eigener CA und rollenden Zertifikaten: siehe
+[3. Verschlüsselung](#3-verschlüsselung-optional-empfohlen).
 
 **Vorher testen** – die Skripte brauchen Funktionen neuerer TimescaleDB-Versionen. Der
 Selbsttest spielt alles in ein Wegwerf-Schema `lzs_probe`, prüft und räumt wieder auf:
@@ -177,6 +177,48 @@ Langzeitspeicher*:
 Die Verbindung und das Schema werden vor dem Anlegen geprüft. Danach schreibt die
 Integration sofort mit der Standardregel – also zuerst unter **Konfigurieren** festlegen,
 was gespeichert werden soll.
+
+### 3. Verschlüsselung (optional, empfohlen)
+
+Ohne weitere Schritte verschlüsselt die Integration, wenn der Server TLS anbietet (`bevorzugt`), prüft
+aber nicht, ob es wirklich der eigene Server ist. Mit `server/pg_tls.sh` bekommt der Server eine eigene CA
+und Zertifikate, die sich selbst erneuern; HA prüft dann gegen diese CA.
+
+**Auf dem DB-Server** (Debian, PostgreSQL aus den Paketquellen):
+
+```bash
+sudo bash server/pg_tls.sh pruefen          # ändert nichts, zeigt, ob alles da ist
+sudo PG_TLS_SAN="DNS:db-server,IP:192.168.1.10,IP:127.0.0.1" bash server/pg_tls.sh einrichten
+sudo pg_tls.sh status
+```
+
+- `PG_TLS_SAN`: alle Namen und Adressen, unter denen HA den Server erreicht – genau so, wie der Server
+  in HA eingetragen ist (Name **oder** IP). Die Angabe wird gemerkt und gilt für jede spätere Rotation.
+- `einrichten` legt die CA in `/root/pg-ca` an (gilt rund 200 Jahre), dazu ein aktives Zertifikat und eine
+  Reserve, stellt PostgreSQL um, installiert sich nach `/usr/local/sbin/pg_tls.sh`, richtet die tägliche
+  Rotation ein (Cron 04:15, gewechselt wird alle 10 Tage) und einen Startschutz vor jedem PostgreSQL-Start.
+- **CA-Schlüssel sichern:** `/root/pg-ca/ca.key` an einen sicheren Ort kopieren (verschlüsselt). Ohne ihn
+  lassen sich keine neuen Zertifikate ausstellen; wer ihn hat, kann sich als dein Server ausgeben.
+- Nur noch verschlüsselte Verbindungen annehmen: in `pg_hba.conf` für HA `hostssl` statt `host`, z. B.
+  ```
+  hostssl  homeassistant  lzs_writer  192.168.1.0/24  scram-sha-256
+  ```
+  danach `sudo systemctl reload postgresql`.
+
+**In Home Assistant:**
+
+1. Die CA-Datei vom Server nach HA kopieren, z. B. als `/config/lzs_ca.pem`:
+   `sudo cat /root/pg-ca/ca.crt` und den Inhalt (mit `BEGIN`/`END`-Zeilen) in die Datei speichern. Nur
+   einmal nötig – die rollenden Serverzertifikate stammen alle von dieser CA.
+2. Integration → **Neu konfigurieren**: Verschlüsselung `pruefen_voll` („Prüfen (CA + Name)“),
+   CA-Zertifikat `lzs_ca.pem`. Der eingetragene Server muss in `PG_TLS_SAN` stehen.
+3. Der Sensor **TLS-Ampel** zeigt grün, wenn verschlüsselt, gegen die CA geprüft und das Zertifikat noch
+   mindestens 30 Tage gültig ist. Nach einer Rotation zeigt sie das neue Zertifikat erst, wenn die
+   Verbindung neu aufgebaut wurde (spätestens beim HA-Neustart) – die alte Verbindung bleibt gültig.
+
+Kontrolle auf dem Server jederzeit mit `sudo pg_tls.sh status` (u. a. Servernamen von aktivem
+Zertifikat, Reserve und künftigen Zertifikaten). Ein Update von `pg_tls.sh`:
+`sudo install -m 755 server/pg_tls.sh /usr/local/sbin/pg_tls.sh`.
 
 ### Update
 
