@@ -8,13 +8,13 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.43"
-VERSION_ERSTELLT = "2026-12-15"
+VERSION = "0.1.44"
+VERSION_ERSTELLT = "2026-12-16"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
 # diese Version arbeiten kann. Ab 5 wird zusätzlich "ausfall_seit" gepflegt.
 SCHEMA_VERSION_MIN = 4
-SCHEMA_VERSION_MAX = 14
+SCHEMA_VERSION_MAX = 15
 SCHEMA_VERSION_AUSFALL = 5
 SCHEMA_VERSION_RUECKSTAND = 6
 # Ab 13 (013_fehler_entitaeten.sql) behält der db-server die Fehler-Entitäten roh;

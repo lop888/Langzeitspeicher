@@ -40,15 +40,33 @@ class Paket:
     id: uuid.UUID = field(default_factory=uuid.uuid4)
     erstellt: datetime = field(default_factory=dt_util.utcnow)
     groesse: int = 0   # Bytes der Datei
+    # 0.1.44: (ältester Zeitpunkt, Zahl wichtiger Zeilen), einmal je Zeilenstand gerechnet.
+    # Vorher liefen die Sensor-Attribute bei jeder Meldung über alle Zeilen auf der Platte.
+    _kennzahlen: tuple | None = field(default=None, repr=False, compare=False)
 
     @property
     def dateiname(self) -> str:
         # Zeit vorne: Sortieren nach Name = nach Alter
         return f"{self.erstellt:%Y%m%dT%H%M%S%f}_{self.id}{ENDUNG}"
 
+    def _kennzahlen_holen(self) -> tuple:
+        if self._kennzahlen is None:
+            self._kennzahlen = (min((z.zeit for z in self.zeilen), default=None),
+                                sum(1 for z in self.zeilen if z.wichtig))
+        return self._kennzahlen
+
+    def zeilen_setzen(self, zeilen: list) -> None:
+        """Zeilen ersetzen (nur so, damit die Kennzahlen neu gerechnet werden)."""
+        self.zeilen = zeilen
+        self._kennzahlen = None
+
+    @property
+    def aeltester(self) -> datetime | None:
+        return self._kennzahlen_holen()[0]
+
     @property
     def zaehler(self) -> int:
-        return sum(1 for z in self.zeilen if z.wichtig)
+        return self._kennzahlen_holen()[1]
 
     def als_json(self) -> dict:
         return {"id": str(self.id), "erstellt": self.erstellt.isoformat(),
@@ -190,7 +208,7 @@ class Warteschlange:
         # ausgeliefert und gelöscht wurde aber das gekürzte Paket, ungezählt.
         groesse = await self.hass.async_add_executor_job(
             _paket_schreiben, self._pfad(p), p.id, p.erstellt, list(zeilen))
-        p.zeilen = zeilen
+        p.zeilen_setzen(zeilen)
         p.groesse = groesse
 
     async def entfernen(self, p: Paket) -> None:
@@ -212,4 +230,4 @@ class Warteschlange:
 
     @property
     def aeltester(self) -> datetime | None:
-        return min((z.zeit for p in self.pakete for z in p.zeilen), default=None)
+        return min((p.aeltester for p in self.pakete if p.aeltester is not None), default=None)

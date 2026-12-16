@@ -213,6 +213,8 @@ class Schreiber:
 
         self._fakten: dict[str, Fakten] = {}
         self._entscheidung: dict[str, bool] = {}
+        # 0.1.44: eigene Entität der Integration? (vorher je Event eine Registry-Abfrage)
+        self._eigen: dict[str, bool] = {}
         self._register: dict[str, tuple[int, str, str | None]] = {}
         # Art in der DB festgelegt (art_fest) / automatisch auf "letzter" hochzustufen
         self._art_fest: set[str] = set()
@@ -252,6 +254,9 @@ class Schreiber:
         self._fehler_in_folge = 0
         self._naechster_versuch: datetime | None = None
         self._start_bis: datetime | None = None
+        # 0.1.44: Prüfung am Ende der Startsperre (wer dann noch ungültig ist, ist ausgefallen)
+        self._sperre_ende = None
+        self._abgemeldet = False
         self._gestartet = False
         self._startbestand_offen = False
         # Lebenszeichen (0.1.35): ab wann HA nachweislich alle Änderungen erfasst
@@ -281,6 +286,7 @@ class Schreiber:
             "null_markiert": 0,
             "fehler_geschrieben": 0,
             "fehler_geschlossen_start": 0,
+            "ausfall_nach_startsperre": 0,
             "fehler_ausnahmen_db": None,
             "fehler_verzoegert": 0,
             "fehler_kurz_verworfen": 0,
@@ -433,6 +439,7 @@ class Schreiber:
 
     def abmelden(self) -> None:
         """Listener und Timer lösen (auch nach fehlgeschlagenem Start)."""
+        self._abgemeldet = True
         for ab in self._abmelden:
             ab()
         self._abmelden.clear()
@@ -445,6 +452,9 @@ class Schreiber:
         if self._vorschau_spaeter is not None:
             self._vorschau_spaeter()
             self._vorschau_spaeter = None
+        if self._sperre_ende is not None:
+            self._sperre_ende()
+            self._sperre_ende = None
 
     async def stoppen(self) -> None:
         self.abmelden()
@@ -501,6 +511,45 @@ class Schreiber:
         self._lebend_bis = self._start_bis or dt_util.utcnow()
         self._startbestand_offen = True
         await self.leeren()
+        # 0.1.44: am Ende der Startsperre (nach dem Startbestand, der offene Ausfälle aus der DB
+        # kennt) prüfen, wer noch ungültig ist. Nicht mehr, wenn inzwischen abgemeldet wurde.
+        if not self._abgemeldet and not self._beendet:
+            rest = (0.0 if self._start_bis is None
+                    else max(0.0, (self._start_bis - dt_util.utcnow()).total_seconds()))
+            if self._sperre_ende is not None:
+                self._sperre_ende()
+            self._sperre_ende = async_call_later(self.hass, rest, self._startsperre_ende)
+
+    @callback
+    def _startsperre_ende(self, _now: datetime) -> None:
+        """0.1.44: Nach der Startsperre noch ungültige Entitäten als Ausfall erfassen.
+
+        In der Startsperre werden ungültige Zustände verworfen. Bleibt ein Sensor danach
+        ungültig, kommt kein neues Event: Ohne diese Prüfung fehlte der Ausfall ganz
+        (Fehler-Entität, Ausfall-Markierung, ausfall_seit), und werte() zeigte tagelang den
+        alten Wert als "unveraendert". Behandelt wie ein Event genau am Ende der Sperre –
+        Lücken-Modus, Profile, Mindestdauer und Ausnahmen gelten wie sonst auch.
+        """
+        self._sperre_ende = None
+        if self._beendet:
+            return
+        zeit = self._start_bis or dt_util.utcnow()
+        n = 0
+        for st in self.hass.states.async_all():
+            if st.state not in self.ungueltig:
+                continue
+            eid = st.entity_id
+            if not self.wird_geschrieben(eid):
+                continue
+            n += 1
+            self._fehler_melden(st, fehler_code(st.state), zeit=zeit)
+            f = self.fakten(eid)
+            if self.verfolger.behandeln(eid, self.modus.modus(f), True) == AKTION_NULL:
+                self.stats["null_markiert"] += 1
+                self._zeile_anhaengen(st, f, None, None, zeit=zeit)
+        self.stats["ausfall_nach_startsperre"] = n
+        if n:
+            _LOGGER.info("Ende der Startsperre: %d Entitäten weiterhin ungültig, als Ausfall erfasst", n)
 
     async def _startbestand_versuchen(self) -> None:
         """Startbestand erfassen; bei DB-Fehler bleibt er offen und wird wiederholt."""
@@ -630,6 +679,7 @@ class Schreiber:
     def _cache_leeren(self) -> None:
         self._fakten.clear()
         self._entscheidung.clear()
+        self._eigen.clear()
         self._profil_treffer.clear()
 
     def aufraeumen(self, entity_id: str) -> None:
@@ -639,6 +689,7 @@ class Schreiber:
         """
         self._fakten.pop(entity_id, None)
         self._entscheidung.pop(entity_id, None)
+        self._eigen.pop(entity_id, None)
         self._letzter_attr.pop(entity_id, None)
         self._einheit_gewarnt.discard(entity_id)
         self.verfolger.vergessen(entity_id)
@@ -701,8 +752,14 @@ class Schreiber:
         return _IndexSicht(self._register)
 
     def eigene_entitaet(self, entity_id: str) -> bool:
-        eintrag = er.async_get(self.hass).async_get(entity_id)
-        return eintrag is not None and eintrag.config_entry_id == self.entry_id
+        e = self._eigen.get(entity_id)
+        if e is None:
+            eintrag = er.async_get(self.hass).async_get(entity_id)
+            e = eintrag is not None and eintrag.config_entry_id == self.entry_id
+            if len(self._eigen) > 20_000:
+                self._eigen.clear()
+            self._eigen[entity_id] = e
+        return e
 
     def soll_speichern(self, entity_id: str) -> bool:
         """Entscheidung nach den Filterregeln (ohne Beta), eigene Entitäten nie."""
@@ -1294,6 +1351,10 @@ class Schreiber:
 
     async def _takt(self, _now: datetime) -> None:
         self._fehler_faellig()
+        if self._lock.locked():
+            # 0.1.44: läuft noch ein Lieferlauf (z. B. DB hängt bis zum Zeitlimit), nicht alle 5 s
+            # einen weiteren dahinter einreihen – der nächste freie Takt erledigt es
+            return
         await self.leeren()
 
     async def leeren(self, letzter: bool = False) -> None:
@@ -1370,6 +1431,12 @@ class Schreiber:
             return
         if (not letzter and self._lebenszeichen_zuletzt is not None
                 and (jetzt - self._lebenszeichen_zuletzt).total_seconds() < LEBENSZEICHEN_S):
+            return
+        if not letzter and any(z.zeit <= jetzt for z in self.puffer):
+            # 0.1.44: Zeilen bis "jetzt" liegen noch im Puffer (z. B. nach einem Ausfall: die Schleife
+            # in leeren endet nach dem letzten Paket, der Puffer geht erst im nächsten Takt raus).
+            # Sonst sagte das Lebenszeichen "bis hier ist alles da", und ein Absturz in diesen
+            # Sekunden verlöre Daten ohne sichtbare Lücke. Beim Beenden wird der Puffer gesichert.
             return
         try:
             await self.db.lebenszeichen(self._lebend_bis, jetzt)
@@ -1674,10 +1741,18 @@ class Schreiber:
             if ist_datenfehler(err):
                 lief.datenfehler += 1
                 if lief.datenfehler >= DATENFEHLER_VERSUCHE:
-                    self._aus_nachliefern(lief)
                     # Erst ganz sichern, dann halbieren: Bricht das Halbieren ab, holt der
                     # Dienst später per Einzelabgleich nur das Fehlende nach (kein Doppel).
-                    await self._in_quarantaene(lief)
+                    try:
+                        await self._in_quarantaene(lief)
+                    except Exception as err2:  # noqa: BLE001
+                        # 0.1.44: Platte voll o. ä. – wie beim Zu-alt-Pfad: offen und als
+                        # Nachlieferung bleibt sie, wo sie ist; nächster Takt mit Wartezeit
+                        # (vorher brach jeder Takt mit einer Ausnahme ab, ohne Versiegeln)
+                        self._fehlschlag(f"Quarantäne für Lieferung {lief.id} nicht gesichert ({err2}), "
+                                         "wird erneut versucht")
+                        return False
+                    self._aus_nachliefern(lief)
                     self.offen = None
                     await self._paket_erledigt(lief)
                     await self._isolieren(lief)

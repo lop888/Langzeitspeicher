@@ -100,8 +100,7 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
             "auf_platte_mb": round(s.warteschlange.groesse / 1048576, 2),
             "pakete": len(s.warteschlange.pakete),
             "grenze_mb": s.opt.get("warteschlange_mb"),
-            "aeltester_wert": (s.warteschlange.aeltester.isoformat()
-                               if s.warteschlange.aeltester else None),
+            "aeltester_wert": (lambda a: a.isoformat() if a else None)(s.warteschlange.aeltester),
             "verworfen_momentanwerte": s.stats["verworfen_warteschlange"],
             "unlesbare_dateien": s.warteschlange.unlesbar,
         },
@@ -130,6 +129,7 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
             "fehler_entitaeten_aktiv": s.fehler_aktiv,
             "fehler_geschrieben": s.stats["fehler_geschrieben"],
             "fehler_geschlossen_start": s.stats["fehler_geschlossen_start"],
+            "ausfall_nach_startsperre": s.stats["ausfall_nach_startsperre"],
             "fehler_ausnahmen_db": s.stats["fehler_ausnahmen_db"],
         },
     ),

@@ -254,6 +254,26 @@ async def test_kontrollfehler_in_transaktion_rollt_zurueck(db, monkeypatch) -> N
     assert await db.liefern(lief) == "ok"
 
 
+async def test_eingang_ohne_truncate_immer_leer(db, monkeypatch) -> None:
+    """0.1.44: kein TRUNCATE mehr vor dem COPY. Nach einem abgebrochenen Versuch (Kontrolle nach dem
+    COPY gescheitert, Zeilen schon in lzs_eingang) muss die nächste Lieferung auf derselben
+    Verbindung trotzdem genau ihre eigenen Zeilen sehen – der Rollback verwirft die Zeilen."""
+    a = (await db.entitaeten_registrieren([("sensor.a", None, "mittel")]))["sensor.a"][0]
+    echt = Lieferung.kontrollwerte
+    for runde in range(4):
+        lief = Lieferung([(_t(runde * 10 + i), a, float(i), None, None) for i in range(runde + 2)])
+        falsch = dict(echt(lief), id_summe=-1)
+        monkeypatch.setattr(Lieferung, "kontrollwerte", lambda self, f=falsch: f)
+        with pytest.raises(LieferFehler):
+            await db.liefern(lief)
+        monkeypatch.undo()
+        assert await db.liefern(lief) == "ok"   # Zeilenzahl/Summen stimmen exakt
+    r = await _abfrage(f"SELECT count(*) n FROM {SCHEMA}.messung")
+    assert r[0]["n"] == 2 + 3 + 4 + 5
+    r = await _abfrage(f"SELECT count(*) n FROM {SCHEMA}.lieferung WHERE zeilen_ist IS DISTINCT FROM zeilen_soll")
+    assert r[0]["n"] == 0
+
+
 async def test_zuordnung_und_zeit_werden_kontrolliert(db) -> None:
     """Audit 15: vertauschte Entitäten oder Zeiten ergeben dieselbe Summe, aber andere Kontrollwerte."""
     l1 = Lieferung([(_t(0), 1, 10.0, None, None), (_t(1), 2, 20.0, None, None)])

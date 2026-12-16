@@ -5,6 +5,7 @@
 # 1. legt das Schema lzs_probe mit 001–011 an (Rollen lzs_probe_writer/_reader mit
 #    Zufallspasswort, nur für den Test),
 # 2. führt 990_selbsttest.sql aus, spielt dann 012–014 ein und führt 998_selbsttest_014.sql aus,
+#    spielt 015 ein und führt 999_selbsttest_015.sql aus (0.1.44),
 # 3. entfernt danach ALLES wieder: Jobs, Schema, beide Rollen – auch bei einem Fehler.
 #    Über 978_probe_entfernen.sql: Läuft ein Job des Schemas noch (nach 120 s Warten),
 #    wird NICHTS gelöscht und das Schema bleibt stehen (fail closed). Später erneut:
@@ -53,8 +54,8 @@ if [ "$(q "SELECT count(*) FROM pg_namespace WHERE nspname = '$S'")" != "0" ] ||
 fi
 for f in 001_grundschema 002_stufen 003_abfrage 004_rechte 005_ausfall 006_aufraeumen_sicher \
          007_meldung_sicher 008_text_und_grenzen 009_zeitmittel 010_roh_behalten 011_kuerzen_utc \
-         012_erstellt 013_fehler_entitaeten 014_werte_luecken 978_probe_entfernen 990_selbsttest \
-         998_selbsttest_014; do
+         012_erstellt 013_fehler_entitaeten 014_werte_luecken 015_luecken_schnell 978_probe_entfernen \
+         990_selbsttest 998_selbsttest_014 999_selbsttest_015; do
     [ -f "$D/$f.sql" ] || { echo "ABBRUCH: $D/$f.sql fehlt – nichts angefasst."; exit 1; }
 done
 
@@ -97,6 +98,21 @@ if psql -d "$DB" -v ON_ERROR_STOP=1 -v schema="$S" -f "$D/998_selbsttest_014.sql
     grep -E "OK 20|014 BESTANDEN" "$LOG" | sed -E 's/^psql:[^ ]+ (HINWEIS|NOTICE): +//'
 else
     echo "SELBSTTEST 014 FEHLGESCHLAGEN – letzte Zeilen:"
+    tail -n 20 "$LOG"
+    exit 1
+fi
+echo "== Einspielen 015 in $S"
+if ! psql -d "$DB" -q -v ON_ERROR_STOP=1 -v schema="$S" -f "$D/015_luecken_schnell.sql" >>"$LOG" 2>&1; then
+    echo "FEHLER beim Einspielen von 015_luecken_schnell.sql – letzte Zeilen:"
+    tail -n 15 "$LOG"
+    exit 1
+fi
+echo "   015_luecken_schnell ok"
+echo "== Selbsttest 999 (015)"
+if psql -d "$DB" -v ON_ERROR_STOP=1 -v schema="$S" -f "$D/999_selbsttest_015.sql" >>"$LOG" 2>&1; then
+    grep -E "OK 3[0-9]|015 BESTANDEN" "$LOG" | sed -E 's/^psql:[^ ]+ (HINWEIS|NOTICE): +//'
+else
+    echo "SELBSTTEST 015 FEHLGESCHLAGEN – letzte Zeilen:"
     tail -n 20 "$LOG"
     exit 1
 fi

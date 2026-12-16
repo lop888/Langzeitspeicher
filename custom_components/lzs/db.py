@@ -635,12 +635,13 @@ class Datenbank:
             if angenommen is None:
                 return "schon_erhalten"
 
+            # Die Tabelle ist zu Beginn jeder Lieferung leer: ON COMMIT DELETE ROWS leert sie
+            # beim Commit, ein Rollback (abgebrochener Versuch) verwirft ihre Zeilen ohnehin.
+            # 0.1.44: kein TRUNCATE mehr – das legte alle 5 s eine neue Datei an und änderte pg_class.
             await con.execute(
                 "CREATE TEMP TABLE IF NOT EXISTS lzs_eingang "
                 "(LIKE messung INCLUDING DEFAULTS) ON COMMIT DELETE ROWS"
             )
-            # Falls ein früherer Versuch auf dieser Verbindung abgebrochen ist
-            await con.execute("TRUNCATE lzs_eingang")
             await con.copy_records_to_table("lzs_eingang", records=lief.datensaetze, columns=SPALTEN)
 
             ist = await con.fetchrow(

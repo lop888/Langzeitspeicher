@@ -2,6 +2,42 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.44 – 2026-12-16 (Integration + SQL 015; erst Integration, dann SQL)
+
+Prüfung 16.12.2026 (Claude, Stand 0.1.43). Messung auf dem db-server: `werte()` über 30 Tage für
+`sensor.gw3000a_outdoor_temperature` 1.792 ms, davon `_luecken` 1.466 ms mit ~46 MB Temp-Dateien.
+
+- **Ausfall ab Neustart wird erfasst (Integration):** Wurde ein Sensor in der Startsperre ungültig und blieb
+  es, kam danach kein Event mehr – kein Eintrag in der Fehler-Entität, keine Ausfall-Markierung, kein
+  `ausfall_seit`, und `werte()` zeigte tagelang den alten Wert als „unveraendert“. Am Ende der Startsperre
+  wird jetzt jeder noch ungültige, gespeicherte Sensor behandelt wie ein Event in diesem Moment (Lücken-Modus,
+  Profile, Mindestdauer und Ausnahmen gelten). Ohne Startsperre gleich nach dem HA-Start. Ein offener
+  Ausfall aus der DB wird nicht doppelt geschrieben. Zähler `ausfall_nach_startsperre` (Sensor
+  „Geschriebene Zeilen“).
+- **Lebenszeichen erst, wenn bis „jetzt“ nichts mehr im Puffer liegt (Integration):** Nach einem DB-Ausfall
+  mit mindestens zwei Paketen endete die Lieferschleife nach dem letzten Paket; der Puffer ging erst im
+  nächsten Takt raus, das Lebenszeichen meldete aber schon „bis hier ist alles da“. Ein Absturz in diesen
+  Sekunden hätte Daten ohne sichtbare Lücke verloren.
+- **Datenfehler-Pfad abgesichert (Integration):** Scheiterte das Sichern der Quarantäne (Platte voll), brach
+  jeder Takt mit einer Ausnahme ab (ohne Versiegeln und Sensor-Update). Jetzt wie beim Zu-alt-Pfad: erst
+  sichern, dann austragen; sonst Wartezeit und neuer Versuch.
+- **Lieferung ohne TRUNCATE (Integration):** `lzs_eingang` ist durch `ON COMMIT DELETE ROWS` bzw. Rollback
+  immer leer; das TRUNCATE legte alle 5 s eine neue Datei an und änderte `pg_class`.
+- **Takte stauen sich nicht mehr (Integration):** Läuft noch ein Lieferlauf (DB hängt bis zum Zeitlimit), wird
+  der Takt übersprungen statt eingereiht.
+- **Kleinere Optimierungen (Integration):** Kennzahlen der Warteschlange (ältester Wert, Zählerstände) je Paket
+  zwischengespeichert statt bei jeder Sensor-Meldung über alle Zeilen; „eigene Entität“ zwischengespeichert
+  statt je Event eine Registry-Abfrage.
+- **SQL 015 – Lücken schnell und dauerhaft:** `_luecken()` wertet „keine_daten“ nur noch über die Lebenszeichen
+  aus (Teilindex, ohne Sortierung). In der Simulation mit ~560.000 Protokollzeilen 738 ms → 27 ms, ohne
+  Temp-Dateien. Eine einzelne Lieferung mit weiter Spanne (alter Startbestand) überdeckt keine echte Lücke
+  mehr. Neue Tabelle `luecke`: `lieferung_aufraeumen` hält jede Lücke fest, bevor es das Protokoll nach
+  30 Tagen löscht – vorher wurde eine HA-Auszeit nach 30 Tagen zu „unveraendert“. Selbsttest
+  `999_selbsttest_015.sql` (läuft in `980_selbsttest_probe.sh`), Simulation `tools/sim015/sim.py`
+  (18 Szenarien, gegen 014: 3 rot), `997_abgleich_skripte.sql` auf 015 aktualisiert.
+- Tests: `tests/test_pruefung_0144.py` (11, gegen 0.1.43: 9 rot, einer hängt – genau der Stau aus Punkt D),
+  `tests/test_db_pg.py::test_eingang_ohne_truncate_immer_leer`.
+
 ## 0.1.43 – 2026-12-15 (nur Integration, kein SQL)
 
 Nachprüfung 15.12.2026 (unabhängige KI-Prüfung, Stand 0.1.42): ein mittlerer Befund zur Integration.
