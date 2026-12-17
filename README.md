@@ -386,8 +386,7 @@ SELECT * FROM ausfaelle(now() - interval '30 days', now());           -- Ausfäl
 Raster. Der Langzeitspeicher rechnet selbst keinen Verbrauch und erkennt keinen Reset: Ein
 Zählertausch oder ein Rücksprung auf 0 steht unverändert in den Daten, nichts wird geglättet oder
 umgerechnet. Den Verbrauch bildet die Auswertung als Differenz zweier Stände; sie muss entscheiden,
-wie sie einen Rücksprung behandelt (die Card Energie-Atlas zeigt ihn als Lücke statt als negativen
-Verbrauch).
+wie sie einen Rücksprung behandelt – am ehrlichsten als Lücke statt als negativen Verbrauch.
 
 ## Ausfallsicherheit
 
