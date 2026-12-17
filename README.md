@@ -6,7 +6,7 @@ Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
 die Integration filtert, puffert und liefert. Alles wird über die HA-Oberfläche
 eingestellt.
 
-> **Status: Vorabversion (0.1.x, aktuell 0.1.43).** Seit Ende 2026 im täglichen Einsatz mit rund
+> **Status: Vorabversion (0.1.x, aktuell 0.1.47).** Seit Ende 2026 im täglichen Einsatz mit rund
 > 2.000 Entitäten und ~1,5 Mio. Zeilen am Tag. Schnittstellen und Skripte können sich
 > noch ändern. Vor dem Einsatz bitte [Einrichtung](#einrichtung) ganz lesen.
 
@@ -54,6 +54,9 @@ Ausführliches zu Speicherstufen, Fehlerverhalten und Altdaten: [docs/BETRIEB.md
   Ausnahmen und zeitabhängigen Profilen.
 - Optional ein **Index-Gedächtnis** (eigene DB): wann sich Einheit, Art, Name einer Entität
   geändert hat.
+- **Import aus dem HA-Recorder** (ab 0.1.45): holt nach, was der Recorder hat und der
+  Langzeitspeicher nicht – die Zeit vor der Einrichtung, einen eigenen Ausfall oder Entitäten, die
+  erst später in die Regeln kamen. Mit Vorschau, im Hintergrund, nichts doppelt.
 
 **Liefern**
 - Gebündelt per `COPY` mit Lieferungs-UUID und fünf Kontrollsummen: Entweder kommt eine
@@ -102,9 +105,11 @@ custom_components/lzs/    die Integration
   logik.py                reine Entscheidungslogik (ohne HA, einzeln getestet)
   warteschlange.py        Pakete auf der HA-Platte bei Ausfall
   logbuch.py              Index-Gedächtnis (optional, eigene DB)
+  einlesen.py             Import aus dem HA-Recorder (Ablauf, Abgleich, Fortsetzen)
+  einlesen_logik.py       Import: Zonen, Filter und Nachbildung des Betriebs (ohne HA, einzeln getestet)
   config_flow.py          Einrichtung und Optionen
   sensor.py               Diagnose-Sensoren
-sql/                      Skripte für den Server (001–014 in Reihenfolge, Rest Werkzeuge)
+sql/                      Skripte für den Server (001–016 in Reihenfolge, Rest Werkzeuge)
 tests/                    pytest (mit und ohne PostgreSQL)
 tools/build_beta.py       baut einen parallelen Beta-Kanal (Domain lzs_beta) aus demselben Code
 docs/BETRIEB.md           Speicherstufen, Fehlerverhalten, Altdaten im Detail
@@ -131,7 +136,7 @@ psql -d homeassistant -v schema=lzs -f 001_grundschema.sql
 psql -d homeassistant -v schema=lzs -f 002_stufen.sql
 psql -d homeassistant -v schema=lzs -f 003_abfrage.sql
 psql -d homeassistant -v schema=lzs -v writer_pw='…' -v reader_pw='…' -f 004_rechte.sql
-for n in 005 006 007 008 009 010 011 012 013 014 015; do
+for n in 005 006 007 008 009 010 011 012 013 014 015 016; do
   psql -d homeassistant -v schema=lzs -v ON_ERROR_STOP=1 -f ${n}_*.sql || break
 done
 ```
@@ -276,6 +281,45 @@ Zustand = Ausfälle in 30 Tagen; die übrigen Spalten (u. a. `rangliste`, `ausna
 Wechselrichters nachts nicht erfassen“ (Fenster nach Sonnenauf-/-untergang, Mindestdauer,
 Priorität).
 
+### Import aus dem HA-Recorder (ab 0.1.45)
+
+Holt nach, was der HA-Recorder hat und der Langzeitspeicher nicht – z. B. die Zeit vor der
+Einrichtung, nach einem eigenen Ausfall oder für Entitäten, die erst später in die Regeln kamen.
+Die letzten 7 Tage gehen ohne weiteres Skript; für die Archivzone (siehe unten) braucht es SQL `016`.
+
+1. `lzs.import_vorschau` aufrufen (*Entwicklerwerkzeuge → Aktionen*). Die Antwort zeigt Zeitraum,
+   Zonen, Zahl der Entitäten und Zustände, was schon vorhanden ist, und warnt bei Sensoren, die der
+   Recorder gar nicht aufzeichnet (für sie lässt sich nichts nachholen).
+2. Mit denselben Angaben `lzs.import_starten`. Der Import läuft im Hintergrund;
+   `lzs.import_abbrechen` beendet ihn.
+3. Stand und Zähler stehen im Sensor **Import**.
+
+| Angabe | Bedeutung |
+| --- | --- |
+| `zeitraum` | `von_bis`, `bis` (alles bis zu einem Zeitpunkt), `seit` (ab einem Zeitpunkt bis jetzt), `alles` |
+| `filter` | `regeln` (was nach Regeln und Profilen gespeichert wird, plus `auswahl`), `alle` (alles im Recorder), `nur_auswahl` |
+| `auswahl` / `ausschluss` | Entitäten oder Muster mit `*`, z. B. `sensor.gas*`; der Ausschluss gilt immer zuletzt |
+| `quelle` | `auto` (Zustände, solange der Recorder sie hat, davor die Langzeitstatistik), `zustaende`, `statistik` |
+| `attribute` / `fehler` | Attribute (nur bei Attributauswahl) bzw. Fehler-Entitäten mit nachtragen |
+| `nie_beachten` | „Nie senden“ und sperrende Profile auch für ausgewählte Entitäten beachten (Standard: ja) |
+
+Wohin die Daten gehen, entscheidet ihr Alter – damit nichts Bestehendes leidet:
+
+- **Rohzone** (letzte 7 Tage): als Rohdaten über das normale Lieferprotokoll, je Zeitpunkt
+  abgeglichen mit dem, was schon da ist oder noch geliefert wird. Stufen und Zeitmittel rechnen
+  das selbst nach.
+- **Archivzone** (ganze Stunden vor dem Start der eigenen Aufzeichnung, `start_neu`): als
+  Stundenwerte ins Archiv. Vorhandene Stunden bleiben unverändert; die Tageswerte rechnet der Job
+  `lzs_archiv_tag` stündlich nach (große Zeiträume in Etappen von 31 Tagen).
+- **Gesperrte Zone** (dazwischen): wird nie importiert. Dort sind die Stufen schon aus eigenen
+  Rohdaten gebildet; nachträgliche Rohdaten würden beim Nachrechnen die Stufenwerte anderer
+  Entitäten gefährden.
+
+Der Import verhält sich wie der Betrieb: Lücken-Modus, Profile zu ihrer jeweiligen Zeit,
+Startsperre bei jedem früheren HA-Start, Mindestdauer und Ausnahmen der Fehler-Entitäten. Er läuft
+in kleinen Häppchen (der Betrieb hat Vorrang), wartet bei einem Ausfall des Servers und setzt nach
+einem HA-Neustart an seinem Stand fort.
+
 ## Sensoren
 
 Alle unter dem Gerät „Langzeitspeicher (<schema>)“:
@@ -284,6 +328,7 @@ Alle unter dem Gerät „Langzeitspeicher (<schema>)“:
 | --- | --- |
 | Version | Integrationsversion, Schema-Stand (Skript, eingespielt) |
 | Schema-Status | `ok`, `offline`, `zu_alt`, `zu_neu`, `unvollstaendig`, `fehlt`, `leer`; Attribute u. a. `liefern_angehalten`, `schema_version_server`, `fehlt` |
+| TLS-Ampel | `gruen`, `gelb` oder `rot` mit Grund; grün nur verschlüsselt, gegen die CA geprüft und mit mindestens 30 Tagen Restlaufzeit |
 | Letzte Lieferung | Zeitpunkt der letzten bestätigten Lieferung |
 | Puffer | Zeilen im Speicher |
 | Werte in Warteschlange | alles noch nicht Gelieferte; `davon_zaehler`, `auf_platte_mb`, `pakete`, `aeltester_wert`, `verworfen_momentanwerte` |
@@ -295,6 +340,7 @@ Alle unter dem Gerät „Langzeitspeicher (<schema>)“:
 | Zeilen 24 h (DB) | was der Server in 24 h bekommen hat |
 | Regeln | aktuelle Regeln und Profile (für Dashboards) |
 | Letzte Index-Änderung | nur mit Index-Gedächtnis |
+| Import | Stand des Imports aus dem HA-Recorder (`bereit`, `laeuft`, `wartet`, `fertig`, `abgebrochen`, `fehler`); Attribute u. a. `fortschritt`, `bearbeitet_bis`, `roh_zeilen`, `archiv_stunden`, `schon_da` |
 
 ## Dienste
 
@@ -304,6 +350,7 @@ Alle unter dem Gerät „Langzeitspeicher (<schema>)“:
 | `lzs.regel_aendern` / `lzs.regel_setzen` | Einträge einer Regel-Liste hinzufügen/entfernen bzw. Einzelwert setzen |
 | `lzs.regel_erklaeren` | warum eine Entität (nicht) gespeichert wird, welche Art, welcher Lücken-Modus |
 | `lzs.profil_setzen` / `lzs.profil_loeschen` / `lzs.profil_ziel` / `lzs.profil_pruefen` | Profile verwalten und testen |
+| `lzs.import_vorschau` / `lzs.import_starten` / `lzs.import_abbrechen` | Import aus dem HA-Recorder: erst ansehen, dann starten (siehe [Bedienung](#import-aus-dem-ha-recorder-ab-0145)) |
 
 Änderungsdienste sind nur für Administratoren.
 
@@ -372,10 +419,11 @@ Details: [docs/BETRIEB.md](docs/BETRIEB.md).
 
 | Skript | Zweck |
 | --- | --- |
-| `980_selbsttest_probe.sh` + `990`/`998` | alle Skripte in ein Wegwerf-Schema, automatische Prüfung, aufräumen (`978`) |
+| `980_selbsttest_probe.sh` + `990`/`998`/`999`/`996` | alle Skripte in ein Wegwerf-Schema, automatische Prüfung, aufräumen (`978`) |
 | `997_abgleich_skripte.sql` | stimmen die Funktionen auf dem Server mit den Skripten überein? (nur lesen) |
 | `995_pruefung_roh_behalten.sql` | Nachweis, dass behaltene Rohdaten vollständig sind |
 | `842`–`845` | Ausfall-Liste mit Ausnahmen, Board-Funktion `fehler_board()` (alle 5 min vorausgerechnet) |
+| `851_ausfall_schliessen.sql` | offene Ausfälle genannter Entitäten von Hand schließen, die es in HA nicht mehr gibt (Altfälle von vor 0.1.47; fügt je Name höchstens eine Zeile hinzu) |
 | `860_job_waechter.sql` | `job_waechter()`: fehlgeschlagene, überfällige, hängende Timescale-Jobs einer DB |
 | `870_restore_test.sh` | Backup-Probe: letzten `pg_dump` in eine Wegwerf-DB, Stichproben vergleichen, wöchentlich per Cron |
 | `800` / `810` / `985` | Übernahme der LTSS-Daten (nur lesend aus LTSS) und Vergleich |
@@ -401,7 +449,8 @@ Voraussetzungen (echter HA-Stopp, eigener PostgreSQL-Cluster) liegen in `tests_e
 
 Die DB-Tests legen eigene Schemas an und löschen sie wieder – **nie gegen einen produktiven
 Server laufen lassen**. TimescaleDB-Funktionen werden lokal nachgebildet; das Echte prüft
-der Selbsttest `980` auf dem Server.
+der Selbsttest `980` auf dem Server. Hat der Wegwerf-Cluster TimescaleDB, laufen zusätzlich die
+Tests zu `016` und `800` gegen das Echte (sonst werden sie übersprungen).
 
 Arbeitsweise im Projekt: jede Änderung mit Test **und Gegenprobe** (die Änderung wird
 testweise zurückgenommen, der Test muss dann fehlschlagen).
@@ -419,6 +468,11 @@ Version und Beta parallel in derselben HA-Instanz.
   `unveraendert`, wo eigentlich ein Ausfall war. Wo Ausfälle zählen: Modus „NULL“ oder „markieren“.
 - Während eines Offline-Starts entstehen keine Fehler-Entitäten (die Schema-Version ist noch unbekannt).
 - Daten älter als die Rohdatengrenze (10 Tage) lassen sich nicht mehr gefahrlos nachliefern.
+- Import: Daten zwischen dem Start der eigenen Aufzeichnung (`start_neu`) und den letzten 7 Tagen
+  (gesperrte Zone) lassen sich nicht importieren. Was für eine Zeit als Lücke festgehalten ist
+  (`keine_daten`), bleibt eine Lücke – importierte Werte darin werden angezeigt, die Zeit zwischen
+  ihnen aber nicht als „unverändert“. Was der Recorder nie aufgezeichnet hat, kann der Import nicht
+  nachholen.
 - Lieferungen, die noch mit einer Version vor 0.1.42 gesichert wurden, kennen die Bedeutung ihrer
   Nummern nicht: Nach einem DB-Wechsel kommen sie gesperrt in die Quarantäne (ab 0.1.43) und müssen
   von Hand geklärt werden – besser vor dem Wechsel alles ausliefern lassen.
@@ -451,9 +505,11 @@ entity states in **PostgreSQL + TimescaleDB** on a separate server, as a replace
   when the server is down at boot, quarantine for rejected data, schema version check with
   repair issues.
 - Include/exclude by entity, label, device, area, domain and pattern; time-based profiles;
-  13 diagnostic sensors.
+  15 diagnostic sensors.
+- Import from the HA recorder (since 0.1.45): backfills what the recorder has and lzs lacks, with a
+  preview, in the background, without duplicates.
 
-Setup: run `sql/001`–`014` with `-v schema=<name>` (see above), add `custom_components/lzs`
+Setup: run `sql/001`–`016` with `-v schema=<name>` (see above), add `custom_components/lzs`
 (HACS custom repository or manually), then add the integration *Langzeitspeicher* in the UI.
 The UI is translated to English; documentation and SQL comments are German.
 

@@ -167,6 +167,11 @@ Zeiträume neu berechnet werden, deren Quelldaten schon gelöscht sind, sonst
 löschen sie ihre eigenen Werte. Abfragen nehmen das Archiv vor `start_neu()`, die
 Stufen ab `start_neu()`.
 
+Der **Import aus dem HA-Recorder** (ab 0.1.45 / SQL 016) hält sich an dieselbe Regel: Stunden vor
+`start_neu()` gehen über `archiv_importieren()` ins Archiv (Vorhandenes bleibt unverändert, die
+Tageswerte rechnet der Job `lzs_archiv_tag` nach), die letzten 7 Tage als Rohdaten über das normale
+Lieferprotokoll, der Bereich dazwischen bleibt gesperrt. Bedienung: siehe README.
+
 ## Rohdaten behalten (ab 0.1.19 / SQL 010)
 
 Normalerweise löscht der Server Rohdaten nach 10 Tagen; danach gelten die Stufen. Für

@@ -149,3 +149,126 @@ profil_pruefen:
           options:
             - immer_senden
             - nie_senden
+
+import_vorschau:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    zeitraum:
+      default: alles
+      selector:
+        select:
+          options:
+            - von_bis
+            - bis
+            - seit
+            - alles
+    von:
+      selector:
+        datetime:
+    bis:
+      selector:
+        datetime:
+    filter:
+      default: regeln
+      selector:
+        select:
+          options:
+            - regeln
+            - alle
+            - nur_auswahl
+    auswahl:
+      selector:
+        text:
+          multiple: true
+    ausschluss:
+      selector:
+        text:
+          multiple: true
+    quelle:
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - zustaende
+            - statistik
+    attribute:
+      default: true
+      selector:
+        boolean:
+    fehler:
+      default: true
+      selector:
+        boolean:
+    nie_beachten:
+      default: true
+      selector:
+        boolean:
+
+import_starten:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    zeitraum:
+      default: alles
+      selector:
+        select:
+          options:
+            - von_bis
+            - bis
+            - seit
+            - alles
+    von:
+      selector:
+        datetime:
+    bis:
+      selector:
+        datetime:
+    filter:
+      default: regeln
+      selector:
+        select:
+          options:
+            - regeln
+            - alle
+            - nur_auswahl
+    auswahl:
+      selector:
+        text:
+          multiple: true
+    ausschluss:
+      selector:
+        text:
+          multiple: true
+    quelle:
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - zustaende
+            - statistik
+    attribute:
+      default: true
+      selector:
+        boolean:
+    fehler:
+      default: true
+      selector:
+        boolean:
+    nie_beachten:
+      default: true
+      selector:
+        boolean:
+
+import_abbrechen:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs

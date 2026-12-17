@@ -805,7 +805,7 @@ async def test_sensoren_und_entladen(hass: HomeAssistant, db: FalscheDB) -> None
     await hass.async_block_till_done()
     await _liefern(hass, entry)
     ids = [e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)]
-    assert len(ids) == 14  # ab 0.1.12 Regel-Sensor, 0.1.22 Version, 0.1.23 Logbuch, 0.1.30 Schema-Status, 0.1.31 Warteschlange, 0.1.38 TLS-Ampel
+    assert len(ids) == 15  # ab 0.1.12 Regel-Sensor, 0.1.22 Version, 0.1.23 Logbuch, 0.1.30 Schema-Status, 0.1.31 Warteschlange, 0.1.38 TLS-Ampel, 0.1.45 Import
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 

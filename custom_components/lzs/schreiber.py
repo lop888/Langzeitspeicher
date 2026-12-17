@@ -80,6 +80,7 @@ def _rest_id(zeilen: list, quelle: str) -> uuid.UUID:
     return uuid.uuid5(_REST_NS, quelle + "|" + json.dumps([z.als_json() for z in zeilen], default=str, sort_keys=True))
 from .logik import (
     AKTION_NULL,
+    ART_FREIGABE,
     AKTION_VERWERFEN,
     KEIN_PROFIL,
     WAS_ATTRIBUTE,
@@ -672,7 +673,36 @@ class Schreiber:
         # Arten nur an die DB geben, wenn sie sich geändert haben (nicht bei jeder Board-Änderung)
         if [self.opt.get(k) for k in (OPT_ART_LETZTER, OPT_ART_MITTEL)] != art_vorher:
             await self._art_uebernehmen()
+        self._ausfaelle_ohne_aufzeichnung_schliessen()
         self.vorschau_aktualisieren()
+
+    def _ausfaelle_ohne_aufzeichnung_schliessen(self) -> None:
+        """0.1.47: Wird eine Entität nach einer Regeländerung nicht mehr gespeichert (Ausschluss,
+        „Nie senden“, dauerhaftes Sperr-Profil, Beta-Modus), endet ihr offener Ausfall jetzt.
+
+        Wie 0.1.27 bei den Ausnahmen: einmal mit 0 schließen, danach ist die Entität vergessen.
+        Vorher blieb der Ausfall offen, solange der Sensor ungültig war – bei einem toten Sensor
+        (der übliche Grund für den Ausschluss) für immer, auch über Neustarts. Nur gerade durch
+        ein Zeitfenster gesperrte Entitäten bleiben: Dort läuft die Aufzeichnung weiter.
+        """
+        if not self.fehler_aktiv:
+            return
+        jetzt = dt_util.utcnow()
+        # auch Ausfälle in der Mindestdauer bzw. im Sperrfenster: Sie würden sonst später noch
+        # geschrieben (Takt, Fensterende), ohne dass sie je jemand schließt
+        for eid in {*self.fehler.offene(), *self._fehler_wartet, *self._fehler_unterdrueckt}:
+            if self.wird_geschrieben(eid, zeitfenster_pruefen=False):
+                continue
+            e = self.profil(eid, WAS_ENTITAET)
+            if e.erlaubt is False and e.profil is not None and any(
+                    p.id == e.profil and p.zeitabhaengig for p in self.profile):
+                continue
+            offen = self.fehler.offen(eid)
+            self.fehler.vergessen(eid)
+            self._fehler_wartet.pop(eid, None)
+            self._fehler_unterdrueckt.pop(eid, None)
+            if offen:
+                self._fehler_zeile(eid, FEHLER_OK, jetzt)
 
     # ------------------------------------------------------------ Entscheidung
 
@@ -686,7 +716,12 @@ class Schreiber:
         """Alles vergessen, was an einer entfernten oder umbenannten Entität hängt.
 
         Register- und Attribut-IDs bleiben: die DB-Nummer gilt weiter.
+        0.1.47: Ein offener Ausfall wird vorher mit 0 geschlossen. Sonst blieb die Fehler-Entität
+        für immer auf ihrem Code stehen (unter dem alten Namen bzw. bis zum nächsten HA-Neustart),
+        und Ausfall-Liste, Rangliste und Board zeigten einen Ausfall, der endlos weiterläuft.
         """
+        if self.fehler.offen(entity_id) and self.fehler_aktiv:
+            self._fehler_zeile(entity_id, FEHLER_OK, dt_util.utcnow())
         self._fakten.pop(entity_id, None)
         self._entscheidung.pop(entity_id, None)
         self._eigen.pop(entity_id, None)
@@ -873,6 +908,13 @@ class Schreiber:
             # Aufzeichnung pausiert für diese Entität: Vorzustand gilt danach als unbekannt,
             # damit nach der Pause keine verspätete Lücke markiert wird.
             self.verfolger.vergessen(eid)
+            if (neu.state not in self.ungueltig and (self.fehler.offen(eid) or eid in self._fehler_wartet
+                                                    or eid in self._fehler_unterdrueckt)):
+                # 0.1.47: "Eine 0 geht immer durch" gilt auch hier. Vorher blieb ein Ausfall von vor
+                # der Pause (Sperr-Profil, Ausschluss, „Nie senden“) offen, obwohl der Sensor längst
+                # wieder da war – bei einem Ausschluss für immer. Ein Ausfall in der Mindestdauer,
+                # der in der Pause endet, fällt weg, statt danach noch geschrieben zu werden.
+                self._fehler_melden(neu, FEHLER_OK)
             self._werte_im_fenster(eid)
             return
 
@@ -1021,11 +1063,12 @@ class Schreiber:
         jetzt = dt_util.now()
         return frozenset(p.id for p in self.profile if self.profil_aktiv(p, jetzt))
 
-    def profil(self, entity_id: str, was: str) -> Entscheid:
+    def profil(self, entity_id: str, was: str, zeit: datetime | None = None) -> Entscheid:
         """Profil-Entscheidung für eine Entität und einen Bereich (Werte/Attribute/Fehler).
 
         Die Treffer (welche Listen/Profile passen) sind zwischengespeichert, ob ein
         Zeitfenster gerade offen ist, wird bei jedem Aufruf frisch ausgewertet.
+        zeit (0.1.45, Import): Zeitfenster zu diesem Zeitpunkt statt jetzt prüfen.
         """
         if not (self.profile or self._immer or self._nie):
             return KEIN_PROFIL
@@ -1042,7 +1085,7 @@ class Schreiber:
         immer, nie, prof = tr
         if not (immer or nie or prof):
             return KEIN_PROFIL
-        jetzt: list = []
+        jetzt: list = [dt_util.as_local(zeit)] if zeit is not None else []
 
         def aktiv(p: Profil) -> bool:
             if not p.zeitabhaengig:
@@ -1053,9 +1096,120 @@ class Schreiber:
 
         return profil_entscheiden(entity_id, was, immer, nie, prof, aktiv)
 
-    def _attribute_erlaubt(self, f: Fakten) -> bool:
-        e = self.profil(f.entity_id, WAS_ATTRIBUTE)
+    def _attribute_erlaubt(self, f: Fakten, zeit: datetime | None = None) -> bool:
+        e = self.profil(f.entity_id, WAS_ATTRIBUTE, zeit)
         return self.attr_regeln.erlaubt(f) if e.erlaubt is None else e.erlaubt
+
+    # ------------------------------------------------------------- Import (0.1.45)
+
+    def import_nach_regeln(self, entity_id: str) -> bool:
+        """Würde lzs diese Entität nach Regeln und Profilen (überhaupt, zu irgendeiner Zeit) speichern?
+
+        Anders als wird_geschrieben ohne Zeitbezug: Zeitabhängige Profile entscheiden beim Import je
+        Zeile (werte_erlaubt). Nie senden schließt aus, Immer senden und Freigabe-Profile schließen ein.
+        """
+        if self.eigene_entitaet(entity_id) or ist_fehler_entitaet(entity_id):
+            return False
+        if any(ziel_trifft(z, entity_id) for z in self._nie):
+            return False
+        if any(ziel_trifft(z, entity_id) for z in self._immer) or any(
+                p.was == WAS_ENTITAET and p.art == ART_FREIGABE and p.trifft(entity_id) for p in self.profile):
+            return True
+        return self._nach_regeln_ohne_zeit(entity_id)
+
+    def _nach_regeln_ohne_zeit(self, entity_id: str) -> bool:
+        if not BETA:
+            return self.soll_speichern(entity_id)
+        return beta_erlaubt(
+            aktiv=bool(self.opt.get(OPT_BETA_ACTIVE)),
+            modus=self.opt.get(OPT_BETA_MODE),
+            test_label=self.opt.get(OPT_BETA_LABEL),
+            labels=self.fakten(entity_id).labels,
+            minute=None,
+            fenster_start=int(self.opt.get(OPT_BETA_WINDOW_START, 0)),
+            fenster_laenge=int(self.opt.get(OPT_BETA_WINDOW_LEN, 5)),
+            nach_regeln=lambda: self.soll_speichern(entity_id),
+        )
+
+    def import_werte_erlaubt(self, entity_id: str, zeit: datetime, explizit: bool, nie_beachten: bool) -> bool:
+        """Wert einer Entität zum Zeitpunkt zeit importieren? (Profile zu diesem Zeitpunkt)
+
+        explizit: vom Nutzer ausgewählt (Filter alle/Auswahl) – dann zählen die Filterregeln nicht.
+        nie_beachten: Nie senden und gerade gesperrte Profile beachten (für Regel-Entitäten immer).
+        """
+        e = self.profil(entity_id, WAS_ENTITAET, zeit)
+        if e.erlaubt is False:
+            return not (nie_beachten or not explizit)
+        if e.erlaubt or explizit:
+            return True
+        return self._nach_regeln_ohne_zeit(entity_id)
+
+    def import_attribute_erlaubt(self, entity_id: str, zeit: datetime) -> bool:
+        return self._attribute_erlaubt(self.fakten(entity_id), zeit)
+
+    def import_attribute_moeglich(self, entity_id: str) -> bool:
+        """Können zu irgendeiner Zeit Attribute gespeichert werden? (sonst liest der Import sie gar nicht)"""
+        if self.attr_regeln.erlaubt(self.fakten(entity_id)):
+            return True
+        return any(p.was == WAS_ATTRIBUTE and p.art == ART_FREIGABE and p.trifft(entity_id) for p in self.profile)
+
+    def import_fehler(self, entity_id: str, zeit: datetime) -> tuple[bool | None, int]:
+        """(erlaubt, Mindestdauer) für Fehler-Entitäten zum Zeitpunkt zeit; ausgenommen = (False, 0)."""
+        e = self.profil(entity_id, WAS_FEHLER, zeit)
+        if e.erlaubt is None and self._ausgenommen(entity_id):
+            return False, 0
+        return e.erlaubt, e.mindestdauer
+
+    def import_art(self, entity_id: str, attribute: dict) -> tuple[str, str | None, bool]:
+        """(Art, Einheit, Zähler) einer Entität aus ihren Attributen, wie im Live-Betrieb."""
+        f = self.fakten(entity_id)
+        sc = attribute.get("state_class")
+        einheit = attribute.get("unit_of_measurement")
+        return self._art_fuer(entity_id, f.domain, sc, einheit, attribute.get("device_class")), einheit, ist_zaehler(sc)
+
+    def ausstehend(self, eids: set[str], von: datetime, bis: datetime) -> dict[str, set[datetime]]:
+        """Zeitpunkte in [von, bis) noch nicht in der DB angekommener Zeilen dieser Entitäten (Puffer,
+        offene Lieferung, Nachlieferungen, Quarantäne, Warteschlange) – der Import darf sie nicht doppeln."""
+        aus: dict[str, set[datetime]] = {}
+
+        def zeilen(liste) -> None:
+            for z in liste:
+                if z.entity_id in eids and von <= z.zeit < bis:
+                    aus.setdefault(z.entity_id, set()).add(z.zeit)
+
+        zeilen(self.puffer)
+        for p in self.warteschlange.pakete:
+            if p.aeltester is not None and p.aeltester < bis:
+                zeilen(p.zeilen)
+        nr_eid: dict | None = None
+        for lf in (self.offen, *self.nachliefern, *self.quarantaene):
+            if lf is None or not lf.datensaetze or lf.von >= bis or lf.bis < von:
+                continue
+            namen = lf.namen
+            if not namen and nr_eid is None:
+                nr_eid = {v[0]: k for k, v in self._register.items()}
+            for d in lf.datensaetze:
+                if not von <= d[0] < bis:
+                    continue
+                eid = (namen.get(d[1]) or [None])[0] if namen else nr_eid.get(d[1])
+                if eid in eids:
+                    aus.setdefault(eid, set()).add(d[0])
+        return aus
+
+    async def nummern(self, eintraege: dict[str, tuple[str | None, str]]) -> dict[str, int]:
+        """Nummern der Entitäten (entity_id -> (Einheit, Art)); fehlende werden registriert."""
+        await self._registrieren({e: (e, v[0], v[1]) for e, v in eintraege.items() if e not in self._register})
+        return {e: self._register[e][0] for e in eintraege}
+
+    async def _registrieren(self, neue_ent: dict[str, tuple[str, str | None, str]]) -> None:
+        if not neue_ent:
+            return
+        self._register.update(await self.db.entitaeten_registrieren(list(neue_ent.values())))
+        if self.logbuch is not None:
+            sensoren = [e for e in neue_ent if not ist_fehler_entitaet(e)]
+            if sensoren:
+                self.logbuch.neu(sensoren)
+        await self._art_uebernehmen(nur=set(neue_ent))
 
     def _werte_im_fenster(self, eid: str) -> None:
         """Werte gerade durch ein zeitabhängiges Profil gesperrt: zum Fensterende nachholen."""
@@ -1582,13 +1736,7 @@ class Schreiber:
                 neue_ent[z.entity_id] = (z.entity_id, z.einheit, z.art)
             if z.attr_hash is not None and z.attr_hash not in self._attr_ids:
                 neue_attr[z.attr_hash] = (z.attr_hash, z.attr_json)
-        if neue_ent:
-            self._register.update(await self.db.entitaeten_registrieren(list(neue_ent.values())))
-            if self.logbuch is not None:
-                sensoren = [e for e in neue_ent if not ist_fehler_entitaet(e)]
-                if sensoren:
-                    self.logbuch.neu(sensoren)
-            await self._art_uebernehmen(nur=set(neue_ent))
+        await self._registrieren(neue_ent)
         if neue_attr:
             self._attr_ids.update(await self.db.attribute_registrieren(list(neue_attr.values())))
         # 0.1.41: Bedeutung der Nummern für _ziel_pruefen (gilt für die nächste gebildete Lieferung)

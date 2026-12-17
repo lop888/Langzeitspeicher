@@ -9,7 +9,12 @@ import logging
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryError,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.event import async_track_time_interval
@@ -43,6 +48,9 @@ from .const import (
     SERVICE_PROFIL_PRUEFEN,
     SERVICE_PROFIL_SETZEN,
     SERVICE_PROFIL_ZIEL,
+    SERVICE_IMPORT_ABBRECHEN,
+    SERVICE_IMPORT_STARTEN,
+    SERVICE_IMPORT_VORSCHAU,
     SERVICE_QUARANTAENE,
     SERVICE_REGEL_AENDERN,
     SERVICE_REGEL_ERKLAEREN,
@@ -50,6 +58,8 @@ from .const import (
     WERTE_SETZBAR,
 )
 from .db import SSL_BEVORZUGT, Datenbank, SchemaFehler, Verbindungsdaten
+from .einlesen import Einleser, angaben_pruefen
+from .einlesen_logik import FILTER, MODI, QUELLEN
 from .logbuch import Logbuch
 from .logik import (
     PRIO_MAX,
@@ -75,6 +85,7 @@ class Laufzeit:
     schreiber: Schreiber
     optionen_stand: dict
     logbuch: Logbuch | None = None
+    einleser: Einleser | None = None   # 0.1.45: Import aus dem HA-Recorder
 
 
 type LzsConfigEntry = ConfigEntry[Laufzeit]
@@ -128,7 +139,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: LzsConfigEntry) -> bool:
             raise ConfigEntryNotReady(f"db-server nicht bereit: {err}; offline nicht startbar: {err2}") from err2
         _LOGGER.warning("db-server beim Start nicht erreichbar (%s) – starte offline und puffere", err)
 
-    entry.runtime_data = Laufzeit(db=db, schreiber=schreiber, optionen_stand=dict(entry.options))
+    entry.runtime_data = Laufzeit(db=db, schreiber=schreiber, optionen_stand=dict(entry.options),
+                                  einleser=Einleser(hass, schreiber, entry.entry_id))
     if not schreiber.offline:
         schreiber.schema_freigeben()
         schema_meldung_weg(hass, entry)
@@ -142,6 +154,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: LzsConfigEntry) -> bool:
         _dienste_registrieren(hass)
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        # 0.1.45: unterbrochenen Import fortsetzen (wartet selbst auf Recorder und db-server)
+        await entry.runtime_data.einleser.fortsetzen()
     except Exception:
         # 0.1.23: Scheitert der Rest des Einrichtens, Schreiber und DB-Pool wieder schliessen –
         # sonst hoerte beim Neuversuch ein zweiter Schreiber auf denselben Event-Bus.
@@ -149,6 +163,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LzsConfigEntry) -> bool:
         # wie beim Entladen stoppen (letzter Lieferversuch + Sicherung), nicht nur abmelden.
         # 0.1.40: erst der Schreiber (sein letzter Lauf kann noch Logbuch-Einträge erzeugen), dann das Logbuch
         try:
+            await entry.runtime_data.einleser.stoppen()
             await schreiber.stoppen()
         except Exception as err:  # noqa: BLE001 – Fehler des Einrichtens hat Vorrang
             _LOGGER.warning("Schreiber nach gescheitertem Einrichten nicht sauber beendet: %s", err)
@@ -463,6 +478,61 @@ def _dienste_registrieren(hass: HomeAssistant) -> None:
         schema=vol.Schema({vol.Optional("auch_alte", default=False): cv.boolean}),
         supports_response=SupportsResponse.OPTIONAL,
     )
+    _importdienste_registrieren(hass)
+
+
+_IMPORT_SCHEMA = vol.Schema({
+    vol.Optional("entry_id"): cv.string,
+    vol.Optional("zeitraum", default="alles"): vol.In(MODI),
+    vol.Optional("von"): vol.Any(None, cv.datetime),
+    vol.Optional("bis"): vol.Any(None, cv.datetime),
+    vol.Optional("filter", default="regeln"): vol.In(FILTER),
+    vol.Optional("auswahl", default=[]): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional("ausschluss", default=[]): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional("quelle", default="auto"): vol.In(QUELLEN),
+    vol.Optional("attribute", default=True): cv.boolean,
+    vol.Optional("fehler", default=True): cv.boolean,
+    vol.Optional("nie_beachten", default=True): cv.boolean,
+})
+
+
+def _importdienste_registrieren(hass: HomeAssistant) -> None:
+    """0.1.45: Import aus dem HA-Recorder – Vorschau (alle), Starten/Abbrechen (Administratoren)."""
+
+    def _einleser(call: ServiceCall) -> Einleser:
+        e = _eintrag_fuer(hass, call)
+        if e.runtime_data.einleser is None:
+            raise ServiceValidationError("Import für diesen Eintrag nicht verfügbar")
+        return e.runtime_data.einleser
+
+    async def _ausfuehren(call: ServiceCall, was: str) -> ServiceResponse:
+        ein = _einleser(call)
+        try:
+            angaben = angaben_pruefen(dict(call.data))
+            return await (ein.vorschau(angaben) if was == "vorschau" else ein.starten(angaben))
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        except HomeAssistantError:
+            raise
+        except Exception as err:  # noqa: BLE001 – z. B. db-server oder Recorder nicht erreichbar
+            raise HomeAssistantError(f"Import ({was}) nicht möglich: {type(err).__name__}: {err}") from err
+
+    async def _vorschau(call: ServiceCall) -> ServiceResponse:
+        return await _ausfuehren(call, "vorschau")
+
+    async def _starten(call: ServiceCall) -> ServiceResponse:
+        return await _ausfuehren(call, "starten")
+
+    async def _abbrechen(call: ServiceCall) -> ServiceResponse:
+        return {"abgebrochen": await _einleser(call).abbrechen()}
+
+    hass.services.async_register(DOMAIN, SERVICE_IMPORT_VORSCHAU, _vorschau, schema=_IMPORT_SCHEMA,
+                                 supports_response=SupportsResponse.ONLY)
+    async_register_admin_service(hass, DOMAIN, SERVICE_IMPORT_STARTEN, _starten, schema=_IMPORT_SCHEMA,
+                                 supports_response=SupportsResponse.OPTIONAL)
+    async_register_admin_service(hass, DOMAIN, SERVICE_IMPORT_ABBRECHEN, _abbrechen,
+                                 schema=vol.Schema({vol.Optional("entry_id"): cv.string}),
+                                 supports_response=SupportsResponse.OPTIONAL)
 
 
 async def _optionen_geaendert(hass: HomeAssistant, entry: LzsConfigEntry) -> None:
@@ -487,6 +557,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: LzsConfigEntry) -> bool
     if ok:
         # 0.1.40: Reihenfolge wie beim HA-Stopp – erst letzter Lieferlauf, dann Logbuch abschließen
         try:
+            if entry.runtime_data.einleser is not None:
+                await entry.runtime_data.einleser.stoppen()
             await entry.runtime_data.schreiber.stoppen()
         finally:
             await _logbuch_stoppen(entry)

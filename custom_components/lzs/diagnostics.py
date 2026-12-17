@@ -87,6 +87,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry) -> dict
         "logbuch": None if getattr(lz, "logbuch", None) is None else {
             "status": lz.logbuch.status, "offen": lz.logbuch.offen, "gesamt": lz.logbuch.gesamt,
         },
+        # 0.1.45: Stand des Imports aus dem Recorder (ohne Entitätenliste)
+        "import": dict(lz.einleser.stand) if getattr(lz, "einleser", None) is not None else None,
     }
     geheim = [str(entry.data.get(k)) for k in ZU_SCHWAERZEN if entry.data.get(k)]
     geheim += [str(entry.options.get(OPT_LOGBUCH_DB))] if entry.options.get(OPT_LOGBUCH_DB) else []

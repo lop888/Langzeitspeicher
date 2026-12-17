@@ -8,18 +8,20 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.44"
-VERSION_ERSTELLT = "2026-12-16"
+VERSION = "0.1.47"
+VERSION_ERSTELLT = "2026-12-17"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
 # diese Version arbeiten kann. Ab 5 wird zusätzlich "ausfall_seit" gepflegt.
 SCHEMA_VERSION_MIN = 4
-SCHEMA_VERSION_MAX = 15
+SCHEMA_VERSION_MAX = 16
 SCHEMA_VERSION_AUSFALL = 5
 SCHEMA_VERSION_RUECKSTAND = 6
 # Ab 13 (013_fehler_entitaeten.sql) behält der db-server die Fehler-Entitäten roh;
 # vorher schreibt die Integration keine (sie würden sonst verdichtet).
 SCHEMA_VERSION_FEHLER = 13
+# Ab 16 (016_import.sql): Import aus dem HA-Recorder ins Archiv (Rohdaten gehen auch vorher)
+SCHEMA_VERSION_IMPORT = 16
 
 # Verbindung (Config Entry data)
 CONF_HOST = "host"
@@ -222,6 +224,22 @@ SERVICE_PROFIL_SETZEN = "profil_setzen"
 SERVICE_PROFIL_LOESCHEN = "profil_loeschen"
 SERVICE_PROFIL_ZIEL = "profil_ziel"
 SERVICE_PROFIL_PRUEFEN = "profil_pruefen"
+SERVICE_IMPORT_VORSCHAU = "import_vorschau"
+SERVICE_IMPORT_STARTEN = "import_starten"
+SERVICE_IMPORT_ABBRECHEN = "import_abbrechen"
+
+# Import aus dem HA-Recorder (0.1.45), siehe einlesen.py / einlesen_logik.py
+IMPORT_ROH_TAGE = 7             # jünger: als Rohdaten (die Stufen holen 9 Tage selbst nach)
+IMPORT_ROH_MAX_TAGE = 8         # Schutz beim Fortsetzen: ältere Rohfenster nie (= LIEFERUNG_MAX_ALTER_TAGE)
+IMPORT_ROH_FENSTER_H = 2        # Rohzone: Zeitfenster je Recorder-Abfrage (Stunden)
+IMPORT_ARCHIV_FENSTER_H = 6     # Archivzone aus Zuständen (ganze Stunden; Speicher: 50 Entitäten je Abfrage)
+IMPORT_STATISTIK_FENSTER_TAGE = 31
+IMPORT_GRUPPE = 50              # Entitäten je Recorder-Abfrage
+IMPORT_LIEFERUNG_MAX = 5000     # Zeilen je Lieferung / Archiv-Aufruf
+IMPORT_PAUSE_S = 0.05           # Pause nach jeder Gruppe (Betrieb hat Vorrang)
+IMPORT_SPEICHERN_S = 30         # Stand höchstens so oft auf die Platte (beim Beenden immer)
+IMPORT_WARTEN_S = 30            # db-server weg / Schema gesperrt: so lange warten, dann erneut
+IMPORT_QUELLE = "ha_import"
 
 # Vom Board aus bearbeitbare Listen (Dienst regel_aendern)
 LISTEN_EDITIERBAR = (

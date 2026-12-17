@@ -212,7 +212,36 @@ REGEL_SENSOR = LzsSensorBeschreibung(
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddEntitiesCallback) -> None:
     async_add_entities([*(LzsSensor(entry, b) for b in SENSOREN), LzsRegelSensor(entry, REGEL_SENSOR),
-                        LzsLogbuchSensor(entry)])
+                        LzsLogbuchSensor(entry), LzsImportSensor(entry)])
+
+
+class LzsImportSensor(LzsEntitaet, SensorEntity):
+    """0.1.45: Stand des Imports aus dem HA-Recorder (bereit/laeuft/wartet/fertig/abgebrochen/fehler)."""
+
+    _attr_icon = "mdi:database-import-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # Ändert sich je Fenster – nicht im Recorder ablegen (nur der Zustand ist von Dauer)
+    _unrecorded_attributes = frozenset({
+        "fortschritt", "bearbeitet_bis", "zone", "grund", "hinweise", "roh_zeilen", "fehler_zeilen",
+        "archiv_stunden", "schon_da", "archiv_schon_da", "verworfen_datenfehler", "verworfen_ungueltig",
+        "gesperrt", "nur_attribute", "zu_alt_uebersprungen", "fenster", "verworfen_start", "nachgeholt",
+    })
+
+    def __init__(self, entry) -> None:
+        super().__init__(entry, "import", "Import")
+
+    @property
+    def _stand(self) -> dict:
+        ein = getattr(self.entry.runtime_data, "einleser", None)
+        return ein.stand if ein is not None else {"zustand": "bereit"}
+
+    @property
+    def native_value(self):
+        return self._stand.get("zustand")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {k: v for k, v in self._stand.items() if k != "zustand"}
 
 
 class LzsLogbuchSensor(LzsEntitaet, SensorEntity):

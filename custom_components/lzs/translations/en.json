@@ -338,6 +338,116 @@
           "description": "immer_senden or nie_senden"
         }
       }
+    },
+    "import_vorschau": {
+      "name": "Import: preview",
+      "description": "Plans an import from the HA recorder and counts what it would bring – writes nothing.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed when several entries are loaded."
+        },
+        "zeitraum": {
+          "name": "Period",
+          "description": "von_bis, bis (everything up to a time), seit (from a time until now) or alles (everything)"
+        },
+        "von": {
+          "name": "From",
+          "description": "Start (for von_bis and seit)"
+        },
+        "bis": {
+          "name": "To",
+          "description": "End (for von_bis and bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: what lzs stores by rules and profiles (plus selection); alle: everything the recorder knows; nur_auswahl: only the selection"
+        },
+        "auswahl": {
+          "name": "Selection",
+          "description": "Entities or patterns with * (e.g. sensor.gas*), added to the rules"
+        },
+        "ausschluss": {
+          "name": "Exclusion",
+          "description": "Entities or patterns never imported"
+        },
+        "quelle": {
+          "name": "Source",
+          "description": "auto: states where the recorder still has them, long-term statistics before; zustaende or statistik only that"
+        },
+        "attribute": {
+          "name": "Attributes",
+          "description": "Include attributes (only for entities with attribute selection, as in live operation)"
+        },
+        "fehler": {
+          "name": "Error entities",
+          "description": "Add outages from history as error entities (raw zone only)"
+        },
+        "nie_beachten": {
+          "name": "Respect “never send”",
+          "description": "Respect never-send and blocking profiles for selected entities too"
+        }
+      }
+    },
+    "import_starten": {
+      "name": "Import: start",
+      "description": "Imports states and long-term statistics from the HA recorder in small steps while running. Existing data is skipped.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed when several entries are loaded."
+        },
+        "zeitraum": {
+          "name": "Period",
+          "description": "von_bis, bis (everything up to a time), seit (from a time until now) or alles (everything)"
+        },
+        "von": {
+          "name": "From",
+          "description": "Start (for von_bis and seit)"
+        },
+        "bis": {
+          "name": "To",
+          "description": "End (for von_bis and bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: what lzs stores by rules and profiles (plus selection); alle: everything the recorder knows; nur_auswahl: only the selection"
+        },
+        "auswahl": {
+          "name": "Selection",
+          "description": "Entities or patterns with * (e.g. sensor.gas*), added to the rules"
+        },
+        "ausschluss": {
+          "name": "Exclusion",
+          "description": "Entities or patterns never imported"
+        },
+        "quelle": {
+          "name": "Source",
+          "description": "auto: states where the recorder still has them, long-term statistics before; zustaende or statistik only that"
+        },
+        "attribute": {
+          "name": "Attributes",
+          "description": "Include attributes (only for entities with attribute selection, as in live operation)"
+        },
+        "fehler": {
+          "name": "Error entities",
+          "description": "Add outages from history as error entities (raw zone only)"
+        },
+        "nie_beachten": {
+          "name": "Respect “never send”",
+          "description": "Respect never-send and blocking profiles for selected entities too"
+        }
+      }
+    },
+    "import_abbrechen": {
+      "name": "Import: cancel",
+      "description": "Stops the running import; what was imported stays.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed when several entries are loaded."
+        }
+      }
     }
   },
   "issues": {

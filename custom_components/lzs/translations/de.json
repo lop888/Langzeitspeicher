@@ -338,6 +338,116 @@
           "description": "immer_senden oder nie_senden"
         }
       }
+    },
+    "import_vorschau": {
+      "name": "Import: Vorschau",
+      "description": "Plant einen Import aus dem HA-Recorder und zählt, was dabei käme – schreibt nichts.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "zeitraum": {
+          "name": "Zeitraum",
+          "description": "von_bis, bis (alles bis zu einem Zeitpunkt), seit (ab einem Zeitpunkt bis jetzt) oder alles"
+        },
+        "von": {
+          "name": "Von",
+          "description": "Beginn (für von_bis und seit)"
+        },
+        "bis": {
+          "name": "Bis",
+          "description": "Ende (für von_bis und bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: was lzs nach Regeln und Profilen speichert (plus Auswahl); alle: alles, was der Recorder kennt; nur_auswahl: nur die Auswahl"
+        },
+        "auswahl": {
+          "name": "Auswahl",
+          "description": "Entitäten oder Muster mit * (z. B. sensor.gas*), bei regeln zusätzlich"
+        },
+        "ausschluss": {
+          "name": "Ausschluss",
+          "description": "Entitäten oder Muster, die nie importiert werden"
+        },
+        "quelle": {
+          "name": "Quelle",
+          "description": "auto: Zustände, wo der Recorder sie noch hat, davor die Langzeitstatistik; zustaende oder statistik nur diese"
+        },
+        "attribute": {
+          "name": "Attribute",
+          "description": "Attribute mitnehmen (nur für Entitäten mit Attributauswahl, wie im Betrieb)"
+        },
+        "fehler": {
+          "name": "Fehler-Entitäten",
+          "description": "Ausfälle aus der Historie als Fehler-Entitäten nachtragen (nur Rohzone)"
+        },
+        "nie_beachten": {
+          "name": "„Nie senden“ beachten",
+          "description": "Nie senden und gesperrte Profile auch bei ausgewählten Entitäten beachten"
+        }
+      }
+    },
+    "import_starten": {
+      "name": "Import: starten",
+      "description": "Importiert Zustände und Langzeitstatistik aus dem HA-Recorder in Häppchen im laufenden Betrieb. Schon Vorhandenes wird übersprungen.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "zeitraum": {
+          "name": "Zeitraum",
+          "description": "von_bis, bis (alles bis zu einem Zeitpunkt), seit (ab einem Zeitpunkt bis jetzt) oder alles"
+        },
+        "von": {
+          "name": "Von",
+          "description": "Beginn (für von_bis und seit)"
+        },
+        "bis": {
+          "name": "Bis",
+          "description": "Ende (für von_bis und bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: was lzs nach Regeln und Profilen speichert (plus Auswahl); alle: alles, was der Recorder kennt; nur_auswahl: nur die Auswahl"
+        },
+        "auswahl": {
+          "name": "Auswahl",
+          "description": "Entitäten oder Muster mit * (z. B. sensor.gas*), bei regeln zusätzlich"
+        },
+        "ausschluss": {
+          "name": "Ausschluss",
+          "description": "Entitäten oder Muster, die nie importiert werden"
+        },
+        "quelle": {
+          "name": "Quelle",
+          "description": "auto: Zustände, wo der Recorder sie noch hat, davor die Langzeitstatistik; zustaende oder statistik nur diese"
+        },
+        "attribute": {
+          "name": "Attribute",
+          "description": "Attribute mitnehmen (nur für Entitäten mit Attributauswahl, wie im Betrieb)"
+        },
+        "fehler": {
+          "name": "Fehler-Entitäten",
+          "description": "Ausfälle aus der Historie als Fehler-Entitäten nachtragen (nur Rohzone)"
+        },
+        "nie_beachten": {
+          "name": "„Nie senden“ beachten",
+          "description": "Nie senden und gesperrte Profile auch bei ausgewählten Entitäten beachten"
+        }
+      }
+    },
+    "import_abbrechen": {
+      "name": "Import: abbrechen",
+      "description": "Beendet den laufenden Import; bereits Importiertes bleibt.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        }
+      }
     }
   },
   "issues": {

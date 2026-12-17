@@ -15,6 +15,7 @@ import asyncpg
 from .const import (
     SCHEMA_VERSION_AUSFALL,
     SCHEMA_VERSION_FEHLER,
+    SCHEMA_VERSION_IMPORT,
     SCHEMA_VERSION_MAX,
     SCHEMA_VERSION_MIN,
     SCHEMA_VERSION_RUECKSTAND,
@@ -357,6 +358,62 @@ class Datenbank:
     def mit_fehler(self) -> bool:
         """Fehler-Entitäten erst, wenn SQL 013 sie auf dem Server roh behält."""
         return self.version is not None and self.version >= SCHEMA_VERSION_FEHLER
+
+    @property
+    def mit_import(self) -> bool:
+        """0.1.45: Import ins Archiv erst mit SQL 016 (Rohdaten gehen auch ohne)."""
+        return self.version is not None and self.version >= SCHEMA_VERSION_IMPORT
+
+    # ------------------------------------------------------------ Import (0.1.45)
+
+    async def import_grenzen(self) -> tuple[datetime | None, datetime | None]:
+        """(start_neu, roh_geloescht_bis). Ohne SQL 016 nur start_neu (der Writer darf die
+        Tabelle einstellung nicht lesen, start_neu() aber aufrufen)."""
+        if self.mit_import:
+            r = await self.pool.fetchrow("SELECT start_neu, roh_geloescht_bis FROM import_grenzen()")
+            return (r["start_neu"], r["roh_geloescht_bis"]) if r else (None, None)
+        return await self.pool.fetchval("SELECT start_neu()"), None
+
+    async def roh_zeiten(self, nummern: list[int], von: datetime, bis: datetime) -> list[tuple[int, datetime]]:
+        """Zeitpunkte der schon vorhandenen Rohzeilen dieser Entitäten in [von, bis)."""
+        if not nummern:
+            return []
+        rows = await self.pool.fetch(
+            "SELECT entitaet_id, zeit FROM messung WHERE entitaet_id = ANY($1::int[]) AND zeit >= $2 AND zeit < $3",
+            nummern, von, bis)
+        return [(r["entitaet_id"], r["zeit"]) for r in rows]
+
+    async def roh_entitaeten(self, nummern: list[int], von: datetime, bis: datetime) -> list[int]:
+        """Nummern der Entitäten, die in [von, bis) mindestens eine Rohzeile haben."""
+        if not nummern:
+            return []
+        rows = await self.pool.fetch(
+            "SELECT entitaet_id FROM messung WHERE entitaet_id = ANY($1::int[]) AND zeit >= $2 AND zeit < $3 "
+            "GROUP BY entitaet_id", nummern, von, bis)
+        return [r["entitaet_id"] for r in rows]
+
+    async def archiv_importieren(self, zeilen: list[tuple], quelle: str) -> int:
+        """Stundenwerte (Nummer, Stunde, summe, anzahl, letzter, letzter_text) ins Archiv (SQL 016).
+        Rückgabe: neu eingefügte Stunden; schon vorhandene bleiben unverändert."""
+        if not zeilen:
+            return 0
+        return await self.pool.fetchval(
+            "SELECT archiv_importieren($1::int[], $2::timestamptz[], $3::float8[], $4::bigint[], $5::float8[], "
+            "$6::text[], $7)",
+            [z[0] for z in zeilen], [z[1] for z in zeilen], [z[2] for z in zeilen], [z[3] for z in zeilen],
+            [z[4] for z in zeilen], [z[5] for z in zeilen], quelle)
+
+    async def import_bestand(self, nummern: list[int], von: datetime, bis: datetime) -> tuple[int, int | None]:
+        """Was lzs in [von, bis) schon hat: (Rohzeilen, Archivstunden – ohne SQL 016 unbekannt)."""
+        if not nummern:
+            return 0, 0
+        if self.mit_import:
+            r = await self.pool.fetchrow("SELECT roh, archiv FROM import_bestand($1::int[], $2, $3)", nummern, von, bis)
+            return int(r["roh"]), int(r["archiv"])
+        n = await self.pool.fetchval(
+            "SELECT count(*) FROM messung WHERE entitaet_id = ANY($1::int[]) AND zeit >= $2 AND zeit < $3",
+            nummern, von, bis)
+        return int(n), None
 
     async def verbinden(self) -> None:
         if self._d.ssl == SSL_AUS:

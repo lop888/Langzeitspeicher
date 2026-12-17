@@ -85,7 +85,9 @@ def test_997_kennt_aktuelle_014_fassung() -> None:
     tatsächlich eingespielten Funktionstext prüfen (beide Listen in 997)."""
     import re
     text = (w.D / "997_abgleich_skripte.sql").read_text(encoding="utf-8")
-    for fn in ("_luecken", "werte"):
+    # 0.1.45: _luecken kommt seit 0.1.44 aus 015 (geprüft in test_016_pg.py::test_997_alle_skripte);
+    # hier ist nur 001–014 eingespielt, also nur werte()
+    for fn in ("werte",):
         ist = q(f"SELECT md5(prosrc) FROM pg_proc WHERE proname = '{fn}' "
                 f"AND pronamespace = '{w.S}'::regnamespace")[0][0]
         soll = re.findall(r"\('" + re.escape(fn) + r"',\s*'([0-9a-f]{32})'", text)

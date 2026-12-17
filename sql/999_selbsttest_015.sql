@@ -21,6 +21,9 @@ DECLARE
     T   timestamptz := date_trunc('hour', now()) - INTERVAL '6 hours';
     v_e int;
 BEGIN
+    -- Die Stufen gelten erst ab start_neu (davor liest werte() das Archiv): Testzeitraum davor
+    -- legen ist im Wegwerf-Schema erlaubt (in einem echten Schema wandert start_neu nie nach vorn)
+    UPDATE einstellung SET wert = least(wert::timestamptz, T - INTERVAL '1 hour')::text WHERE name = 'start_neu';
     SELECT e_id INTO v_e FROM register_entitaet('sensor.selbsttest_015', 'W', 'mittel');
     INSERT INTO messung (zeit, entitaet_id, wert_num) VALUES (T + INTERVAL '5 minutes', v_e, 5);
     INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, zeilen_ist, summe_ist, quelle)

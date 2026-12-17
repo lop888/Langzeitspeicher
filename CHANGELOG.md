@@ -2,6 +2,83 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.47 – 2026-12-17 (Integration + SQL 016 erneut einspielen; Schema-Version bleibt 16)
+
+Prüfung 17.12.2026 (Claude, Stand 0.1.46). Erstmals gegen PostgreSQL 16 mit **TimescaleDB 2.32.1** geprüft (wie
+auf dem db-server; bisher 2.17): alle Tests und der Selbsttest 980 bestehen dort unverändert.
+
+- **Offene Ausfälle bleiben nicht mehr hängen (Integration):** Die Regel „eine 0 geht immer durch“ hatte drei
+  Löcher – die Fehler-Entität blieb auf ihrem Code stehen, und Ausfall-Liste, Rangliste und Board zeigten einen
+  Ausfall, der endlos weiterlief:
+  - Entität **entfernt oder umbenannt**, während sie ausgefallen war (unter dem alten Namen für immer; kam sie
+    ohne Neustart gültig zurück, bis zum nächsten HA-Neustart). Jetzt wird der Ausfall beim Entfernen geschlossen.
+  - Entität wird gerade **nicht gespeichert** (Sperr-Profil für Werte im Zeitfenster, Ausschluss, „Nie senden“)
+    und meldet sich in dieser Zeit wieder gültig: die 0 kam erst mit dem nächsten Wert nach der Pause, bei einem
+    Ausschluss nie. Jetzt zur Rückkehr. Ein Ausfall in der Mindestdauer, der in der Pause endet, fällt weg, statt
+    danach noch (ohne Ende) geschrieben zu werden.
+  - Entität wird **über die Regeln ausgeschlossen**, während sie ausgefallen ist (der übliche Fall: toter
+    Sensor): blieb offen, auch über Neustarts. Jetzt wie bei den Ausnahmen (0.1.27) einmal mit 0 geschlossen;
+    ein Ausfall, der noch in der Mindestdauer wartet, fällt weg. Nur gerade durch ein Zeitfenster gesperrte
+    Entitäten bleiben offen.
+  Der Import verhält sich genauso (Rückkehr während einer Wertesperre schließt den Ausfall).
+- **Import mit Sperr-Profilen blockierte HA (Integration):** Das Ende einer Sperre wurde bei jedem Zustand
+  wieder ab ihrem Beginn Minute für Minute gesucht. Gemessen: ein Sensor mit einem Wert alle 10 s, 7 Tage,
+  nächtliche Sperre – 7,1 Mio. Prüfungen statt 65.000 (110-mal so viele), bei einer dauerhaften Sperre noch
+  weit mehr, alles in der HA-Hauptschleife. Jetzt je Minute eine Prüfung; Ergebnis unverändert (300
+  Zufallsfolgen alt gegen neu verglichen).
+- **Import-Zähler nach einem Absturz (Integration):** Der Stand wird zeitversetzt gesichert, meist mitten in
+  einem Fenster – in der Datei standen dann die Teilzahlen dieses einen Versuchs statt der Summen.
+- **SQL 016 – Job `lzs_archiv_tag` verlor Tageswerte:** Der Job las die Merker, rechnete nach und löschte sie,
+  „wenn ihr Text gleich blieb“. Ein Import in denselben Zeitraum ändert den Text nicht: Kamen seine Stunden
+  während des Nachrechnens an, waren die Merker weg und `archiv_tag` blieb dort dauerhaft unvollständig; wuchs
+  nur das Ende, blieb ein einzelner Merker liegen, den kein Lauf mehr anfasste. Nachgestellt auf TimescaleDB
+  2.32.1 (`tests/test_016_nachrechnen_pg.py`: 2 von 3 bzw. 1 von 2 Stunden). Jetzt übernimmt der Job die Merker
+  vor dem Rechnen (`archiv_tag_offen_*` → `archiv_tag_arbeit_*`); ein abgebrochener Lauf wird fortgesetzt.
+  Selbsttest 996 mit neuem Test 41d, 997 mit neuer Prüfsumme. **016 erneut einspielen**, danach 997.
+- **Neu `sql/851_ausfall_schliessen.sql`:** schließt von Hand die offenen Ausfälle genannter Entitäten, die es in HA
+  nicht mehr gibt (Altfälle von vor 0.1.47). Fügt je Name höchstens eine 0 hinzu, ändert und löscht nichts.
+- Tests: `tests/test_pruefung_0147.py` (15, gegen 0.1.46: 12 rot), `tests/test_016_nachrechnen_pg.py` (3, gegen
+  das alte 016: 3 rot). Gesamt 597 bestanden, 5 übersprungen (brauchen den Code von 0.1.38).
+- **README:** Import aus dem HA-Recorder (Bedienung, Dienste, Sensor „Import“, Grenzen), TLS-Ampel in der
+  Sensor-Tabelle, 016 in der Einrichtung, 851 bei den Werkzeugen; `docs/BETRIEB.md` nennt den Import bei den Altdaten.
+
+## 0.1.46 – 2026-12-17 (nur Integration)
+
+- **Import-Vorschau warnt bei Sensoren ohne Recorder:** Speichert lzs Entitäten, die der HA-Recorder nicht
+  aufzeichnet (dort ausgeschlossen, oder für die Rohzone kein einziger Zustand), nennt die Vorschau sie
+  (`ohne_recorder`, `ohne_recorder_liste`, Hinweis) – für sie kann der Import nichts nachholen. Aufgefallen im
+  Praxistest (3 Stunden ausgeschnitten, 143.964 Zeilen identisch zurück; 11.508 Zeilen von 22 Sensoren hatte der
+  Recorder nie).
+- **Text der gesperrten Zone korrigiert:** Er behauptete „Rohdaten gelöscht“, auch wo sie noch da sind; gesperrt
+  ist dort wegen der 7-Tage-Grenze.
+
+## 0.1.45 – 2026-12-16 (Integration + SQL 016; erst Integration, dann SQL)
+
+- **Import aus dem HA-Recorder (Integration, neu):** Dienste `import_vorschau`, `import_starten`,
+  `import_abbrechen` und Sensor „Import“ (Stand, Fortschritt, Zähler). Zeitraum `von_bis` / `bis` / `seit` /
+  `alles`, Filter `regeln` / `alle` / `nur_auswahl` mit Auswahl und Ausschluss (Muster mit `*`), Quelle Zustände
+  oder Langzeitstatistik, Attribute und Fehler-Entitäten wahlweise, „Nie senden“ beachten. Zonen nach Alter
+  (Rohdaten / Archiv / gesperrt, siehe README). Verhält sich wie der Betrieb: Lücken-Modus, nur Attribute,
+  Profile zu ihrer Zeit samt Nachholen am Fensterende, Startsperre früherer HA-Starts, Mindestdauer und
+  Ausnahmen. Abgleich je Zeitpunkt mit DB, Puffer, Warteschlange und Quarantäne (nichts doppelt). Häppchenweise
+  im Hintergrund (Zeit außen, damit der Zeitmittel-Job nicht immer wieder von vorn rechnet), Fortsetzen nach
+  Neustart (erst nach dem HA-Start und dem Startbestand), Warten bei DB-Ausfall, Wiederholung eines Fensters
+  mit dem Stand von vorher, Lieferungs-ID aus dem Inhalt (eine Wiederholung nach einer Teillieferung verliert
+  nichts), offene Ausfälle am Importende werden geschlossen oder an den Betrieb übergeben. Attribute liest der
+  Import nur, wo sie gebraucht werden. Importstand in der Diagnose.
+- **SQL 016 – Archiv-Import:** `import_grenzen()`, `archiv_importieren()` (nur ganze Stunden vor `start_neu`,
+  bekannte Entitäten, Vorhandenes bleibt), `import_bestand()` für die Vorschau, Job `lzs_archiv_tag`
+  (Tageswerte des Archivs nachrechnen, je Lauf höchstens 31 Tage). Selbsttest `996_selbsttest_016.sql`
+  (läuft in `980_selbsttest_probe.sh`), `997_abgleich_skripte.sql` auf 016.
+- **TimescaleDB verwirft still neue Zeilen (016, 800):** `INSERT … ON CONFLICT DO NOTHING` in einen
+  komprimierten Chunk verwarf (nachgestellt mit TimescaleDB 2.17) auch die neuen Zeilen derselben Anweisung,
+  sobald eine davon mit komprimierten Daten kollidierte – ohne Fehler. Vorhandenes wird jetzt vorher
+  aussortiert. Betraf auch einen erneuten Lauf von `800_uebernahme_ltss.sql` nach mehr als 30 Tagen
+  (neue Entitäten wurden nicht übernommen); Test `tests/test_800_timescale_pg.py`.
+- **Selbsttest 015 (999) korrigiert:** Test 30 lag vor `start_neu` und scheiterte auf echter TimescaleDB.
+- **Tests:** `997` wird gegen alle Skripte 001–016 geprüft (der 014-Test war seit 0.1.44 veraltet);
+  Dienste/Übersetzungen werden abgeglichen.
+
 ## 0.1.44 – 2026-12-16 (Integration + SQL 015; erst Integration, dann SQL; server/pg_tls.sh neu installieren)
 
 Prüfung 16.12.2026 (Claude, Stand 0.1.43). Messung auf dem db-server: `werte()` über 30 Tage für

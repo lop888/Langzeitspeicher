@@ -176,6 +176,9 @@ FROM public.ltss_60 l
 JOIN entitaet e ON e.entity_id = l.entity_id
 CROSS JOIN LATERAL _ltss_wert(l.entity_id, l.state) w
 WHERE w.gueltig AND l.time + INTERVAL '1 hour' <= start_neu()
+  -- 0.1.45: Vorhandenes vorher aussortieren – TimescaleDB verwirft bei ON CONFLICT mit komprimierten
+  -- Chunks sonst auch die neuen Zeilen (zweiter Lauf nach 30 Tagen übernahm still nichts)
+  AND NOT EXISTS (SELECT 1 FROM archiv_stunde a WHERE a.entitaet_id = e.id AND a.zeit = l.time)
 ON CONFLICT (entitaet_id, zeit) DO NOTHING;
 
 \echo '== Archiv aus ltss_15 (zu Stunden)'
@@ -189,6 +192,8 @@ FROM public.ltss_15 l
 JOIN entitaet e ON e.entity_id = l.entity_id
 CROSS JOIN LATERAL _ltss_wert(l.entity_id, l.state) w
 WHERE w.gueltig AND time_bucket(INTERVAL '1 hour', l.time) + INTERVAL '1 hour' <= start_neu()
+  AND NOT EXISTS (SELECT 1 FROM archiv_stunde a
+                  WHERE a.entitaet_id = e.id AND a.zeit = time_bucket(INTERVAL '1 hour', l.time))
 GROUP BY 1, 2
 ON CONFLICT (entitaet_id, zeit) DO NOTHING;
 

@@ -317,6 +317,14 @@ class FehlerVerfolger:
     def code(self, entity_id: str) -> int | None:
         return self._code.get(entity_id)
 
+    def offen(self, entity_id: str) -> bool:
+        """Steht für die Entität ein Ausfall in der DB, der noch nicht mit 0 geschlossen ist?"""
+        return self._code.get(entity_id, FEHLER_OK) != FEHLER_OK
+
+    def offene(self) -> list[str]:
+        """Alle Entitäten mit offenem Ausfall (0.1.47)."""
+        return [e for e, c in self._code.items() if c != FEHLER_OK]
+
     def vergessen(self, entity_id: str) -> None:
         self._code.pop(entity_id, None)
 
