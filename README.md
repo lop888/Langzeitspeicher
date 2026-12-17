@@ -231,6 +231,13 @@ Neue Versionen nennen im [CHANGELOG](CHANGELOG.md), ob ein SQL-Skript dazukommt.
 dann: **erst die Integration**, danach das SQL – die Integration kennt die neue
 Schema-Version schon, umgekehrt würde sie wegen der Schema-Prüfung das Schreiben anhalten.
 
+Die Integration nimmt jeden Schema-Stand vom Grundaufbau (nach `004`) bis zur höchsten Version an,
+die sie kennt (aktuell 16). Wer mehrere Versionen überspringt, spielt die fehlenden Skripte einfach
+der Reihe nach ein: jeder Stand dazwischen ist gültig, es wird durchgehend weitergeschrieben. Passt
+es doch einmal nicht – Server neuer als die Integration oder ein Skript nur halb eingespielt –, wird
+nichts geschrieben, die Werte bleiben im Puffer, der Sensor **Schema-Status** und eine
+Reparatur-Meldung nennen den Grund, und es läuft von selbst weiter, sobald es wieder passt.
+
 ## Bedienung
 
 *Einstellungen → Geräte & Dienste → Langzeitspeicher → Konfigurieren*. Alles wirkt sofort,
@@ -374,6 +381,13 @@ SELECT * FROM ausfaelle(now() - interval '30 days', now());           -- Ausfäl
 
 `ltss_kompat` liefert die Spalten von LTSS (`time, entity_id, state, attributes`) für den
 Übergang bestehender Abfragen – für neue Abfragen besser `werte()` oder `aktuell` nehmen.
+
+**Zähler:** Gespeichert wird der Zählerstand, so wie er kommt – in den Stufen der letzte Stand je
+Raster. Der Langzeitspeicher rechnet selbst keinen Verbrauch und erkennt keinen Reset: Ein
+Zählertausch oder ein Rücksprung auf 0 steht unverändert in den Daten, nichts wird geglättet oder
+umgerechnet. Den Verbrauch bildet die Auswertung als Differenz zweier Stände; sie muss entscheiden,
+wie sie einen Rücksprung behandelt (die Card Energie-Atlas zeigt ihn als Lücke statt als negativen
+Verbrauch).
 
 ## Ausfallsicherheit
 

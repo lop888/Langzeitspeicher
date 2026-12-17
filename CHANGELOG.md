@@ -41,6 +41,7 @@ auf dem db-server; bisher 2.17): alle Tests und der Selbsttest 980 bestehen dort
   das alte 016: 3 rot). Gesamt 597 bestanden, 5 übersprungen (brauchen den Code von 0.1.38).
 - **README:** Import aus dem HA-Recorder (Bedienung, Dienste, Sensor „Import“, Grenzen), TLS-Ampel in der
   Sensor-Tabelle, 016 in der Einrichtung, 851 bei den Werkzeugen; `docs/BETRIEB.md` nennt den Import bei den Altdaten.
+  Nachtrag: gültige Schema-Stände beim Update über mehrere Versionen, Zählerstände bei Reset oder Zählertausch.
 
 ## 0.1.46 – 2026-12-17 (nur Integration)
 
