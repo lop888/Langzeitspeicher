@@ -192,9 +192,14 @@ class Wahrheit:
     # ---- Ausfälle und Lücken
     def ausfall_intervalle(self, name: str) -> list:
         """[(beginn, ende_oder_None)] – Sensor ungültig laut Fehler-Entität oder eigener Markierung; zum selben
-        Zeitpunkt gewinnt „ungültig“."""
+        Zeitpunkt gewinnt zwischen den beiden Quellen „ungültig“. Innerhalb der eigenen Einträge des Sensors gilt
+        (0.1.51, wie beim Zeitmittel in verlauf()): Steht zum selben Zeitpunkt auch ein gültiger Eintrag, zählt die
+        Markierung nicht."""
         ev = [(u, z is not None and z > 0) for u, z, _ in self.je.get(name + "#f1g", []) if z is not None]
-        ev += [(u, z is None and tx is None) for u, z, tx in self.je.get(name, [])]
+        eigen = {}
+        for u, z, tx in self.je.get(name, []):
+            eigen[u] = eigen.get(u, True) and z is None and tx is None
+        ev += list(eigen.items())
         ev.sort()
         out, zustand, i = [], False, 0
         while i < len(ev):
@@ -209,6 +214,22 @@ class Wahrheit:
                 out[-1][1] = u
             zustand = neu
         return out
+
+    def marken_intervalle(self, name: str) -> list:
+        """[(beginn, ende_oder_None)] – Ausfälle nur über die eigene Markierung des Sensors (ohne Fehler-Entität), so
+        wie der Server sie festhält: Beginn = erste Markierung nach einem gültigen Eintrag (oder als erster Eintrag
+        überhaupt), Ende = nächster gültiger Eintrag. Zum selben Zeitpunkt gilt der gültige Eintrag."""
+        eigen = {}
+        for u, z, tx in self.je.get(name, []):
+            eigen[u] = eigen.get(u, True) and z is None and tx is None
+        out, zustand = [], False
+        for u in sorted(eigen):
+            if eigen[u] and not zustand:
+                out.append([u, None])
+            elif zustand and not eigen[u]:
+                out[-1][1] = u
+            zustand = eigen[u]
+        return [(a, b) for a, b in out]
 
     def lebens_luecken(self) -> list:
         """[(beginn, ende)] – zwischen zwei Lebenszeichen liegen mehr als 5 Minuten: HA hat nachweislich nichts geliefert."""
@@ -466,6 +487,8 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
         stufe = rng.choice(["roh", "15", "15", "60", "60", "tag"])
         fruehest = {"roh": max(t0 - 2 * TAG, j_us - 9 * TAG), "15": max(t0 - 2 * TAG, j_us - 28 * TAG),
                     "60": a0 - 2 * TAG, "tag": a0 - 5 * TAG}[stufe]
+        if stufe == "roh" and name in getattr(lauf, "behalten", ()):
+            fruehest = t0 - 2 * TAG                  # 0.1.51: „Rohdaten behalten“ – die Rohansicht reicht über die ganze Laufzeit
         if stufe in ("60", "tag") and rng.random() < 0.3:
             von = zufallszeit(w.start_neu - 6 * TAG, w.start_neu + 3 * TAG)     # rund um die Grenze Altdaten/neu
         else:
@@ -715,3 +738,30 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
     for eid, n in soll_f.items():
         if ist_f.get(eid, 0) != n:
             lauf.befund("fehler_roh_fehlt", f"{name_von[eid]}: {ist_f.get(eid, 0)} Zeilen der Fehler-Entität (roh + behalten), Soll {n}")
+
+    # ---------------------------------------------------------------- P9 festgehaltene Ausfälle (0.1.51)
+    # Die Tabelle ausfall_marke gegen die Wahrheit: Für jeden Ausfall über die eigene Markierung, dessen Beginn in
+    # schon gelöschten Rohdaten liegt, steht genau eine Zeile da – und liegt auch sein Ende (der nächste gültige
+    # Eintrag) in gelöschten Rohdaten, stimmt es. Ein Ende, dessen Rohzeile noch da ist, darf vorläufig sein: Ein
+    # Nachzügler zieht es erst beim nächsten Lauf von lzs_aufraeumen vor. Nicht bei einem Umstieg mitten im Lauf
+    # (dort fehlen die Ausfälle, deren Rohdaten vor dem Einspielen von 018 schon gelöscht waren).
+    if getattr(lauf.a, "umstieg", None) is None and lauf.a.sql_bis >= 18:
+        grenze = await con.fetchval("SELECT wert::timestamptz FROM einstellung WHERE name = 'roh_geloescht_bis'")
+        if grenze is not None:
+            g = us(grenze)
+            ist_m = defaultdict(dict)
+            for r in await con.fetch("SELECT entitaet_id, beginn, ende FROM ausfall_marke"):
+                ist_m[r["entitaet_id"]][us(r["beginn"])] = us(r["ende"]) if r["ende"] is not None else None
+            for e in lauf.welt["ents"]:
+                soll_m = {a: b for a, b in w.marken_intervalle(e["name"]) if a < g}
+                da = ist_m.get(lauf.ids[e["name"]], {})
+                lauf.zaehler["vergleiche"] += len(soll_m)
+                if set(da) != set(soll_m):
+                    zuviel, fehlt = sorted(set(da) - set(soll_m)), sorted(set(soll_m) - set(da))
+                    lauf.befund("marken_beginn", f"ausfall_marke {e['name']}: {len(da)} festgehalten, Soll {len(soll_m)}; "
+                                                 f"zu viel {[zeit(x).isoformat() for x in zuviel[:3]]}, fehlt {[zeit(x).isoformat() for x in fehlt[:3]]}")
+                    continue
+                for a, b in soll_m.items():
+                    if b is not None and b < g and da[a] != b:
+                        lauf.befund("marken_ende", f"ausfall_marke {e['name']}: Ausfall ab {zeit(a).isoformat()} endet am "
+                                                   f"{zeit(da[a]).isoformat() if da[a] is not None else 'offen'}, Soll {zeit(b).isoformat()}")

@@ -5,7 +5,8 @@ zweiten Rechnung (pruefung.py). Aufruf: gezielt.py [--port 5434] [fall ...]
 
 selten, neu, luecke_doppelt und altdaten_auto schlagen mit dem Stand vor 017 fehl (--sql-bis 16),
 rueckkehr, rueckkehr_stunde, markierung_wiederholt, starttag, zahl_gleichstand und text_gleichstand mit dem
-Stand vor 018 (--sql-bis 17)."""
+Stand vor 018 (--sql-bis 17). nachzuegler, behalten_doppelt und marke_gleichstand (0.1.51, aus einer
+Gegenprüfung von 0.1.50) schlagen mit dem Skript 018 aus 0.1.50 fehl (--sql-aus ORDNER_MIT_DEN_ALTEN_SKRIPTEN)."""
 from __future__ import annotations
 
 import argparse
@@ -194,10 +195,136 @@ def fall_text_gleichstand(tage=14):
                   "ereignisse": sorted(ev, key=lambda x: x[0]), "ha_aus": [], "db_aus": [], "archiv": [], "nachher": nachher}
 
 
+async def _stunden(lauf, name, von, bis):
+    """Stundenwerte von werte() als [(Zeit, Wert, Status)]"""
+    return [(r["zeit"].astimezone(UTC), r["wert"], r["status"])
+            for r in await lauf.con.fetch("SELECT zeit, wert, status FROM werte($1, $2, $3, '60')", name, von, bis)]
+
+
+async def _marken(lauf, name):
+    return [(r["beginn"], r["ende"]) for r in await lauf.con.fetch(
+        "SELECT a.beginn, a.ende FROM ausfall_marke a JOIN entitaet e ON e.id = a.entitaet_id WHERE e.entity_id = $1 ORDER BY 1", name)]
+
+
+def fall_nachzuegler(tage=18):
+    """Ausfall ab Tag 1 03:20 (Markierung), nächster gültiger Wert Tag 6 12:07. Am Tag 12 löscht lzs_aufraeumen die
+    Rohdaten von Tag 1 und hält den Ausfall mit diesem Ende fest. Mittags kommt ein gültiger Wert (300) mit dem
+    Zeitstempel Tag 5 18:10 nach – 6,7 Tage alt, so alt darf der Import Rohdaten liefern. Richtig ist: Ausfall nur
+    bis Tag 5 18:10, danach gilt 300 – auch dann noch, wenn die Rohdaten von Tag 5 gelöscht sind (0.1.51: das
+    festgehaltene Ende wird vorgezogen; vorher blieb es stehen, und die Stunden bis Tag 6 12:00 wurden zum Ausfall)."""
+    n = "sensor.weg"
+    a, t1, b = T0 + timedelta(days=1, hours=3, minutes=20), T0 + timedelta(days=5, hours=18, minutes=10), T0 + timedelta(days=6, hours=12, minutes=7)
+    ev = [(T0 + timedelta(minutes=5), n, 500.0, None), (a, n, None, None), (b, n, 100.0, None),
+          (T0 + timedelta(days=6, hours=18), n, 120.0, None), (T0 + timedelta(days=9), n, 130.0, None)]
+    ev += takt("sensor.nachbar", T0, T0 + timedelta(days=tage), 600)
+    fenster = (T0 + timedelta(days=5, hours=16), T0 + timedelta(days=6, hours=14))
+    # 16:00 und 17:00 Ausfall, 18:00 Wert, 19:00 bis 11:00 (17 Stunden) unverändert 300, 12:00 Wert, 13:00 unverändert 100
+    soll = ["ausfall"] * 2 + ["wert"] + ["unveraendert"] * 17 + ["wert", "unveraendert"]
+
+    async def vorher(lauf):
+        ist = await _marken(lauf, n)
+        if ist != [(a, b)]:
+            lauf.befund("nachzuegler_aufbau", f"vor dem Nachzügler festgehalten {[(str(x), str(y)) for x, y in ist]}, erwartet Ende {b} (sonst prüft der Fall nichts)")
+
+    async def pruefen(lauf, wann):
+        st = await _stunden(lauf, n, *fenster)
+        if [s for _, _, s in st] != soll or any(w != 300.0 for _, w, s in st[3:20]):
+            lauf.befund("nachzuegler", f"{wann}: Stunden {[(z.strftime('%d. %H'), w, s) for z, w, s in st if s != 'wert'][:6]} …, erwartet 17 Stunden unverändert 300 ab 19:00")
+
+    async def roh_da(lauf):
+        await pruefen(lauf, "Nachzügler da, seine Rohdaten noch da")
+
+    async def nachher(lauf):
+        await lauf.einschwingen()
+        bis = await lauf.con.fetchval("SELECT wert::timestamptz FROM einstellung WHERE name = 'roh_geloescht_bis'")
+        if bis is None or bis <= t1:
+            lauf.befund("nachzuegler_aufbau", f"die Rohdaten des Nachzüglers sind am Ende nicht gelöscht (roh_geloescht_bis = {bis})")
+        await pruefen(lauf, "nach dem Löschen der Rohdaten des Nachzüglers")
+        ist = await _marken(lauf, n)
+        if ist != [(a, t1)]:
+            lauf.befund("nachzuegler", f"festgehalten {[(str(x), str(y)) for x, y in ist]}, erwartet Ende {t1}")
+    return tage, {"ents": [ent(n), ent("sensor.nachbar")], "ereignisse": sorted(ev, key=lambda x: (x[0], x[1])),
+                  "ha_aus": [], "db_aus": [], "archiv": [], "nachher": nachher,
+                  "spaet": [(T0 + timedelta(days=12, hours=12), (t1, n, 300.0, None))],
+                  "punkte": [(T0 + timedelta(days=12, hours=11), vorher), (T0 + timedelta(days=12, hours=14), roh_da)]}
+
+
+def fall_behalten_doppelt(tage=14):
+    """Eine Entität mit „Rohdaten behalten“: 480 um Tag 1 03:05, Markierung 03:20 und noch eine am Tag 2 00:00,
+    zurück am Tag 3 12:07. Nach dem Löschen der Rohdaten steht die Markierung in roh_behalten und der Ausfall in
+    ausfall_marke: werte(..., 'roh') muss jede Markierung genau einmal zeigen (0.1.51; vorher kam die erste doppelt),
+    auch bei automatischer Stufe mit max_punkte."""
+    n = "sensor.beh"
+    m1, m2 = T0 + timedelta(days=1, hours=3, minutes=20), T0 + timedelta(days=2)
+    ev = [(T0 + timedelta(minutes=5), n, 500.0, None), (T0 + timedelta(days=1, hours=3, minutes=5), n, 480.0, None),
+          (m1, n, None, None), (m2, n, None, None), (T0 + timedelta(days=3, hours=12, minutes=7), n, 100.0, None),
+          (T0 + timedelta(days=3, hours=18), n, 120.0, None)]
+    ev += takt("sensor.nachbar", T0, T0 + timedelta(days=tage), 600)
+
+    async def roh(lauf, von, bis, mp=None):
+        return [(r["zeit"].astimezone(UTC), r["wert"], r["status"]) for r in await lauf.con.fetch(
+            "SELECT zeit, wert, status FROM werte($1, $2, $3, $4, $5)", n, von, bis, None if mp else "roh", mp)]
+
+    async def nachher(lauf):
+        d1, d2, d3 = T0 + timedelta(days=1), T0 + timedelta(days=2), T0 + timedelta(days=3)
+        if await lauf.con.fetchval("SELECT count(*) FROM roh_behalten rb JOIN entitaet e ON e.id = rb.entitaet_id WHERE e.entity_id = $1", n) != 4 \
+                or await _marken(lauf, n) != [(m1, T0 + timedelta(days=3, hours=12, minutes=7))]:
+            lauf.befund("behalten_aufbau", "am Ende stehen nicht 4 behaltene Zeilen und ein festgehaltener Ausfall da (sonst prüft der Fall nichts)")
+        for wo, ist, soll in (
+                ("Tag 1", await roh(lauf, d1, d2), [(T0 + timedelta(days=1, hours=3, minutes=5), 480.0, "wert"), (m1, None, "ausfall")]),
+                ("Tag 1 mit max_punkte 3", await roh(lauf, d1, d2, 3), [(T0 + timedelta(days=1, hours=3, minutes=5), 480.0, "wert"), (m1, None, "ausfall")]),
+                ("Tag 2 (beginnt mit einer Markierung mitten im Ausfall)", await roh(lauf, d2, d3), [(m2, None, "ausfall")]),
+                ("Tag 2 ab 06:00 (mitten im Ausfall, keine Zeile dort)", await roh(lauf, d2 + timedelta(hours=6), d3), [(d2 + timedelta(hours=6), None, "ausfall")])):
+            if ist != soll:
+                lauf.befund("behalten_doppelt", f"werte(roh) {wo}: {[(z.strftime('%d. %H:%M'), w, s) for z, w, s in ist]}, erwartet {len(soll)} Zeile(n)")
+    return tage, {"ents": [ent(n), ent("sensor.nachbar")], "ereignisse": sorted(ev, key=lambda x: (x[0], x[1])),
+                  "ha_aus": [], "db_aus": [], "archiv": [], "roh_behalten": [n], "nachher": nachher}
+
+
+def fall_marke_gleichstand(tage=14):
+    """Gültiger Wert (480) und Markierung in derselben Mikrosekunde (Tag 1 06:50), nächster Wert 09:10 – zwei
+    Entitäten, in beiden Reihenfolgen geliefert. Es gilt der gültige Wert: kein Ausfall, die Stunden 07:00 und 08:00
+    zeigen 480 als unverändert – vor und nach dem Löschen der Rohdaten gleich (0.1.51; vorher erst „ausfall“, nach
+    dem Löschen „unveraendert“). Eine dritte Entität hat dort nur die Markierung: Ausfall, vorher wie nachher."""
+    t = T0 + timedelta(days=1, hours=6, minutes=50)
+    ev = []
+    for n in ("sensor.mg_a", "sensor.mg_b", "sensor.mg_nur"):
+        ev += [(T0 + timedelta(minutes=5), n, 500.0, None), (T0 + timedelta(days=1, hours=9, minutes=10), n, 100.0, None),
+               (T0 + timedelta(days=1, hours=12), n, 110.0, None)]
+    ev += takt("sensor.nachbar", T0, T0 + timedelta(days=tage), 600)
+    ev = sorted(ev, key=lambda x: (x[0], x[1]))
+    i = next(k for k, e in enumerate(ev) if e[0] > t)
+    ev[i:i] = [(t, "sensor.mg_a", 480.0, None), (t, "sensor.mg_a", None, None), (t, "sensor.mg_b", None, None),
+               (t, "sensor.mg_b", 480.0, None), (t, "sensor.mg_nur", None, None)]       # in genau dieser Reihenfolge geliefert
+    fenster = (T0 + timedelta(days=1, hours=6), T0 + timedelta(days=1, hours=10))
+
+    async def pruefen(lauf, wann):
+        for n in ("sensor.mg_a", "sensor.mg_b"):
+            st = await _stunden(lauf, n, *fenster)
+            if [(w, s) for _, w, s in st[1:3]] != [(480.0, "unveraendert")] * 2 or await _marken(lauf, n):
+                lauf.befund("marke_gleichstand", f"{wann}, {n}: 07:00/08:00 {[(w, s) for _, w, s in st[1:3]]}, erwartet unverändert 480 und kein festgehaltener Ausfall")
+        st = await _stunden(lauf, "sensor.mg_nur", *fenster)
+        if [s for _, _, s in st[1:3]] != ["ausfall"] * 2:
+            lauf.befund("marke_gleichstand", f"{wann}, sensor.mg_nur (nur Markierung): 07:00/08:00 {[s for _, _, s in st[1:3]]}, erwartet Ausfall")
+
+    async def roh_da(lauf):
+        await pruefen(lauf, "Rohdaten noch da")
+
+    async def nachher(lauf):
+        await lauf.einschwingen()
+        bis = await lauf.con.fetchval("SELECT wert::timestamptz FROM einstellung WHERE name = 'roh_geloescht_bis'")
+        if bis is None or bis <= t:
+            lauf.befund("marke_aufbau", f"die Rohdaten des Gleichstands sind am Ende nicht gelöscht (roh_geloescht_bis = {bis})")
+        await pruefen(lauf, "nach dem Löschen der Rohdaten")
+    return tage, {"ents": [ent("sensor.mg_a"), ent("sensor.mg_b"), ent("sensor.mg_nur"), ent("sensor.nachbar")], "ereignisse": ev,
+                  "ha_aus": [], "db_aus": [], "archiv": [], "nachher": nachher, "punkte": [(T0 + timedelta(days=3), roh_da)]}
+
+
 FAELLE = {"selten": fall_selten, "neu": fall_neu, "rueckkehr": fall_rueckkehr, "rueckkehr_stunde": fall_rueckkehr_stunde,
           "luecke_doppelt": fall_luecke_doppelt, "altdaten_auto": fall_altdaten_auto,
           "markierung_wiederholt": fall_markierung_wiederholt, "starttag": fall_starttag,
-          "zahl_gleichstand": fall_zahl_gleichstand, "text_gleichstand": fall_text_gleichstand}
+          "zahl_gleichstand": fall_zahl_gleichstand, "text_gleichstand": fall_text_gleichstand,
+          "nachzuegler": fall_nachzuegler, "behalten_doppelt": fall_behalten_doppelt, "marke_gleichstand": fall_marke_gleichstand}
 
 
 def main() -> None:
@@ -207,8 +334,12 @@ def main() -> None:
     p.add_argument("--uhr", default=None)
     p.add_argument("--schritt", type=int, default=15)
     p.add_argument("--sql-bis", type=int, default=999, dest="sql_bis", help="Gegenprobe: nur SQL-Skripte bis zu dieser Nummer")
+    p.add_argument("--sql-aus", default=None, dest="sql_aus",
+                   help="Gegenprobe: SQL-Skripte aus diesem Ordner statt aus dem Projekt (z. B. der Stand 0.1.50)")
     p.add_argument("--aus", default=None)
     a = p.parse_args()
+    if a.sql_aus:
+        sim.SQL = Path(a.sql_aus).resolve()
     uhr = a.uhr or os.environ.get(f"LZS_ZUFALL_UHR_{a.port}")
     if not uhr:
         p.error(f"--uhr fehlt (oder die Umgebungsvariable LZS_ZUFALL_UHR_{a.port})")

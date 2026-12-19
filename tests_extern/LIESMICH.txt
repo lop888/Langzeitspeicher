@@ -23,7 +23,7 @@ e2e/ – Ende-zu-Ende-Dauerlauf (Prüfung 19.12.2026, 0.1.48): echte HA-Testinst
     E2E_DB/E2E_SCHEMA (für parallele Läufe), E2E_ERGEBNIS, E2E_DETAIL, E2E_HAENGER (Dateien für Auswertung).
     Etwa 20 s je Lauf. 0.1.47: Variante offline=True schlägt fehl (fehlende Werte, laufender Ausfall fehlt).
 
-zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 und 0.1.50): das volle Schema 001–018 auf einem eigenen
+zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 bis 0.1.51): das volle Schema 001–018 auf einem eigenen
     PostgreSQL-16-Cluster mit TimescaleDB, der mit GESTELLTER UHR läuft (libfaketime). Kein Home Assistant.
     sim.py      geht Schritt für Schritt durch simulierte Wochen: Zufallsdaten (Messwerte, Zähler, Texte; dicht und
                 selten, auf Rastergrenzen, doppelte Zeitstempel), Ausfälle (Fehler-Entität, Markierung, beides;
@@ -31,11 +31,17 @@ zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 und 0
                 Zeiten ohne HA (keine Lebenszeichen), Zeiten ohne db-server (alles kommt später in einem Stück, auch in
                 komprimierte Chunks), Altdaten-Importe ins Archiv. Die Jobs laufen zu ihren Zeiten von Hand
                 (Verdichten 15/60/Tag, lzs_zeitmittel, lzs_aufraeumen, lzs_archiv_tag, lieferung_aufraeumen, Kompression).
+                Seit 0.1.51 wahlweise: Nachzügler (einzelne Einträge kommen Stunden bis 6,5 Tage später an, obwohl
+                spätere Einträge derselben Entität schon da sind – wie beim Import aus dem Recorder), Entitäten mit
+                „Rohdaten behalten“, gültiger Eintrag und Markierung in derselben Mikrosekunde.
     pruefung.py die zweite Rechnung: aus der Liste aller je gelieferten Werte, was der Server liefern muss. Vergleich an
                 Prüfpunkten: Stufen 15/60/Tag, Zeitmittel, werte() (alle Stufen, ohne Stufe, mit max_punkte, andere
                 Zeitzone der Sitzung, früherer Beginn), ausfaelle(), ausfall_rangliste(), ltss_kompat, archiv_stunde,
                 archiv_tag, und dass von den Rohdaten der letzten 10 Tage und den Fehler-Entitäten nichts fehlt.
-    gezielt.py  zehn feste Fälle zu den Befunden vom 19.12.2026 (jeder trifft genau eine Stelle; sechs zu 017, vier zu 018).
+                Seit 0.1.51 auch die Tabelle der festgehaltenen Ausfälle (ausfall_marke): jeder Ausfall über eine
+                Markierung, dessen Rohdaten gelöscht sind, steht genau einmal da, mit dem richtigen Ende.
+    gezielt.py  13 feste Fälle zu den Befunden vom 19.12.2026 (jeder trifft genau eine Stelle; sechs zu 017, vier zu 018,
+                drei zu den Korrekturen in 0.1.51: nachzuegler, behalten_doppelt, marke_gleichstand).
     Cluster einrichten (einmal, als root; Port und Pfade frei wählbar):
         apt install faketime
         pg_createcluster 16 zeit -p 5434
@@ -57,9 +63,19 @@ zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 und 0
     Auslegung), --gleichstand (zwei verschiedene Texte in derselben Mikrosekunde), --ohne-marker (keine Markierungen im
     Sensor, wie im Lücken-Modus „verwerfen“), --sql-bis 17 (Gegenprobe gegen den Stand vor 018; 16 = vor 017),
     --umstieg 6 (zusammen mit --sql-bis: die fehlenden Skripte werden an Tag 6 auf dem laufenden Schema nachgespielt,
-    geprüft wird ab dann; Zeitmittel von davor bleiben, wie sie sind), --behalten. Ein Lauf über 45 simulierte Tage
-    dauert 1 bis 3 Minuten.
+    geprüft wird ab dann; Zeitmittel von davor bleiben, wie sie sind), --behalten. Seit 0.1.51: --nachzuegler,
+    --roh-behalten (die Rohansicht dieser Entitäten wird über die ganze Laufzeit geprüft), --gleichstand erzeugt
+    zusätzlich gültigen Eintrag und Markierung in derselben Mikrosekunde, --sql-aus ORDNER (Gegenprobe: Skripte aus
+    einem älteren Stand, z. B. dem sql-Ordner von 0.1.50; mit --umstieg wird an dem Tag das 018 des Projekts erneut
+    eingespielt – der Weg von 0.1.50 auf 0.1.51; gezielt.py kennt --sql-aus ebenfalls). Ein Lauf über 45 simulierte
+    Tage dauert 1 bis 3 Minuten.
     Nur gegen den Wegwerf-Cluster: sim.py löscht dort alle Datenbanken z_* und die Rollen lzs_z_writer/_reader.
+    0.1.51 (Schema 18, 018 korrigiert): 37 Läufe über 1.542 simulierte Tage ohne Abweichung
+    (12.267.920 Einzelvergleiche, 52.458 Abfragen), darunter 12 mit Nachzüglern (212 verspätete
+    Einträge), 8 mit „Rohdaten behalten“ und 5 mit Umstieg mitten im Lauf (davon 2 vom 018 aus
+    0.1.50 auf das korrigierte); gezielt.py 13 von 13. Gegenprobe gegen das 018 aus 0.1.50 (--sql-aus): gezielt.py
+    10 von 13 (die drei neuen Fälle schlagen fehl); von 12 Zufallsläufen zeigen 3 eine Abweichung (jeder der
+    drei Fehler in je einem Lauf – so schmale Fälle treffen Zufallsläufe selten).
     0.1.50 (Schema 18): 65 Läufe über 2.739 simulierte Tage ohne Abweichung (23.239.858 Einzelvergleiche,
     93.755 Abfragen), darunter 12 mit Umstieg mitten im Lauf; gezielt.py 10 von 10.
     Gegenprobe gegen 0.1.49 (Schema 17, --sql-bis 17): Abweichungen in 14 von 14 Läufen (Zeitmittel und Status nach langem Ausfall mit
@@ -70,7 +86,9 @@ zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 und 0
     (Automatik vor dem Start in allen, 15-Minuten-Mittel im ersten Raster einer Entität bei Start neben dem Raster,
     doppelte Lückenzeile); gezielt.py 0 von 6.
     Seit 0.1.50 rechnet die Gegenrechnung streng: Ausfall-Markierungen bleiben bekannt, der Tag von start_neu enthält
-    seine Altdaten, bei gleicher Zeit gilt die größere Zahl. Gezählt, aber kein Befund (bekannte Grenzen, siehe README):
+    seine Altdaten, bei gleicher Zeit gilt die größere Zahl. Seit 0.1.51: Stehen ein gültiger Eintrag und eine
+    Markierung derselben Entität im selben Zeitpunkt, gilt der gültige (kein Ausfall); zwischen Fehler-Entität und
+    Sensor gewinnt weiter der Ausfall. Gezählt, aber kein Befund (bekannte Grenzen, siehe README):
     "alt15" (15-Minuten-Stufe vor start_neu) und "gleichstand_alt" (Anfangswert eines Rasters hängt an mehreren
     verschiedenen Zahlen in derselben Mikrosekunde, deren Rohzeilen schon gelöscht sind – dann gilt der letzte Wert
     der Stufe, und welche der Zahlen dort steht, ist nicht festgelegt).

@@ -31,7 +31,9 @@ Haushaltsverbrauch 13–14 Uhr 2.501 W statt richtig 1.438 W). Darum rechnet der
 - Sind die Rohdaten davor schon gelöscht, liefert ihn die Stundenstufe. Ausfälle über
   eine Markierung hält der Server vor dem Löschen fest (ab SQL 018, Tabelle
   `ausfall_marke`): Beginnt ein Raster in einem solchen Ausfall, gilt kein Wert, und
-  es zählt erst ab der Rückkehr des Sensors.
+  es zählt erst ab der Rückkehr des Sensors. Kommt später ein gültiger Eintrag mit
+  früherem Zeitstempel nach, zieht der nächste Lauf von `lzs_aufraeumen` das
+  festgehaltene Ende dorthin vor (ab 0.1.51).
 - Eine Zeile gibt es nur für Raster mit mindestens einem Eintrag (wie bei den
   Stufen); sie deckt das ganze Raster ab.
 - Nachlieferungen erkennt der Job am Lieferprotokoll und rechnet ab dort neu.

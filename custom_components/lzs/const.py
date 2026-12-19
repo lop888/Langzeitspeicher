@@ -8,7 +8,7 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.50"
+VERSION = "0.1.51"
 VERSION_ERSTELLT = "2026-12-19"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
@@ -27,6 +27,8 @@ SCHEMA_VERSION_IMPORT = 16
 # 18 (018_markierungen.sql, 0.1.50): der Server hält Ausfall-Markierungen fest, bevor er Rohdaten löscht,
 # rechnet den Tag von start_neu aus Altdaten und neuen Daten zusammen und kommt mit zwei Werten in
 # derselben Mikrosekunde zurecht – auch hier muss die Integration nur die Nummer kennen.
+# 0.1.51: drei Korrekturen in 018 selbst (018 erneut einspielen, die Schema-Version bleibt 18) – die
+# Integration ist bis auf die Versionsnummer unverändert.
 
 # Verbindung (Config Entry data)
 CONF_HOST = "host"

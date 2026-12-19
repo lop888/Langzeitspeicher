@@ -3,6 +3,7 @@
 -- Läuft in 980 nach 994 im Wegwerf-Schema lzs_probe, nachdem dort 018 eingespielt ist.
 -- Verweigert sich bei lzs/lzs_test. Erwartet: am Ende "SELBSTTEST 018 BESTANDEN".
 -- Jeder Test schlägt mit dem Stand vor 018 fehl (geprüft am 19.12.2026).
+-- 0.1.51: Tests 65–67 zu den drei Korrekturen in 018; sie schlagen mit dem 018 aus 0.1.50 fehl.
 \set ON_ERROR_STOP on
 SET search_path TO :"schema", public;
 SET client_min_messages TO notice;
@@ -215,6 +216,133 @@ BEGIN
         RAISE EXCEPTION '64: Tagesstand % (%, % Zeile(n)) statt 49 als Wert', v_w, s1, n;
     END IF;
     RAISE NOTICE 'OK 64: Tag von start_neu enthält Altdaten-Stunden und neue Daten';
+END $$;
+
+-- 0.1.51: drei Korrekturen aus einer Gegenprüfung. Eigene Entitäten, erst hier angelegt (die Aufrufe
+-- von _marken_festschreiben weiter oben sehen sie nicht). T wie oben.
+--   _nach   500 um T-9h+5 min, Markierung um T-8h+20 min, zurück mit 100 um T-2h+7 min; später kommt
+--           ein gültiger Wert (300) mit dem Zeitstempel T-5h+10 min nach
+--   _beh    "Rohdaten behalten": 480 um T-9h+5 min, Markierung um T-8h+20 min, zurück um T-2h+7 min
+--   _mg     gültiger Wert (480) und Markierung in derselben Mikrosekunde um T-9h+50 min, nächster
+--           Wert um T-6h+10 min;  _mgn  dort nur die Markierung
+DO $$
+DECLARE
+    v_t  timestamptz := date_trunc('hour', now()) - INTERVAL '36 hours';
+    v_g  timestamptz;
+    e_n  int; e_h int; e_g int; e_k int;
+    n    bigint;
+    n2   bigint;
+    v_k  bigint;
+    v_z  timestamptz;
+    v_z2 timestamptz;
+    s1   text;
+BEGIN
+    v_g := v_t - INTERVAL '6 hours';
+    SELECT e_id INTO e_n FROM register_entitaet('sensor.selbsttest_018_nach', 'W', 'mittel');
+    SELECT e_id INTO e_h FROM register_entitaet('sensor.selbsttest_018_beh', 'W', 'mittel');
+    SELECT e_id INTO e_g FROM register_entitaet('sensor.selbsttest_018_mg', 'W', 'mittel');
+    SELECT e_id INTO e_k FROM register_entitaet('sensor.selbsttest_018_mgn', 'W', 'mittel');
+    PERFORM setze_roh_behalten(ARRAY['sensor.selbsttest_018_beh'], true);
+    INSERT INTO messung (zeit, entitaet_id, wert_num) VALUES
+        (v_t - INTERVAL '9 hours' + INTERVAL '5 minutes', e_n, 500),
+        (v_t - INTERVAL '8 hours' + INTERVAL '20 minutes', e_n, NULL),
+        (v_t - INTERVAL '2 hours' + INTERVAL '7 minutes', e_n, 100),
+        (v_t - INTERVAL '9 hours' + INTERVAL '5 minutes', e_h, 480),
+        (v_t - INTERVAL '8 hours' + INTERVAL '20 minutes', e_h, NULL),
+        (v_t - INTERVAL '2 hours' + INTERVAL '7 minutes', e_h, 100),
+        (v_t - INTERVAL '9 hours' + INTERVAL '5 minutes', e_g, 500),
+        (v_t - INTERVAL '9 hours' + INTERVAL '50 minutes', e_g, 480),
+        (v_t - INTERVAL '9 hours' + INTERVAL '50 minutes', e_g, NULL),
+        (v_t - INTERVAL '6 hours' + INTERVAL '10 minutes', e_g, 100),
+        (v_t - INTERVAL '9 hours' + INTERVAL '5 minutes', e_k, 500),
+        (v_t - INTERVAL '9 hours' + INTERVAL '50 minutes', e_k, NULL),
+        (v_t - INTERVAL '6 hours' + INTERVAL '10 minutes', e_k, 100);
+
+    -- 67. Gültiger Wert und Markierung in derselben Mikrosekunde: es gilt der gültige Wert – kein
+    --     Ausfall, weder solange die Rohzeilen da sind noch danach. (Zuerst geprüft, weil 65 und 66
+    --     Rohzeilen löschen.) Die Entität mit der Markierung allein hat ihren Ausfall.
+    SELECT count(*) INTO n FROM _luecken(e_g, 'sensor.selbsttest_018_mg', v_t - INTERVAL '10 hours', v_t - INTERVAL '5 hours') l
+    WHERE l.status = 'ausfall';
+    SELECT count(*) INTO n2 FROM _luecken(e_g, 'sensor.selbsttest_018_mg', v_t - INTERVAL '8 hours', v_t - INTERVAL '5 hours') l
+    WHERE l.status = 'ausfall';
+    IF n <> 0 OR n2 <> 0 THEN
+        RAISE EXCEPTION '67: gültiger Wert und Markierung zur selben Zeit: % Ausfall/Ausfälle (Zeitraum mit dem Zeitpunkt), % (Zeitraum danach) statt 0 und 0', n, n2;
+    END IF;
+    SELECT count(*), min(l.beginn), min(l.ende) INTO n, v_z, v_z2
+    FROM _luecken(e_k, 'sensor.selbsttest_018_mgn', v_t - INTERVAL '10 hours', v_t - INTERVAL '5 hours') l
+    WHERE l.status = 'ausfall';
+    IF n <> 1 OR v_z <> v_t - INTERVAL '9 hours' + INTERVAL '50 minutes' OR v_z2 IS DISTINCT FROM v_t - INTERVAL '6 hours' + INTERVAL '10 minutes' THEN
+        RAISE EXCEPTION '67: Markierung allein: % Ausfall/Ausfälle, % bis % statt eines von T-9h+50 min bis T-6h+10 min', n, v_z, v_z2;
+    END IF;
+    PERFORM _marken_festschreiben(v_g);
+    SELECT count(*) FILTER (WHERE m.entitaet_id = e_g), count(*) FILTER (WHERE m.entitaet_id = e_k) INTO n, n2
+    FROM ausfall_marke m WHERE m.entitaet_id IN (e_g, e_k);
+    IF n <> 0 OR n2 <> 1 THEN
+        RAISE EXCEPTION '67: festgehalten % (Wert und Markierung zur selben Zeit) und % (Markierung allein) statt 0 und 1', n, n2;
+    END IF;
+    RAISE NOTICE 'OK 67: gültiger Wert und Markierung zur selben Zeit – es gilt der gültige Wert, vor wie nach dem Festhalten';
+
+    -- 65. Nachzügler: Der Ausfall ist (oben) mit dem Ende T-2h+7 min festgehalten, seine Rohzeilen
+    --     vor T-6h werden gelöscht. Dann kommt ein gültiger Wert mit dem Zeitstempel T-5h+10 min.
+    --     Der nächste Lauf (wie vor jedem Löschen) zieht das Ende dorthin vor.
+    SELECT min(m.ende) INTO v_z FROM ausfall_marke m WHERE m.entitaet_id = e_n;
+    IF v_z IS DISTINCT FROM v_t - INTERVAL '2 hours' + INTERVAL '7 minutes' THEN
+        RAISE EXCEPTION 'Testaufbau 65: festgehaltenes Ende % statt T-2h+7 min', v_z;
+    END IF;
+    DELETE FROM messung m WHERE m.entitaet_id = e_n AND m.zeit < v_g;
+    INSERT INTO messung (zeit, entitaet_id, wert_num) VALUES (v_t - INTERVAL '5 hours' + INTERVAL '10 minutes', e_n, 300);
+    PERFORM _marken_festschreiben(v_g);
+    SELECT count(*), min(m.ende) INTO n, v_z FROM ausfall_marke m WHERE m.entitaet_id = e_n;
+    IF n <> 1 OR v_z IS DISTINCT FROM v_t - INTERVAL '5 hours' + INTERVAL '10 minutes' THEN
+        RAISE EXCEPTION '65: nach dem Nachzügler % Ausfall/Ausfälle mit Ende % statt eines mit Ende T-5h+10 min', n, v_z;
+    END IF;
+    -- ... und nach dem Löschen der Rohzeile des Nachzüglers gilt der Ausfall weiter nur bis dorthin
+    DELETE FROM messung m WHERE m.entitaet_id = e_n AND m.zeit < v_t - INTERVAL '3 hours';
+    SELECT max(l.ende) INTO v_z FROM _luecken(e_n, 'sensor.selbsttest_018_nach', v_t - INTERVAL '9 hours', v_t) l
+    WHERE l.status = 'ausfall';
+    SELECT string_agg(x.status, ',' ORDER BY x.zeit) INTO s1
+    FROM werte('sensor.selbsttest_018_nach', v_t - INTERVAL '4 hours', v_t - INTERVAL '2 hours', '60') x;
+    IF v_z IS DISTINCT FROM v_t - INTERVAL '5 hours' + INTERVAL '10 minutes' OR s1 LIKE '%ausfall%' THEN
+        RAISE EXCEPTION '65: nach dem Löschen der Rohzeile gilt der Ausfall bis % (Stunden T-4h und T-3h: %) statt bis T-5h+10 min', v_z, s1;
+    END IF;
+    -- ein Ausfall ohne Nachzügler bleibt, wie er festgehalten ist
+    PERFORM _marken_festschreiben(v_g);
+    SELECT min(m.ende) INTO v_z FROM ausfall_marke m WHERE m.entitaet_id = e_k;
+    IF v_z IS DISTINCT FROM v_t - INTERVAL '6 hours' + INTERVAL '10 minutes' THEN
+        RAISE EXCEPTION '65: ein Ausfall ohne Nachzügler hat sein Ende verloren oder verschoben (%)', v_z;
+    END IF;
+    RAISE NOTICE 'OK 65: verspäteter gültiger Wert zieht das festgehaltene Ende eines Ausfalls vor';
+
+    -- 66. "Rohdaten behalten": Die Markierung steht nach dem Löschen in roh_behalten und als
+    --     festgehaltener Ausfall da – die Rohansicht zeigt sie genau einmal.
+    IF (SELECT count(*) FROM ausfall_marke m WHERE m.entitaet_id = e_h
+          AND m.beginn = v_t - INTERVAL '8 hours' + INTERVAL '20 minutes') <> 1 THEN
+        RAISE EXCEPTION 'Testaufbau 66: der Ausfall der behaltenen Entität ist nicht festgehalten';
+    END IF;
+    INSERT INTO roh_behalten (zeit, entitaet_id, wert_num, wert_text, attribut_id)
+    SELECT m.zeit, m.entitaet_id, m.wert_num, m.wert_text, m.attribut_id FROM messung m
+    WHERE m.entitaet_id = e_h AND m.zeit < v_g;
+    DELETE FROM messung m WHERE m.entitaet_id = e_h AND m.zeit < v_g;
+    SELECT count(*) FILTER (WHERE x.status = 'wert'), count(*) FILTER (WHERE x.status = 'ausfall'),
+           count(*) FILTER (WHERE x.status NOT IN ('wert', 'ausfall'))
+    INTO n, n2, v_k
+    FROM werte('sensor.selbsttest_018_beh', v_t - INTERVAL '10 hours', v_g, 'roh') x;
+    IF n <> 1 OR n2 <> 1 THEN
+        RAISE EXCEPTION '66: Rohansicht mit behaltener Markierung: % Wert- und % Ausfallzeile(n) statt 1 und 1 (Markierung doppelt?)', n, n2;
+    END IF;
+    -- dieselbe Zählung bei automatischer Stufe: Genau so viele Punkte, wie die Rohansicht Zeilen hat,
+    -- reichen für die Rohansicht (v_k = Lückenzeilen aus anderen Tests im Wegwerf-Schema, meist 0)
+    SELECT count(*) INTO n FROM werte('sensor.selbsttest_018_beh', v_t - INTERVAL '10 hours', v_g, NULL, (2 + v_k)::int) x;
+    IF n <> 2 + v_k THEN
+        RAISE EXCEPTION '66: automatische Stufe mit max_punkte % liefert % Zeilen statt der Rohansicht (zählt die Markierung doppelt?)', 2 + v_k, n;
+    END IF;
+    -- beginnt der Zeitraum mitten im Ausfall (nach der Markierung), steht dort weiter genau eine Ausfallzeile
+    SELECT count(*) FILTER (WHERE x.status = 'ausfall') INTO n
+    FROM werte('sensor.selbsttest_018_beh', v_t - INTERVAL '8 hours' + INTERVAL '30 minutes', v_g, 'roh') x;
+    IF n <> 1 THEN
+        RAISE EXCEPTION '66: Rohansicht ab T-7h30 (mitten im Ausfall): % Ausfallzeile(n) statt einer', n;
+    END IF;
+    RAISE NOTICE 'OK 66: behaltene Markierung erscheint in der Rohansicht genau einmal';
 END $$;
 
 \echo

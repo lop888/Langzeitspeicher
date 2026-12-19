@@ -7,6 +7,8 @@ Wegwerf-Datenbank lzs_test_018 mit vier Schemas:
   lzs18wieder   wie lzs18alt, danach 018 noch einmal – so stellt man den Stand wieder her
   lzs18laufalt  wie lzs18alt, für den Ablauf mit dem echten Aufräumen ohne die Änderungen aus 018
   lzs18spaeter  zuerst nur 001–017; 018 kommt erst, wenn schon Daten da sind (wie auf einem laufenden Server)
+  lzs18v50      001–018, darüber die drei Funktionen im Stand 0.1.50 (tests/018_fassungen_0150.sql) – Gegenprobe
+  lzs18v50b     wie lzs18v50, danach 018 noch einmal – der Weg von 0.1.50 auf 0.1.51 auf einem bestehenden Server
 
 Geprüft wird: die Integration arbeitet mit Schema-Version 18; 997 kennt die sechs Fassungen aus 018 und
 meldet die alten als abweichend; der Selbsttest 993 besteht mit 018 und schlägt ohne 018 an jeder der
@@ -14,6 +16,11 @@ fünf Stellen fehl; 018 lässt sich erneut einspielen, ohne festgehaltene Ausfä
 echte lzs_aufraeumen hält Ausfall-Markierungen fest, bevor es Rohdaten löscht – auch solche von vor dem
 Einspielen von 018, solange ihre Rohdaten noch da sind; mit den alten Fassungen sind sie danach vergessen. Die Stellen selbst sind in sql/018_markierungen.sql beschrieben; gefunden hat
 sie tests_extern/zufall (simulierte Wochen mit gestellter Uhr).
+
+0.1.51: drei Korrekturen in 018 aus einer Gegenprüfung (verspäteter gültiger Wert vor einem festgehaltenen
+Ausfall-Ende; doppelte Ausfallzeile bei „Rohdaten behalten“; gültiger Wert und Markierung in derselben
+Mikrosekunde). 993 prüft sie als Tests 65–67; mit dem Stand 0.1.50 schlagen genau diese drei fehl, und ein
+erneutes Einspielen von 018 stellt den Stand her (Schema-Version bleibt 18).
 
     LZS_PG_HOST=127.0.0.1 LZS_PG_PORT=55433 python3 -m pytest tests/test_018_pg.py
 """
@@ -35,12 +42,16 @@ PORT = int(os.environ.get("LZS_PG_PORT", "5432"))
 SQL = pathlib.Path(__file__).resolve().parent.parent / "sql"
 DB = "lzs_test_018"
 PW = "pw_018_test"
-SCHEMAS = ("lzs18", "lzs18alt", "lzs18wieder", "lzs18laufalt")
+SCHEMAS = ("lzs18", "lzs18alt", "lzs18wieder", "lzs18laufalt", "lzs18v50", "lzs18v50b")
 ROLLEN = tuple(f"{s}_{r}" for s in (*SCHEMAS, "lzs18spaeter") for r in ("writer", "reader"))
 SKRIPTE = sorted(f.name for f in SQL.glob("0*.sql"))
 VOR_018 = [f for f in SKRIPTE if "005" <= f[:3] <= "017"]
 FUENF = {"lzs_aufraeumen", "_lzs_pruefen_und_grenze", "_zeitmittel_rechnen", "_luecken", "werte"}
 SECHS = FUENF | {"_marken_festschreiben"}
+# 0.1.51: die drei Funktionen, die gegenüber 0.1.50 korrigiert sind, und ihr Stand von 0.1.50 (nur für Tests)
+DREI = {"_marken_festschreiben", "_luecken", "werte"}
+STAND_0150 = pathlib.Path(__file__).resolve().parent / "018_fassungen_0150.sql"
+OK_993 = ["60", "61", "62", "63", "64", "65", "66", "67"]
 
 pytestmark = [
     pytest.mark.skipif(not HOST, reason="LZS_PG_HOST nicht gesetzt"),
@@ -104,6 +115,8 @@ def datenbank():
         _einspielen(s, VOR_018)
     _einspielen("lzs18wieder", ["018_markierungen.sql"])
     _einspielen("lzs18spaeter", SKRIPTE[:-1])
+    for s in ("lzs18v50", "lzs18v50b"):
+        _psql(datei=STAND_0150, schema=s)
     # Die Jobs laufen in diesen Tests nur von Hand
     _psql("SELECT alter_job(job_id, scheduled => false) FROM timescaledb_information.jobs WHERE job_id >= 1000")
     yield
@@ -154,12 +167,13 @@ def test_993_besteht_nach_erneutem_einspielen(datenbank) -> None:
     """Im Schema, in dem zwischendurch die alten Fassungen lagen und 018 danach erneut eingespielt wurde."""
     r = _psql(datei=SQL / "993_selbsttest_018.sql", schema="lzs18wieder")
     assert "SELBSTTEST 018 BESTANDEN" in r.stdout
-    assert [n for n in ("60", "61", "62", "63", "64") if f"OK {n}:" in r.stderr] == ["60", "61", "62", "63", "64"], r.stderr[-800:]
+    assert [n for n in OK_993 if f"OK {n}:" in r.stderr] == OK_993, r.stderr[-800:]
 
 
 def test_018_erneut_einspielen_behaelt_festgehaltene_ausfaelle(datenbank) -> None:
     vorher = _psql("SELECT count(*), count(ende) FROM lzs18wieder.ausfall_marke").stdout.strip()
-    assert vorher == "2|2", vorher        # aus 993: ein geschlossener und ein inzwischen geschlossener Ausfall
+    # aus 993: ein geschlossener und ein inzwischen geschlossener Ausfall (Test 60), dazu drei aus 65–67
+    assert vorher == "5|5", vorher
     _einspielen("lzs18wieder", ["018_markierungen.sql"])
     assert _psql("SELECT count(*), count(ende) FROM lzs18wieder.ausfall_marke").stdout.strip() == vorher
     assert _psql("SELECT count(*) FROM lzs18wieder.schema_version WHERE version = 18").stdout.strip() == "1"
@@ -184,12 +198,60 @@ def test_ohne_018_meldet_997_die_fuenf_und_993_scheitert_an_jeder_stelle(datenba
     warn.write_text(original.replace("RAISE EXCEPTION '6", "RAISE WARNING '6"), encoding="utf-8")
     r = _psql(datei=warn, schema="lzs18alt")
     gemeldet = re.findall(r"(?:WARNING|WARNUNG):\s+(6\d):", r.stderr)
-    assert sorted(set(gemeldet)) == ["60", "61", "62", "63", "64"], r.stderr[-2500:]
-    assert gemeldet == ["60", "60", "60", "61", "62", "63", "63", "64", "64"], r.stderr[-2500:]
+    assert sorted(set(gemeldet)) == OK_993, r.stderr[-2500:]
+    # 60–64 wie in 0.1.50; dazu (0.1.51) 67, 65 und 66: _luecken und werte von vor 018 kennen weder die Regel
+    # „gültiger Wert vor Markierung“ noch die festgehaltenen Ausfälle
+    assert gemeldet == ["60", "60", "60", "61", "62", "63", "63", "64", "64", "67", "65", "66"], r.stderr[-2500:]
 
     _einspielen("lzs18alt", ["018_markierungen.sql"])
     ist = _fassungen("lzs18alt")
     assert not {n for n, (m, _s) in liste.items() if ist.get(n) != m}
+
+
+def test_0151_stand_0150_scheitert_an_65_bis_67(datenbank, tmp_path) -> None:
+    """Gegenprobe zu 0.1.51: Mit den drei Funktionen im Stand 0.1.50 meldet 997 genau diese drei als abweichend, und
+    993 – als Warnungen gelesen – scheitert an den Tests 65, 66 und 67, an keinem der älteren."""
+    liste = _liste_997()
+    ist = _fassungen("lzs18v50")
+    assert {n for n, (m, _s) in liste.items() if ist.get(n) != m} == DREI
+    assert "0.1.51" not in STAND_0150.read_text(encoding="utf-8").split("ON_ERROR_STOP", 1)[1]
+    aus = _psql(datei=SQL / "997_abgleich_skripte.sql", schema="lzs18v50").stdout
+    for n in DREI:
+        assert re.search(rf"^{n}\|018_markierungen\.sql\|abweichend\|", aus, re.M), aus[:600]
+
+    warn = tmp_path / "993_warn.sql"
+    warn.write_text((SQL / "993_selbsttest_018.sql").read_text(encoding="utf-8").replace("RAISE EXCEPTION '6", "RAISE WARNING '6"),
+                    encoding="utf-8")
+    r = _psql(datei=warn, schema="lzs18v50")
+    assert [n for n in OK_993[:5] if f"OK {n}:" in r.stderr] == OK_993[:5], r.stderr[-1500:]
+    gemeldet = re.findall(r"(?:WARNING|WARNUNG):\s+(6\d):", r.stderr)
+    # 67: Ausfall trotz gültigem Wert zur selben Zeit; 65: Ende bleibt stehen (zweimal: Tabelle und Anzeige);
+    # 66: Markierung doppelt (zweimal: Rohansicht und Zählung für max_punkte)
+    assert gemeldet == ["67", "65", "65", "66", "66"], r.stderr[-2500:]
+
+
+def test_0151_018_erneut_stellt_den_stand_her(datenbank) -> None:
+    """Der Weg von 0.1.50 auf 0.1.51 auf einem bestehenden Server: 018 erneut einspielen. Die Ausgabe meldet den
+    Stand der drei Funktionen, die Schema-Version bleibt 18, alle Fassungen sind die des frischen Schemas, und
+    993 besteht mit allen acht Tests."""
+    def stand(schema: str) -> str:
+        return _psql(f"SELECT count(*) FROM pg_proc WHERE pronamespace = '{schema}'::regnamespace "
+                     f"AND proname IN ('_marken_festschreiben', '_luecken', 'werte') AND prosrc LIKE '%0.1.51%'").stdout.strip()
+
+    assert stand("lzs18v50b") == "0" and stand("lzs18") == "3"
+    eingespielt = _psql("SELECT eingespielt FROM lzs18v50b.schema_version WHERE version = 18").stdout.strip()
+    r = _psql(datei=SQL / "018_markierungen.sql", schema="lzs18v50b", writer_pw=PW, reader_pw=PW + "r")
+    assert r.stdout.strip().splitlines()[-1] == "3 von 3 Funktionen auf dem Stand 0.1.51", r.stdout[-400:]
+    assert stand("lzs18v50b") == "3"
+    assert _psql("SELECT max(version) || ' ' || count(*) FROM lzs18v50b.schema_version").stdout.strip() == "18 18"
+    assert _psql("SELECT eingespielt FROM lzs18v50b.schema_version WHERE version = 18").stdout.strip() == eingespielt
+    assert _fassungen("lzs18v50b") == _fassungen("lzs18")
+    r = _psql(datei=SQL / "993_selbsttest_018.sql", schema="lzs18v50b")
+    assert "SELBSTTEST 018 BESTANDEN" in r.stdout
+    assert [n for n in OK_993 if f"OK {n}:" in r.stderr] == OK_993, r.stderr[-800:]
+    # auch das frische Schema meldet seinen Stand, wenn 018 noch einmal läuft
+    r = _psql(datei=SQL / "018_markierungen.sql", schema="lzs18", writer_pw=PW, reader_pw=PW + "r")
+    assert r.stdout.strip().splitlines()[-1] == "3 von 3 Funktionen auf dem Stand 0.1.51", r.stdout[-400:]
 
 
 ABLAUF = r"""

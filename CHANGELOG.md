@@ -2,6 +2,70 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.51 – 2026-12-19 (SQL 018 erneut einspielen, Schema-Version bleibt 18; Integration bis auf die Versionsnummer unverändert)
+
+**Drei Korrekturen in `018_markierungen.sql` aus einer Gegenprüfung von 0.1.50** (zweite Meinung einer anderen KI;
+von Claude am 19.12.2026 nachgestellt und behoben). Alle drei brauchen Ausfall-Markierungen im Sensor (Lücken-Modus
+„NULL“ oder „markieren“) – im Modus „verwerfen“ (Standard) ändert sich nichts. Wer 018 schon eingespielt hat, spielt
+es noch einmal ein; die letzte Zeile der Ausgabe lautet dann `3 von 3 Funktionen auf dem Stand 0.1.51`. Die
+Schema-Version bleibt 18, vorhandene Daten und festgehaltene Ausfälle bleiben, wie sie sind. Die Reihenfolge zur
+Integration ist egal.
+
+- **Verspäteter Wert vor einem festgehaltenen Ausfall-Ende (SQL, `_marken_festschreiben`):** Ein Ausfall wird mit dem
+  nächsten gültigen Eintrag als Ende festgehalten. Kam danach ein gültiger Eintrag mit früherem Zeitstempel an
+  (Nachlieferung, Import aus dem Recorder – der liefert Rohdaten bis 7 Tage zurück), blieb das Ende stehen. Solange
+  die Rohzeile des Nachzüglers da war, stimmte die Anzeige; nach ihrem Löschen zeigte `werte()` die Raster ohne
+  eigenen Eintrag bis zum alten Ende als `ausfall` statt als `unveraendert`. Gezielter Fall: 17 Stunden „ausfall“
+  statt „unverändert 300“. Werte und Zeitmittel selbst waren richtig. Jetzt zieht jeder Lauf von `lzs_aufraeumen`
+  (vor dem Löschen) auch ein schon festgehaltenes Ende auf den ersten gültigen Rohwert nach dem Beginn vor.
+- **Doppelte Ausfallzeile bei „Rohdaten behalten“ (SQL, `werte`):** Die Markierung einer solchen Entität steht nach
+  dem Löschen der Rohdaten in `roh_behalten` und – seit 0.1.50 – als festgehaltener Ausfall in `ausfall_marke`.
+  `werte(…, 'roh')` gab sie zweimal aus (die behaltene Zeile und noch einmal den Beginn des Ausfalls), und die
+  Zählung für `max_punkte` zählte sie doppelt. Im Graph unsichtbar. Jetzt gilt eine behaltene Markierung wie eine
+  Markierung in den Rohdaten als „steht schon da“.
+- **Gültiger Wert und Markierung in derselben Mikrosekunde (SQL, `_luecken`):** Kann Home Assistant nicht liefern,
+  ein eigener Import schon. Zeitmittel, letzter Wert und das Festhalten werteten den gültigen Eintrag, nur `_luecken`
+  meldete einen Ausfall bis zum nächsten gültigen Wert – und der verschwand, sobald die Rohdaten gelöscht waren
+  (gezielter Fall: zwei Stunden erst „ausfall“, nach 10 Tagen „unverändert 480“). Jetzt gilt überall der gültige
+  Eintrag. Meldet die Fehler-Entität zur selben Zeit einen Ausfall, gewinnt weiterhin der Ausfall.
+
+**Doku:** Der Rückweg auf den Stand vor 018 steht jetzt mit seinen Folgen in der README (festgehaltene Ausfälle
+werden von den älteren Fassungen nicht gelesen, das ältere `lzs_aufraeumen` hält keine Markierungen fest). Zu den
+Testzahlen: Das Projekt-Paket und der Stand auf GitHub haben je eine Testdatei, die der andere nicht hat
+(`test_831_pg.py` nur im Projekt, `test_pg_tls_0144.py` nur auf GitHub) – daher nennen Prüfbericht und
+Release-Notiz verschiedene Zahlen (0.1.50: 624 und 623).
+
+**Warum der Zufallstest das nicht gefunden hatte – und was er jetzt kann:** Er lieferte nie einen Eintrag vor einen
+schon gelieferten späteren derselben Entität, schaltete nie „Rohdaten behalten“ ein und erzeugte nie gültigen Wert
+und Markierung im selben Zeitpunkt. Neu in `tests_extern/zufall`: `--nachzuegler` (einzelne Einträge kommen Stunden
+bis 6,5 Tage später an, gezielt auch die Rückkehr aus einem langen Ausfall), `--roh-behalten` (die Rohansicht dieser
+Entitäten wird über die ganze Laufzeit geprüft), `--gleichstand` erzeugt zusätzlich Wert und Markierung in derselben
+Mikrosekunde, `--sql-aus ORDNER` (Gegenprobe gegen einen älteren Stand der Skripte; mit `--umstieg` wird mitten im
+Lauf das 018 des Projekts erneut eingespielt – der Weg von 0.1.50 auf 0.1.51). Die Gegenrechnung kennt die Regel
+„gültiger Eintrag vor Markierung“ und vergleicht an jedem Prüfpunkt auch die Tabelle `ausfall_marke` mit der
+Wahrheit (jeder Ausfall genau einmal, mit dem richtigen Ende – die Zufallsabfragen allein treffen einen falschen
+Eintrag zu selten). Drei neue gezielte Fälle (`nachzuegler`, `behalten_doppelt`, `marke_gleichstand`).
+
+**Zufallstest, zwei volle Runden:** Zweite Runde auf dem Endstand: **37 Läufe, 1.542 simulierte Tage,
+11.977.576 Rohzeilen, 420 Prüfpunkte, 12.267.920 Einzelvergleiche, 52.458 Abfragen – keine Abweichung**,
+darunter 12 Läufe mit Nachzüglern (212 verspätete Einträge), 8 mit „Rohdaten behalten“ und
+5 mit Umstieg mitten im Lauf (davon 2 vom 018 aus 0.1.50 auf das korrigierte). Erste Runde:
+37 Läufe, 1.542 simulierte Tage, 12.574.563 Einzelvergleiche, eine Abweichung in einem Lauf – Ursache im neuen Erzeuger, nicht am Server: Er hatte einen gültigen Wert mitten in einen Ausfall gelegt, den die Fehler-Entität weiter meldet; die Integration liefert so etwas nicht (jetzt unter „Bekannte Grenzen“ in der README). Erzeuger korrigiert, die vier betroffenen Läufe wiederholt: sauber. Gegenprobe gegen
+das 018 aus 0.1.50: Die gezielten Fälle laufen 13 von 13 richtig, gegen das alte 018 10 von 13 (genau die drei neuen
+schlagen fehl). Von 12 Zufallsläufen erwischen 3 den alten Stand – jeder der drei Fehler in je einem Lauf;
+so schmale Fälle treffen Zufallsläufe selten, verlässlich prüfen sie die gezielten Fälle und der Selbsttest. 54.670 der Vergleiche in der zweiten Runde
+sind wie in 0.1.50 gezählt statt streng verglichen (Zahlen-Gleichstand, dessen Rohzeilen gelöscht sind – siehe
+README, „Bekannte Grenzen“). Außerhalb der Auslegung (db-server 9,5 bis 12 Tage weg, ein Lauf):
+`lzs_aufraeumen` hält wie vorgesehen an und löscht nichts.
+
+- **Tests:** `sql/993_selbsttest_018.sql` mit den Tests 65–67 (in 980; mit dem 018 aus 0.1.50 schlagen genau diese drei
+  fehl, an fünf Stellen). `tests/test_018_pg.py`: zwei neue Tests – Gegenprobe mit den drei Funktionen im Stand 0.1.50
+  (`tests/018_fassungen_0150.sql`, nur für Tests) und der Weg von 0.1.50 auf 0.1.51 (018 erneut: „3 von 3“, alle
+  Fassungen wie frisch, 993 besteht). `997` kennt die drei neuen Fassungen und zeigt das 018 aus 0.1.50 als
+  „abweichend“.
+  Suite: 625 bestanden, 5 übersprungen (PostgreSQL 16, TimescaleDB 2.32.1) unter Home Assistant 2026.2 / Python 3.13 und
+  2026.10 / Python 3.14; ohne PostgreSQL 405 bestanden, 225 übersprungen. Selbsttest 980: sechsmal „BESTANDEN“.
+
 ## 0.1.50 – 2026-12-19 (SQL 018, Schema-Version 18; Integration kennt die neue Nummer, sonst unverändert)
 
 **Die drei Punkte, die der Zufallstest in 0.1.49 gefunden und offen gelassen hatte, sind jetzt geändert** (Claude,

@@ -7,6 +7,10 @@ und wird von hier gestellt. Die Simulation geht Schritt für Schritt durch simul
   * Zufallsdaten entstehen (Messwerte, Zähler, Texte; dicht, selten, auf Rastergrenzen, doppelte Zeitstempel),
     dazu Ausfälle (Fehler-Entität #f1g, wahlweise NULL-Markierung), Zeiten ohne Home Assistant (keine
     Lebenszeichen) und Zeiten ohne db-server (alles kommt verspätet in einem Stück, auch in komprimierte Chunks).
+  * Wahlweise (0.1.51): Nachzügler – einzelne Einträge kommen erst Stunden bis Tage später an, obwohl
+    spätere Einträge derselben Entität schon da sind (--nachzuegler, wie beim Import aus dem Recorder);
+    Entitäten mit „Rohdaten behalten“ (--roh-behalten); gültiger Eintrag und Markierung in derselben
+    Mikrosekunde (mit --gleichstand).
   * Die Jobs laufen wie auf dem Server geplant, nur von Hand: Verdichten 15/60/Tag, lzs_zeitmittel,
     lzs_aufraeumen, lzs_archiv_tag, lieferung_aufraeumen, Komprimierung.
   * An Prüfpunkten wird verglichen, was der Server liefert, mit dem, was aus der vollständigen Liste aller
@@ -37,7 +41,8 @@ import pruefung  # noqa: E402
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
 SCHEMA = "lzs_z"
-SQL = Path(__file__).resolve().parents[2] / "sql"
+PROJEKT_SQL = Path(__file__).resolve().parents[2] / "sql"
+SQL = PROJEKT_SQL                       # --sql-aus stellt das für die Gegenprobe auf einen älteren Stand um
 
 
 class Uhr:
@@ -88,8 +93,44 @@ def nachspielen(port: int, db: str, nach: int) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------ Zufallsdaten
+def nachzuegler_waehlen(rs: random.Random, welt: dict, t1: datetime) -> None:
+    """Nimmt Einträge aus dem Strom und liefert sie verspätet (welt["spaet"] = [(Lieferzeit, Eintrag)]), obwohl
+    spätere Einträge derselben Entität schon da sind – wie beim Import aus dem Recorder oder einer Nachlieferung.
+    Höchstens 6,5 Tage alt (der Import liefert Rohdaten bis 7 Tage zurück; die Stufen holen 9 Tage nach) und nur
+    zu Zeiten, in denen HA und db-server laufen."""
+    ev = welt["ereignisse"]
+
+    def frei(t):
+        return (t < t1 - timedelta(hours=3)
+                and not any(a - timedelta(hours=2) <= t < b for a, b in welt["db_aus"])
+                and not any(a - timedelta(hours=2) <= t < b for a, b in welt["ha_aus"]))
+
+    stellen = {}
+    for i, x in enumerate(ev):
+        stellen.setdefault((x[0], x[1]), []).append(i)
+    wahl = {}                                       # Index im Strom -> Lieferzeit
+    # Gezielt: Die Rückkehr aus einem langen Markierungs-Ausfall kommt erst an, wenn dessen Beginn schon (oder
+    # fast schon) gelöscht und der Ausfall mit dem nächsten gültigen Eintrag als Ende festgehalten ist.
+    for e in welt["ents"]:
+        if not e["marker"]:
+            continue
+        for a, b in e["ausfaelle"]:
+            if rs.random() < 0.6:
+                liefer = a + timedelta(days=10 + rs.uniform(0.3, 1.6))
+                kand = [i for i in stellen.get((b, e["name"]), []) if ev[i][2] is not None or ev[i][3] is not None]
+                if kand and b + timedelta(hours=1) < liefer <= b + timedelta(days=6.5) and frei(liefer):
+                    wahl[kand[0]] = liefer
+    # Zufällig: beliebige Einträge (Werte, Texte, Markierungen, Meldungen der Fehler-Entität)
+    for i in rs.sample(range(len(ev)), min(len(ev), rs.randint(5, 40))):
+        liefer = ev[i][0] + timedelta(seconds=rs.uniform(3600, 6.5 * 86400))
+        if i not in wahl and frei(liefer):
+            wahl[i] = liefer
+    welt["spaet"] = sorted(((t, ev[i]) for i, t in wahl.items()), key=lambda x: (x[0], x[1][0], x[1][1]))
+    welt["ereignisse"] = [x for i, x in enumerate(ev) if i not in wahl]
+
+
 def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichstand: bool = False,
-            ohne_marker: bool = False) -> dict:
+            ohne_marker: bool = False, nachzuegler: bool = False, roh_behalten: bool = False) -> dict:
     """Die ganze Wahrheit eines Laufs: Entitäten, Ereignisse, Ausfälle, Zeiten ohne HA und ohne db-server."""
     dauer = (t1 - t0).total_seconds()
 
@@ -187,9 +228,19 @@ def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichst
                 ereignisse.append((b, e["name"] + "#f1g", 0.0, None))
             if e["marker"]:
                 ereignisse.append((a, e["name"], None, None))
+                # 0.1.51, nur mit --gleichstand: gültiger Eintrag in derselben Mikrosekunde wie die Markierung
+                # (kann HA nicht liefern, ein eigener Import schon) – dann gilt der gültige Eintrag
+                if gleichstand and rng.random() < 0.3:
+                    ereignisse.append((a, e["name"], None, "idle") if typ == "text" else (a, e["name"], round(rng.uniform(0, 500), 3), None))
                 # Lücken-Modus „NULL“: jede weitere ungültige Meldung im Ausfall ist wieder eine Markierung
                 for _ in range(rng.choice([0, 0, 1, 3])):
-                    ereignisse.append((a + (b - a) * rng.uniform(0.05, 0.95), e["name"], None, None))
+                    tm = a + (b - a) * rng.uniform(0.05, 0.95)
+                    ereignisse.append((tm, e["name"], None, None))
+                    # Mitten im Ausfall nur ohne Fehler-Entität: Die Integration setzt die Fehler-Entität mit
+                    # jedem gültigen Wert zurück – ein gültiger Wert, während sie weiter einen Ausfall meldet,
+                    # kommt von ihr nicht (und ist eine bekannte Grenze, siehe README).
+                    if gleichstand and not e["fehler"] and rng.random() < 0.15:
+                        ereignisse.append((tm, e["name"], None, "idle") if typ == "text" else (tm, e["name"], round(rng.uniform(0, 500), 3), None))
             if typ == "text":
                 if gleichstand or b not in belegt:
                     ereignisse.append((b, e["name"], None, "on"))
@@ -200,8 +251,18 @@ def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichst
         for e in ents:
             e["marker"] = e["nur_marker"] = False
     ereignisse.sort(key=lambda x: (x[0], x[1]))
-    return {"ents": ents, "ereignisse": ereignisse, "ha_aus": ha_aus, "db_aus": db_aus,
+    welt = {"ents": ents, "ereignisse": ereignisse, "ha_aus": ha_aus, "db_aus": db_aus,
             "archiv": erzeuge_archiv(rng, ents, t0, dauer)}
+    if nachzuegler or roh_behalten:
+        # Eigener Zufallsstrom für die Zusätze (0.1.51): ohne sie bleibt der Lauf eines Seeds, wie er war
+        rs = random.Random(rng.getrandbits(64))
+        if roh_behalten:
+            # „Rohdaten behalten“ für einige Entitäten, bevorzugt solche mit Markierungen
+            wahl = [e["name"] for e in ents if rs.random() < (0.6 if e["marker"] else 0.25)]
+            welt["roh_behalten"] = wahl or [ents[0]["name"]]
+        if nachzuegler:
+            nachzuegler_waehlen(rs, welt, t1)
+    return welt
 
 
 def erzeuge_archiv(rng: random.Random, ents: list, t0: datetime, dauer: float) -> list:
@@ -324,7 +385,8 @@ class Lauf:
         if fehlt or sum(k.startswith("kompr_") for k in self.jobs) < 5:
             raise RuntimeError(f"Jobs nicht gefunden: {sorted(fehlt)} (vorhanden {sorted(self.jobs)})")
         self.welt = self.welt_fest or erzeuge(self.rng, self.t0, self.t1, a.lang, a.gleichstand,
-                                              getattr(a, "ohne_marker", False))
+                                              getattr(a, "ohne_marker", False), getattr(a, "nachzuegler", False),
+                                              getattr(a, "roh_behalten", False))
         self.ids = {}
         for e in self.welt["ents"]:
             self.ids[e["name"]] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, $2, $3)", e["name"], "W", e["art"]))["e_id"]
@@ -339,6 +401,14 @@ class Lauf:
         self.stau: list[tuple] = []
         self.archiv: dict = {}               # (e_id, stunde) -> (summe, anzahl, letzter, text): was im Archiv stehen muss
         self.archiv_offen = list(self.welt["archiv"])
+        # 0.1.51: Nachzügler (Lieferzeit, Eintrag) und Entitäten mit „Rohdaten behalten“
+        self.spaet = sorted(self.welt.get("spaet", []), key=lambda x: x[0])
+        self.behalten = set(self.welt.get("roh_behalten", []))
+        if self.behalten:
+            await self.con.execute("SELECT setze_roh_behalten($1::text[], true)", sorted(self.behalten))
+        self.zaehler["nachzuegler"] = 0
+        self.zaehler["behalten"] = len(self.behalten)
+        self.punkte = sorted(self.welt.get("punkte", []), key=lambda x: x[0])
 
     async def archiv_importe(self, jetzt: datetime) -> None:
         """Fällige Altdaten-Importe einspielen und mitschreiben, was der Server davon annehmen muss."""
@@ -371,6 +441,9 @@ class Lauf:
         while self.zeiger < len(ev) and ev[self.zeiger][0] < jetzt:
             neu.append(ev[self.zeiger])
             self.zeiger += 1
+        while self.spaet and self.spaet[0][0] < jetzt:      # Nachzügler: erst jetzt fällig, Zeitstempel von früher
+            neu.append(self.spaet.pop(0)[1])
+            self.zaehler["nachzuegler"] += 1
         self.stau.extend(neu)
         if self._in(jetzt, self.welt["db_aus"]):
             return
@@ -436,8 +509,15 @@ class Lauf:
 
     async def umstieg(self, jetzt: datetime) -> None:
         """Die fehlenden SQL-Skripte auf dem laufenden Schema nachspielen – wie auf einem Server, der schon Daten hat.
-        Zeitmittel, die bis hierhin gerechnet sind, stammen aus den alten Fassungen und bleiben, wie sie sind."""
-        da = nachspielen(self.a.port, self.db, self.a.sql_bis)
+        Zeitmittel, die bis hierhin gerechnet sind, stammen aus den alten Fassungen und bleiben, wie sie sind.
+        Mit --sql-aus (älterer Stand der Skripte) kommen ab hier die Skripte des Projekts: ohne --sql-bis wird 018
+        erneut eingespielt – so steigt eine Installation mit dem 018 aus 0.1.50 auf das korrigierte um."""
+        nach = self.a.sql_bis
+        if getattr(self.a, "sql_aus", None):
+            global SQL
+            SQL = PROJEKT_SQL
+            nach = min(nach, 17)
+        da = nachspielen(self.a.port, self.db, nach)
         if not da:
             raise RuntimeError("Umstieg ohne nachzuspielende Skripte (--sql-bis fehlt?)")
         for r in await self.con.fetch("SELECT id FROM _timescaledb_config.bgw_job WHERE id >= 1000"):
@@ -472,6 +552,10 @@ class Lauf:
                     await self.einschwingen()
                     await pruefung.pruefpunkt(self, jetzt)
                     self.zaehler["pruefpunkte"] += 1
+            # gezielte Fälle: eigene Prüfung mitten im Lauf (welt["punkte"] = [(Zeit, async Funktion(lauf))])
+            while self.punkte and self.punkte[0][0] <= jetzt and not self._in(jetzt, self.welt["db_aus"]):
+                await self.einschwingen()
+                await self.punkte.pop(0)[1](self)
             if self.a.fortschritt and n % (je_tag * 5) == 0:
                 Path(self.a.aus + ".stand").write_text(
                     f"Tag {n // je_tag}/{self.a.tage}, {self.zaehler}, {len(self.befunde)} Befunde, {int(time.time() - t_real)} s\n")
@@ -503,10 +587,21 @@ def main() -> None:
                    help="Tag (ab Start), an dem die Skripte nach --sql-bis auf dem laufenden Schema nachgespielt werden")
     p.add_argument("--ohne-marker", action="store_true", dest="ohne_marker",
                    help="keine Ausfall-Markierungen im Sensor (Lücken-Modus „verwerfen“)")
+    p.add_argument("--nachzuegler", action="store_true",
+                   help="einzelne Einträge kommen Stunden bis Tage verspätet an (wie beim Import aus dem Recorder)")
+    p.add_argument("--roh-behalten", action="store_true", dest="roh_behalten",
+                   help="einige Entitäten mit „Rohdaten behalten“; ihre Rohansicht wird über die ganze Laufzeit geprüft")
+    p.add_argument("--sql-aus", default=None, dest="sql_aus",
+                   help="SQL-Skripte aus diesem Ordner statt aus dem Projekt (Gegenprobe gegen einen älteren Stand)")
     p.add_argument("--aus", default="zufall.json")
     p.add_argument("--behalten", action="store_true", help="Datenbank nach dem Lauf nicht löschen")
     p.add_argument("--fortschritt", action="store_true")
     a = p.parse_args()
+    if a.sql_aus:
+        global SQL
+        SQL = Path(a.sql_aus).resolve()
+        if not (SQL / "018_markierungen.sql").exists() and a.sql_bis >= 18:
+            p.error(f"--sql-aus: in {SQL} fehlt 018_markierungen.sql")
     a.uhr = a.uhr or os.environ.get(f"LZS_ZUFALL_UHR_{a.port}")
     if not a.uhr:
         p.error(f"--uhr fehlt (oder die Umgebungsvariable LZS_ZUFALL_UHR_{a.port})")
@@ -519,6 +614,7 @@ def main() -> None:
         abbruch = f"{type(e).__name__}: {e}"
     erg = {"seed": a.seed, "start": a.start, "tage": a.tage, "schritt": a.schritt, "zone": a.zone, "lang": a.lang,
            "gleichstand": a.gleichstand, "sql_bis": a.sql_bis, "umstieg": a.umstieg, "ohne_marker": a.ohne_marker,
+           "nachzuegler": a.nachzuegler, "roh_behalten": a.roh_behalten, "sql_aus": a.sql_aus,
            "zaehler": l.zaehler, "abbruch": abbruch, "dauer_s": int(time.time() - t), "befunde": l.befunde}
     Path(a.aus).write_text(json.dumps(erg, indent=1, ensure_ascii=False, default=str))
     arten = {}

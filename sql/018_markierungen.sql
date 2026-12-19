@@ -8,6 +8,23 @@
 -- eingespielt (immer der Reihe nach), kommen deren Fassungen zurück – dann 018 als letztes noch
 -- einmal. 997_abgleich_skripte.sql zeigt den Fall als "abweichend".
 --
+-- 0.1.51 (19.12.2026): drei Korrekturen aus einer Gegenprüfung, in _marken_festschreiben, _luecken
+-- und werte (jeweils mit "0.1.51" markiert). Bestehende Installationen spielen 018 einfach erneut
+-- ein (Schema-Version bleibt 18, festgehaltene Ausfälle bleiben erhalten); die letzte Zeile der
+-- Ausgabe muss "3 von 3 Funktionen auf dem Stand 0.1.51" lauten. Danach 997 neu.
+--   a) Ein gültiger Wert, der verspätet ankommt (Nachlieferung, Import) und vor dem schon
+--      festgehaltenen Ende eines Ausfalls liegt, zieht dieses Ende jetzt vor. Vorher blieb das
+--      Ende stehen: Nach dem Löschen der Rohdaten des Nachzüglers zeigte werte() die Raster ohne
+--      eigenen Eintrag bis zum alten Ende als "ausfall" statt als "unveraendert".
+--   b) werte(..., 'roh') gab die Markierung einer Entität mit "Rohdaten behalten" doppelt aus
+--      (die behaltene Zeile und noch einmal den Beginn des festgehaltenen Ausfalls).
+--   c) Gültiger Eintrag und Markierung einer Entität in derselben Mikrosekunde (kann Home
+--      Assistant nicht liefern, ein eigener Import schon): _luecken() meldete einen Ausfall,
+--      alle anderen Stellen (Zeitmittel, letzter Wert, Festhalten) werteten den gültigen Eintrag –
+--      der Ausfall verschwand dadurch mit dem Löschen der Rohdaten. Jetzt gilt überall der
+--      gültige Eintrag. Meldet die Fehler-Entität zur selben Zeit einen Ausfall, gewinnt
+--      weiterhin der Ausfall.
+--
 -- Die drei Punkte, die der Zufallstest vom 19.12.2026 gefunden und 017 offen gelassen hatte:
 --
 -- 1. Ausfall-Markierungen überleben die Rohdaten (neue Tabelle ausfall_marke).
@@ -82,13 +99,20 @@ BEGIN
     END IF;
     -- 1. Offene Ausfälle schließen: der nächste gültige Eintrag nach dem Beginn. Er liegt noch in
     --    den Rohdaten, weil dieser Lauf vor jedem Löschen kommt (Rohdaten bleiben 10 Tage).
+    --    0.1.51: Auch ein schon festgehaltenes Ende wird vorgezogen, wenn inzwischen ein gültiger
+    --    Eintrag mit früherem Zeitstempel nachgeliefert wurde (Nachlieferung, Import). Nur
+    --    Ausfälle, deren Ende noch in den Rohdaten liegt – ältere kann nichts mehr treffen.
     UPDATE ausfall_marke a
     SET ende = x.zeit
     FROM (SELECT o.entitaet_id, o.beginn,
                  (SELECT min(m.zeit) FROM messung m
                   WHERE m.entitaet_id = o.entitaet_id AND m.zeit > o.beginn
+                    AND (o.ende IS NULL OR m.zeit < o.ende)
                     AND (m.wert_num IS NOT NULL OR m.wert_text IS NOT NULL)) AS zeit
-          FROM ausfall_marke o WHERE o.ende IS NULL) x
+          FROM ausfall_marke o
+          WHERE o.ende IS NULL
+             OR o.ende > coalesce((SELECT e.wert::timestamptz FROM einstellung e
+                                   WHERE e.name = 'roh_geloescht_bis'), '-infinity'::timestamptz)) x
     WHERE a.entitaet_id = x.entitaet_id AND a.beginn = x.beginn AND x.zeit IS NOT NULL;
 
     -- 2. Neue Ausfälle aus den Rohzeilen vor p_bis. Nur Entitäten, die dort überhaupt eine
@@ -383,9 +407,17 @@ AS $$
         WHERE r.zeit >= p_von AND r.zeit < p_bis AND r.wert_num IS NOT NULL
         UNION ALL
         -- Ausfall-Markierungen in den Rohdaten (Lücken-Modus null/übergang)
+        -- 0.1.51: Steht zum selben Zeitpunkt auch ein gültiger Eintrag der Entität, gilt der
+        -- gültige (wie beim Zeitmittel, bei letzter_wert und in _marken_festschreiben) – die
+        -- Markierung zählt dann nicht. Vorher meldete nur diese Funktion dafür einen Ausfall,
+        -- und der verschwand mit dem Löschen der Rohdaten.
         SELECT m.zeit, (m.wert_num IS NULL AND m.wert_text IS NULL)
         FROM messung m
         WHERE m.entitaet_id = p_id AND m.zeit >= p_von AND m.zeit < p_bis
+          AND NOT (m.wert_num IS NULL AND m.wert_text IS NULL
+                   AND EXISTS (SELECT 1 FROM messung m3
+                               WHERE m3.entitaet_id = p_id AND m3.zeit = m.zeit
+                                 AND (m3.wert_num IS NOT NULL OR m3.wert_text IS NOT NULL)))
         UNION ALL
         -- 018: festgehaltene Markierungs-Ausfälle (ihre Rohzeilen sind gelöscht): Beginn und Ende
         SELECT a.beginn, true FROM ausfall_marke a
@@ -405,10 +437,11 @@ AS $$
              WHERE r.zeit < p_von AND r.wert_num IS NOT NULL
              ORDER BY r.zeit DESC, (r.wert_num > 0) DESC LIMIT 1)
             UNION ALL
+            -- 0.1.51: am jüngsten Zeitpunkt zuerst der gültige Eintrag (ASC: gültig vor Markierung)
             (SELECT m.zeit, (m.wert_num IS NULL AND m.wert_text IS NULL)
              FROM messung m
              WHERE m.entitaet_id = p_id AND m.zeit < p_von
-             ORDER BY m.zeit DESC, (m.wert_num IS NULL AND m.wert_text IS NULL) DESC LIMIT 1)
+             ORDER BY m.zeit DESC, (m.wert_num IS NULL AND m.wert_text IS NULL) ASC LIMIT 1)
             UNION ALL
             (SELECT a.beginn, true FROM ausfall_marke a
              WHERE a.entitaet_id = p_id AND a.beginn < p_von
@@ -418,7 +451,9 @@ AS $$
              WHERE a.entitaet_id = p_id AND a.ende < p_von
              ORDER BY a.ende DESC LIMIT 1)
          ) v ORDER BY v.zeit DESC, v.aus DESC LIMIT 1)
-        -- Vorrangregel: mehrere Meldungen zum selben Zeitpunkt -> Ausfall gewinnt
+        -- Vorrangregel: mehrere Meldungen zum selben Zeitpunkt -> Ausfall gewinnt (zwischen den
+        -- Quellen: Fehler-Entität, Markierung, festgehaltener Ausfall; innerhalb der eigenen
+        -- Rohzeilen der Entität gilt seit 0.1.51 der gültige Eintrag, siehe oben)
     ), w AS (
         SELECT zeit, aus, lag(aus) OVER (ORDER BY zeit, aus) AS vorher FROM ev
     ), wechsel AS (
@@ -528,7 +563,11 @@ BEGIN
                 WHERE l.beginn < p_bis
                   AND NOT EXISTS (SELECT 1 FROM messung m2
                                   WHERE m2.entitaet_id = v_id AND m2.zeit = greatest(l.beginn, p_von)
-                                    AND m2.wert_num IS NULL AND m2.wert_text IS NULL);
+                                    AND m2.wert_num IS NULL AND m2.wert_text IS NULL)
+                  -- 0.1.51: auch eine behaltene Markierung steht schon da (siehe Rohpfad unten)
+                  AND NOT EXISTS (SELECT 1 FROM roh_behalten rb2
+                                  WHERE rb2.entitaet_id = v_id AND rb2.zeit = greatest(l.beginn, p_von)
+                                    AND rb2.wert_num IS NULL AND rb2.wert_text IS NULL);
             END IF;
             IF v_n <= p_max_punkte THEN
                 v_stufe := 'roh';
@@ -576,6 +615,12 @@ BEGIN
                   AND NOT EXISTS (SELECT 1 FROM messung m2
                                   WHERE m2.entitaet_id = v_id AND m2.zeit = greatest(l.beginn, p_von)
                                     AND m2.wert_num IS NULL AND m2.wert_text IS NULL)
+                  -- 0.1.51: Die Markierung einer Entität mit "Rohdaten behalten" steht nach dem
+                  -- Löschen der Rohdaten in roh_behalten UND als festgehaltener Ausfall in
+                  -- ausfall_marke – sie kam doppelt. Eine behaltene Markierung steht auch schon da.
+                  AND NOT EXISTS (SELECT 1 FROM roh_behalten rb2
+                                  WHERE rb2.entitaet_id = v_id AND rb2.zeit = greatest(l.beginn, p_von)
+                                    AND rb2.wert_num IS NULL AND rb2.wert_text IS NULL)
             ) x
             ORDER BY x.zeit, x.rang;
         RETURN;
@@ -776,3 +821,10 @@ END $$;
 COMMIT;
 
 SELECT version, skript, eingespielt FROM schema_version ORDER BY version DESC LIMIT 1;
+-- 0.1.51: Beim erneuten Einspielen bleibt die Zeile oben, wie sie war. Ob die drei korrigierten
+-- Funktionen jetzt die neuen sind, zeigt diese Zeile (erwartet: 3 von 3).
+SELECT count(*) || ' von 3 Funktionen auf dem Stand 0.1.51' AS stand
+FROM pg_proc p
+WHERE p.pronamespace = current_schema()::regnamespace
+  AND p.proname IN ('_marken_festschreiben', '_luecken', 'werte')
+  AND p.prosrc LIKE '%0.1.51%';

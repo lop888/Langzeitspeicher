@@ -2,7 +2,9 @@
 --   sudo -u postgres psql -d homeassistant -v schema=lzs_test -f 997_abgleich_skripte.sql
 --
 -- NUR LESEN. Vergleicht den Text jeder Funktion/Prozedur (md5 von prosrc) mit der
--- jeweils letzten Fassung in 001–018 und den Board-Skripten 842–845 (Stand 0.1.50, 19.12.2026: lzs_aufraeumen,
+-- jeweils letzten Fassung in 001–018 und den Board-Skripten 842–845 (Stand 0.1.51, 19.12.2026: _marken_festschreiben,
+-- _luecken und werte aus dem korrigierten 018 – wer 018 aus 0.1.50 eingespielt hat, sieht diese drei als
+-- "abweichend", bis 018 erneut eingespielt ist; 0.1.50: lzs_aufraeumen,
 -- _lzs_pruefen_und_grenze, _zeitmittel_rechnen, _luecken und werte aus 018, dazu _marken_festschreiben – nach einem erneuten
 -- Einspielen älterer Skripte 017 und 018 als letzte noch einmal; 0.1.49: werte, _luecken und _zeitmittel_rechnen aus 017; 0.1.47: lzs_archiv_tag aus
 -- 016 übernimmt die Merker vor dem Nachrechnen – 016 erneut einspielen; 0.1.45: Import-Funktionen aus 016 neu; 0.1.44: _luecken und lieferung_aufraeumen aus 015, dazu _luecken_festschreiben; 012 ohne
@@ -44,7 +46,7 @@ WITH soll(name, md5, skript) AS (VALUES
     ('groessen', 'b45b2687f547aedf69e6a662338ad285', '003_abfrage.sql'),
     ('lieferung_aufraeumen', '44625b4bbbbb4b61e038265fa9465d2e', '015_luecken_schnell.sql'),
     ('_luecken_festschreiben', '3ae19af153a667992ec48e8a9746abe0', '015_luecken_schnell.sql'),
-    ('_marken_festschreiben', '27271d5ae4e548f88b8d44ad3fe42f11', '018_markierungen.sql'),
+    ('_marken_festschreiben', '1ca4c02ff4daafe7498feae6abc1ed0b', '018_markierungen.sql'),
     ('import_grenzen', 'f705e95a992bf9f85837c19ef36bc208', '016_import.sql'),
     ('archiv_importieren', '070099c24006786d9b4057cbed0f68d2', '016_import.sql'),
     ('import_bestand', '4e1964afb1b1151f4d70247fcfbe9fe1', '016_import.sql'),
@@ -58,8 +60,8 @@ WITH soll(name, md5, skript) AS (VALUES
     ('start_neu', 'b7684aba8197ab7225507f2bb74a8a67', '002_stufen.sql'),
     ('stufe_wasserstand', 'a1715f1e6caee70067a0ec2a54e95fca', '006_aufraeumen_sicher.sql'),
     ('tag_ende', '3efa76938006bf31f263050f4b13052b', '006_aufraeumen_sicher.sql'),
-    ('werte', '5df669821d9d1b6c80fc6acbd4b12e6e', '018_markierungen.sql'),
-    ('_luecken', 'bd7da5f9860abe72fa6ffebade64e823', '018_markierungen.sql'),
+    ('werte', '4b9337bbb048753deaab3c899f51a73f', '018_markierungen.sql'),
+    ('_luecken', 'ab5d325f6ba78acd2a004884d49223f0', '018_markierungen.sql'),
     ('zeitmittel_neu_ab', '5dc9ec71bc9b94a2dc93d6b135cbeec9', '009_zeitmittel.sql')
 ), ist AS (
     SELECT p.proname AS name, md5(p.prosrc) AS md5, count(*) OVER (PARTITION BY p.proname) AS anzahl
@@ -78,7 +80,7 @@ ORDER BY (CASE WHEN i.md5 = s.md5 THEN 1 ELSE 0 END), 1;
 \echo
 \echo 'Zusammenfassung:'
 WITH soll(name, md5) AS (VALUES
-('_attribute_aufraeumen','b29831074eeed4664765624b579488d4'),('_fehler_entitaet_vorgaben','b420499a3845b0a57e08a0d20a4e70e1'),('ausfaelle','12845f046088e5d9eeb0dc382f336cc1'),('_ausfaelle_alle','69d55db48680e2228a45d38f649352ec'),('_fehler_ausgenommen','7587595e12d97dc1c0008a5c967ce569'),('fehler_board','f8f78d21366db3148f3ca6f80da4bceb'),('fehler_board_live','10cc3c693c9fe285c76a156917ec605a'),('fehler_board_rechnen','55ad8e52c8a214bd470c822fe53c97e0'),('fehler_ausnahmen_lesen','60118387e8f0830d05967973f06b131b'),('setze_fehler_ausnahmen','f111536cde17c5d6711db0b7f09c1884'),('ausfall_rangliste','19c7e93e7cb31b76b2d69e320be46ccf'),('_lzs_pruefen_und_grenze','f16da3f93792c2805ab4d9838e44bc5d'),('_roh_behalten_begrenzen','7a7271acbb9bd617f38d55e1b41d7d01'),('_roh_behalten_max_zeilen','a564745d6e19c1f0058340ffb6b97886'),('_roh_behalten_sichern','98dca1e164ea841fe055b65780a0ec67'),('_stufe_tabelle','503309b84580b984080368ac1d46c385'),('_zeitmittel_rechnen','51ea4f9e3235be6399f6d4183026ddee'),('_zm_ende','1d9619d47312d32cca53bcd86a96ce63'),('_zm_raster','5461d100368c1b45ba14701922cccf12'),('entitaet_nummer','171e9e5070db4f4ad898a7bcf6a20296'),('groessen','b45b2687f547aedf69e6a662338ad285'),('lieferung_aufraeumen','44625b4bbbbb4b61e038265fa9465d2e'),('_luecken_festschreiben','3ae19af153a667992ec48e8a9746abe0'),('_marken_festschreiben','27271d5ae4e548f88b8d44ad3fe42f11'),('import_grenzen','f705e95a992bf9f85837c19ef36bc208'),('archiv_importieren','070099c24006786d9b4057cbed0f68d2'),('import_bestand','4e1964afb1b1151f4d70247fcfbe9fe1'),('lzs_archiv_tag','0f3bcfd3bd737df181bc4eef6de1de71'),('lzs_aufraeumen','eaa531053689728dc001805396348a7a'),('lzs_zeitmittel','47d00c09f07e6f8f3c16077d1d13b580'),('register_attribut','40d8f2108ba728d00f723cd569b41b0d'),('register_entitaet','9aa9f60fcf7faa0b90db978c3ff19e0f'),('setze_art','a338fa10eaf274405ce3764d70189c6c'),('setze_roh_behalten','4a326d8cd5501eae738ef8d60b2a2c2b'),('start_neu','b7684aba8197ab7225507f2bb74a8a67'),('stufe_wasserstand','a1715f1e6caee70067a0ec2a54e95fca'),('tag_ende','3efa76938006bf31f263050f4b13052b'),('werte','5df669821d9d1b6c80fc6acbd4b12e6e'),('_luecken','bd7da5f9860abe72fa6ffebade64e823'),('zeitmittel_neu_ab','5dc9ec71bc9b94a2dc93d6b135cbeec9')
+('_attribute_aufraeumen','b29831074eeed4664765624b579488d4'),('_fehler_entitaet_vorgaben','b420499a3845b0a57e08a0d20a4e70e1'),('ausfaelle','12845f046088e5d9eeb0dc382f336cc1'),('_ausfaelle_alle','69d55db48680e2228a45d38f649352ec'),('_fehler_ausgenommen','7587595e12d97dc1c0008a5c967ce569'),('fehler_board','f8f78d21366db3148f3ca6f80da4bceb'),('fehler_board_live','10cc3c693c9fe285c76a156917ec605a'),('fehler_board_rechnen','55ad8e52c8a214bd470c822fe53c97e0'),('fehler_ausnahmen_lesen','60118387e8f0830d05967973f06b131b'),('setze_fehler_ausnahmen','f111536cde17c5d6711db0b7f09c1884'),('ausfall_rangliste','19c7e93e7cb31b76b2d69e320be46ccf'),('_lzs_pruefen_und_grenze','f16da3f93792c2805ab4d9838e44bc5d'),('_roh_behalten_begrenzen','7a7271acbb9bd617f38d55e1b41d7d01'),('_roh_behalten_max_zeilen','a564745d6e19c1f0058340ffb6b97886'),('_roh_behalten_sichern','98dca1e164ea841fe055b65780a0ec67'),('_stufe_tabelle','503309b84580b984080368ac1d46c385'),('_zeitmittel_rechnen','51ea4f9e3235be6399f6d4183026ddee'),('_zm_ende','1d9619d47312d32cca53bcd86a96ce63'),('_zm_raster','5461d100368c1b45ba14701922cccf12'),('entitaet_nummer','171e9e5070db4f4ad898a7bcf6a20296'),('groessen','b45b2687f547aedf69e6a662338ad285'),('lieferung_aufraeumen','44625b4bbbbb4b61e038265fa9465d2e'),('_luecken_festschreiben','3ae19af153a667992ec48e8a9746abe0'),('_marken_festschreiben','1ca4c02ff4daafe7498feae6abc1ed0b'),('import_grenzen','f705e95a992bf9f85837c19ef36bc208'),('archiv_importieren','070099c24006786d9b4057cbed0f68d2'),('import_bestand','4e1964afb1b1151f4d70247fcfbe9fe1'),('lzs_archiv_tag','0f3bcfd3bd737df181bc4eef6de1de71'),('lzs_aufraeumen','eaa531053689728dc001805396348a7a'),('lzs_zeitmittel','47d00c09f07e6f8f3c16077d1d13b580'),('register_attribut','40d8f2108ba728d00f723cd569b41b0d'),('register_entitaet','9aa9f60fcf7faa0b90db978c3ff19e0f'),('setze_art','a338fa10eaf274405ce3764d70189c6c'),('setze_roh_behalten','4a326d8cd5501eae738ef8d60b2a2c2b'),('start_neu','b7684aba8197ab7225507f2bb74a8a67'),('stufe_wasserstand','a1715f1e6caee70067a0ec2a54e95fca'),('tag_ende','3efa76938006bf31f263050f4b13052b'),('werte','4b9337bbb048753deaab3c899f51a73f'),('_luecken','ab5d325f6ba78acd2a004884d49223f0'),('zeitmittel_neu_ab','5dc9ec71bc9b94a2dc93d6b135cbeec9')
 ), ist AS (
     SELECT p.proname AS name, md5(p.prosrc) AS md5 FROM pg_proc p
     WHERE p.pronamespace = current_setting('lzs.ziel')::regnamespace

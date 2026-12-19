@@ -149,6 +149,10 @@ z. B.:
 host  homeassistant  lzs_writer  192.168.1.0/24  scram-sha-256
 ```
 
+Wer `018` schon mit 0.1.50 eingespielt hat, spielt es mit 0.1.51 noch einmal ein (drei Korrekturen, die
+Schema-Version bleibt 18, festgehaltene Ausfälle bleiben erhalten). Die letzte Zeile der Ausgabe lautet dann
+`3 von 3 Funktionen auf dem Stand 0.1.51`.
+
 Optional (empfohlen): Ausfall-Liste und Board-Funktionen `842`–`845`, Job-Wächter `860`.
 Index-Gedächtnis (optional, eigene DB): `logbuch_001_einrichten.sql`, danach
 `logbuch_002_ereignis_id.sql` (doppelsicheres Schreiben ab 0.1.40).
@@ -491,6 +495,21 @@ Version und Beta parallel in derselben HA-Instanz.
   zählt den Wert von vor dem Ausfall bei der Rückkehr nicht mit. Das gilt für Ausfälle, deren Rohdaten beim Einspielen
   von 018 noch da sind, und alle späteren. Ältere bleiben, wie sie waren: Lag in der Stunde der Markierung noch ein
   gültiger Wert, gilt der alte Wert dort bis zur Rückkehr weiter (`unveraendert`, im Zeitmittel mitgezählt).
+  Festgehalten wird ein Ausfall mit dem nächsten gültigen Eintrag als Ende; kommt später ein gültiger Eintrag mit
+  früherem Zeitstempel nach (Nachlieferung, Import), zieht der nächste Lauf von `lzs_aufraeumen` das Ende dorthin vor
+  (ab 0.1.51). Stehen ein gültiger Eintrag und eine Markierung in derselben Mikrosekunde (kann Home Assistant nicht
+  liefern, ein eigener Import schon), gilt überall der gültige Eintrag; meldet die Fehler-Entität zur selben Zeit
+  einen Ausfall, gilt der Ausfall.
+- Die Integration setzt die Fehler-Entität mit jedem gültigen Wert zurück. Liefert eine andere Quelle (ein eigener
+  Import) einen gültigen Wert, während die Fehler-Entität weiter einen Ausfall meldet, endet der Ausfall in `werte()`
+  an diesem Wert nur, solange dessen Rohzeile da ist (10 Tage); danach gilt wieder die Fehler-Entität bis zu ihrer
+  nächsten Meldung (Raster ohne eigenen Eintrag zeigen dann `ausfall` statt `unveraendert`).
+- **Zurück auf den Stand vor 018** geht, indem man `005` bis `016` (für den Stand 0.1.49: bis `017`) der Reihe nach
+  noch einmal einspielt; Schema-Nummer 18 und die Tabelle `ausfall_marke` bleiben stehen. Die älteren Fassungen lesen
+  `ausfall_marke` nicht: Schon festgehaltene Ausfälle erscheinen dann wieder wie vor 018 (`unveraendert` oder
+  `keine_daten` statt `ausfall`), und das ältere `lzs_aufraeumen` hält nichts mehr fest – Markierungen, die in dieser
+  Zeit aus den Rohdaten gelöscht werden, sind endgültig weg. Mit 018 sind die vorher festgehaltenen wieder sichtbar.
+  Im Modus „verwerfen“ (Standard) gibt es keine Markierungen; dort hat der Rückweg keine dieser Folgen.
 - `ltss_kompat` kennt keinen Status: Steht in einem Raster nur eine Ausfall-Markierung, war der Sensor zu Beginn des
   Rasters aber noch gültig, zeigt die Sicht das Zeitmittel dieses Anfangs; `werte()` meldet für dasselbe Raster
   `ausfall` ohne Wert.
