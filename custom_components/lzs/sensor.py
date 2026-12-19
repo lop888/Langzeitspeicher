@@ -130,6 +130,7 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
             "fehler_geschrieben": s.stats["fehler_geschrieben"],
             "fehler_geschlossen_start": s.stats["fehler_geschlossen_start"],
             "ausfall_nach_startsperre": s.stats["ausfall_nach_startsperre"],
+            "fehler_nachgetragen": s.stats["fehler_nachgetragen"],
             "fehler_ausnahmen_db": s.stats["fehler_ausnahmen_db"],
         },
     ),

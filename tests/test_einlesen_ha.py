@@ -576,6 +576,80 @@ async def test_fortsetzen_erst_nach_dem_start(recorder_mock, hass: HomeAssistant
     assert ein.stand["zustand"] == "fertig" and ein.plan["zaehler"]["fenster"] > 0
 
 
+async def _wartender_import(hass, db):
+    """Unterbrochener Import, der beim Neustart auf den Start von HA wartet."""
+    from homeassistant.core import CoreState
+    from custom_components.lzs.einlesen import angaben_pruefen
+
+    t0 = _basis()
+    for i in range(3):
+        _setze(hass, "sensor.s", str(i), t0 + i * H)
+    await async_wait_recording_done(hass)
+    entry = await _einrichten(hass, db)
+    ein = entry.runtime_data.einleser
+    plan = await ein.planen(angaben_pruefen({"zeitraum": "von_bis", "von": t0, "bis": t0 + 3 * H,
+                                             "filter": "nur_auswahl", "auswahl": ["sensor.s"]}))
+    plan.update(stand={"zone": 0, "teil": 0, "ab": None, "gruppe": 0}, zustand="laeuft",
+                zaehler={k: 0 for k in ("roh_zeilen", "fehler_zeilen", "archiv_stunden", "schon_da", "archiv_schon_da",
+                                        "verworfen_datenfehler", "verworfen_ungueltig", "gesperrt", "nur_attribute",
+                                        "zu_alt_uebersprungen", "fenster", "verworfen_start", "nachgeholt")})
+    await ein._store.async_save(plan)
+    hass.set_state(CoreState.starting)
+    return ein
+
+
+async def test_fortsetzen_nach_dem_start_im_asyncio_debugmodus(recorder_mock, hass: HomeAssistant, db: ImportDB) -> None:
+    """0.1.48: Das Warten auf den Start von HA wird in der Ereignisschleife beendet, nicht aus einem Thread.
+
+    Vorher: async_at_started(hass, lambda ...) – ein Lambda führt HA in einem Arbeits-Thread aus, und
+    asyncio.Event.set() ist dort nicht zulässig. Meist ging es gut. Im asyncio-Debugmodus (HA mit
+    debug: true; Testumgebung ab HA 2026.10) brach es mit "Non-thread-safe operation" ab: Der fortgesetzte
+    Import blieb für immer auf "wartet: Home Assistant startet noch" stehen und ließ sich auch nicht
+    mehr abbrechen (Entladen und Beenden von HA warteten auf ihn).
+    Gegenprobe: das Lambda zurückbauen – die Prüfung auf @callback schlägt fehl.
+    """
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+    from homeassistant.core import CoreState, is_callback
+    from homeassistant.helpers.start import async_at_started
+
+    ein = await _wartender_import(hass, db)
+    with patch("custom_components.lzs.einlesen.async_at_started", wraps=async_at_started) as angemeldet:
+        await ein.fortsetzen()
+        await asyncio.sleep(0.2)
+    assert ein.laeuft and ein.stand["zustand"] == "wartet"
+    funktion = angemeldet.call_args[0][1]
+    if not (is_callback(funktion) or asyncio.iscoroutinefunction(funktion)):
+        await ein.abbrechen()
+        hass.set_state(CoreState.running)
+        raise AssertionError("Die Funktion für den Start von HA liefe in einem Arbeits-Thread (kein @callback)")
+    war = hass.loop.get_debug()
+    hass.loop.set_debug(True)
+    try:
+        hass.set_state(CoreState.running)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await asyncio.wait_for(ein._task, timeout=20)
+    finally:
+        hass.loop.set_debug(war)
+    assert ein.stand["zustand"] == "fertig" and ein.plan["zaehler"]["fenster"] > 0
+
+
+async def test_abbruch_waehrend_des_wartens_auf_den_start_meldet_ab(recorder_mock, hass: HomeAssistant,
+                                                                    db: ImportDB) -> None:
+    """0.1.48: Wird der wartende Import abgebrochen, bleibt kein Zuhörer für den Start von HA zurück."""
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+    from homeassistant.core import CoreState
+
+    ein = await _wartender_import(hass, db)
+    vorher = hass.bus.async_listeners().get(EVENT_HOMEASSISTANT_STARTED, 0)
+    await ein.fortsetzen()
+    await asyncio.sleep(0.1)
+    assert hass.bus.async_listeners().get(EVENT_HOMEASSISTANT_STARTED, 0) == vorher + 1
+    assert await ein.abbrechen()
+    assert hass.bus.async_listeners().get(EVENT_HOMEASSISTANT_STARTED, 0) == vorher
+    assert ein.stand["zustand"] == "abgebrochen"
+    hass.set_state(CoreState.running)
+
+
 async def test_beta_nur_mit_test_label(recorder_mock, hass: HomeAssistant, db: ImportDB) -> None:
     """Im Beta-Kanal (Modus nur_label) nimmt der Filter "regeln" nur Entitäten mit dem Test-Label."""
     from homeassistant.helpers import entity_registry as er, label_registry as lr
@@ -672,6 +746,12 @@ async def test_offener_ausfall_am_importende(recorder_mock, hass: HomeAssistant,
     await async_wait_recording_done(hass)
     entry = await _einrichten(hass, db, fehler_entitaeten=True)
     s = entry.runtime_data.schreiber
+    # 0.1.48: Das Ende der Startsperre (Timer mit 0 s) läuft ab HA 2026.10 erst einen Schleifendurchlauf
+    # später – abwarten, sonst schreibt es den hier verworfenen Eintrag danach noch einmal
+    for _ in range(200):
+        if s._sperre_vorbei is not None:
+            break
+        await asyncio.sleep(0.01)
     # Der Betrieb kennt den Ausfall von sensor.weg nicht (z. B. damals nicht gespeichert); seinen
     # Startbestand-Eintrag vom Einrichten verwerfen
     s.fehler.vergessen("sensor.weg")

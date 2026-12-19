@@ -2,6 +2,55 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.48 – 2026-12-19 (nur Integration, kein neues SQL; Schema-Version bleibt 16)
+
+Prüfung 18./19.12.2026 (Claude, Stand 0.1.47), zwei volle Runden. Neu in dieser Prüfung: ein **Ende-zu-Ende-Dauerlauf**
+(echtes Home Assistant, echte Integration, echtes PostgreSQL 16 mit TimescaleDB 2.32.1 und dem vollen Schema; zufällige
+Zustände, Netzstörungen über ein Zwischenstück – Port zu, Verbindung hart beendet, Verbindung hängt –, Neuladen,
+Zeitsprünge; am Ende muss jeder Wert genau einmal in der DB stehen) und die Testsuite zusätzlich unter
+**Home Assistant 2026.10 mit Python 3.14**. Beides hat Fehler gezeigt, die das Lesen des Codes nicht gefunden hatte.
+
+- **Beenden bei hängendem db-server verlor Werte (Integration):** Für eine Lieferung nimmt lzs die Zeilen aus dem Puffer
+  und lässt den db-server neue Entitäten und Attributsätze nummerieren. Antwortete der in diesem Moment nicht mehr
+  (Verbindung hängt, ohne abzureißen) und wurde HA beendet oder die Integration neu geladen, wartete das Beenden 15 s
+  und sicherte dann Puffer und offene Lieferung – die Zeilen dieses einen Takts standen in keinem von beiden und waren
+  weg (alles seit dem letzten Versiegeln, also bis zu etwa einer Minute an Werten). Im Dauerlauf: 47 fehlende Werte in
+  5 von 80 Läufen. Jetzt gehören diese Zeilen zur Sicherung; meldet sich der db-server nach der Sicherung doch noch, sendet der
+  alte Takt nicht mehr (sonst kämen sie nach dem Neustart ein zweites Mal).
+- **Laufender Ausfall nach einem Start ohne db-server fehlte (Integration):** Startet HA, während der db-server nicht
+  erreichbar ist, weiß lzs noch nicht, ob er Fehler-Entitäten behält (SQL 013), und schreibt in dieser Zeit keine (seit
+  0.1.33 so dokumentiert). Blieb ein Sensor danach aber ungültig, kam kein neues Event mehr: Die Fehler-Entität stand
+  weiter auf 0 bzw. auf ihrem alten Code, und Ausfall-Liste, Rangliste und Board zeigten den **laufenden** Ausfall
+  nicht – bis sich der Sensor wieder änderte oder HA neu startete. Jetzt wird einmal nachgeprüft, sobald der db-server
+  erreichbar, der Stand aus der DB bekannt und die Startsperre vorbei ist; Zeitpunkt = seit wann der Sensor so steht,
+  frühestens das Ende der Startsperre. Dasselbe, wenn SQL 013 erst bei laufendem HA eingespielt wird. Ausfälle, die
+  in der Zeit ohne db-server begannen **und** endeten, fehlen weiterhin. Neuer Zähler `fehler_nachgetragen` am
+  Diagnose-Sensor.
+- **Lieferlauf konnte ohne Ende hängen (Integration):** asyncpg begrenzt Verbindungsaufbau, Befehle und deren Abbruch,
+  nicht aber das Schließen abgelaufener vorbereiteter Anweisungen (rund alle 5 Minuten; dort steht ausdrücklich „kein
+  Zeitlimit“). Antwortete der db-server genau in diesem Augenblick nicht mehr, ohne die Verbindung zu beenden, hielt
+  der Lieferlauf seine Sperre: keine Lieferung, kein Versiegeln auf die Platte, alle 10 Minuten eine weitere wartende
+  Schema-Prüfung – bis die Verbindung von selbst abriss oder HA neu gestartet wurde. Selten (das Zeitfenster ist
+  Millisekunden breit), aber dann dauerhaft. Jetzt hat jeder Aufruf am db-server eine Obergrenze von 300 s und endet
+  danach wie jeder andere Ausfall (Wartezeit, Versiegeln, neuer Versuch).
+- **Fortgesetzter Import wartete falsch auf den Start von HA (Integration):** Die Funktion, die den wartenden Import
+  nach dem Start von HA weckt, lief in einem Arbeits-Thread statt in der Ereignisschleife. Es ging meist gut. Im
+  asyncio-Debugmodus (HA mit `debug: true`) brach es mit „Non-thread-safe operation“ ab: Der Import blieb auf „wartet:
+  Home Assistant startet noch“ stehen und ließ sich nicht mehr abbrechen – Entladen und Beenden warteten auf ihn.
+  Gefunden unter HA 2026.10 (dort hing der vorhandene Test). Jetzt als `@callback`; wird der wartende Import
+  abgebrochen, meldet er sich wieder ab.
+- **Ende der Startsperre ohne Wartezeit direkt (Integration):** Ist keine Startsperre eingestellt (oder sie ist beim
+  Start schon vorbei), läuft die Prüfung „wer ist noch ungültig“ jetzt sofort nach dem Startbestand statt über einen
+  Timer mit 0 s. Der lief je nach HA-Version erst einen Schleifendurchlauf später; unter HA 2026.10 schlugen deshalb
+  wechselnde Tests fehl (ein Sensor, der in diesem Augenblick ausfiel, bekam im Modus „null“ eine zweite Markierung).
+- **Tests:** `tests/test_pruefung_0148.py` (13, gegen 0.1.47: 11 rot), zwei neue in `tests/test_einlesen_ha.py` (gegen
+  0.1.47: 2 rot); `test_offener_ausfall_am_importende` wartet jetzt auf das Ende der Startsperre (unter HA 2026.10 lief
+  es einen Schleifendurchlauf später, der Test räumte zu früh auf – kein Fehler der Integration). Neu
+  `tests_extern/e2e/` (Dauerlauf, eigener Cluster nötig, siehe `tests_extern/LIESMICH.txt`).
+- Nicht geändert, nur festgehalten: Fällt die Verbindung in den Sekunden zwischen Start und Startbestand aus, kann ein
+  Fehlercode zweimal hintereinander in der Fehler-Entität stehen. Die Auswertung auf dem Server fasst das zu einem
+  Ausfall zusammen (Spalte `meldungen` zählt eins mehr).
+
 ## 0.1.47 – 2026-12-17 (Integration + SQL 016 erneut einspielen; Schema-Version bleibt 16)
 
 Prüfung 17.12.2026 (Claude, Stand 0.1.46). Erstmals gegen PostgreSQL 16 mit **TimescaleDB 2.32.1** geprüft (wie

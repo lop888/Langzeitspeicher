@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 import logging
 import uuid
 
-from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
@@ -632,8 +632,20 @@ class Einleser:
                 # Fortsetzen nach einem Neustart: erst, wenn HA fertig gestartet ist (nicht im Hochlauf)
                 self._stand_setzen(ZUSTAND_WARTET, grund="Home Assistant startet noch")
                 gestartet = asyncio.Event()
-                async_at_started(self.hass, lambda _h: gestartet.set())
-                await gestartet.wait()
+
+                @callback
+                def _ha_laeuft(_hass: HomeAssistant) -> None:
+                    # 0.1.48: als @callback, also in der Ereignisschleife. Vorher stand hier ein Lambda:
+                    # Das führt HA in einem Arbeits-Thread aus, und asyncio.Event.set() darf nur in der
+                    # Schleife laufen. Es ging meist gut; im asyncio-Debugmodus brach es mit "Non-thread-
+                    # safe operation" ab und der Import wartete für immer auf den Start von HA.
+                    gestartet.set()
+
+                abmelden = async_at_started(self.hass, _ha_laeuft)
+                try:
+                    await gestartet.wait()
+                finally:
+                    abmelden()   # Abbruch während des Wartens: nicht bis zum Start von HA angemeldet bleiben
                 self._stand_setzen(ZUSTAND_LAEUFT)
             inst = await self._recorder()
             self._gr = _gruppen(pl["entitaeten"], IMPORT_GRUPPE)

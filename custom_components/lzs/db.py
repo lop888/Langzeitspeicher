@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+import functools
 import json
 import logging
 import ssl as ssl_module
@@ -27,6 +28,31 @@ _LOGGER = logging.getLogger(__name__)
 SPALTEN = ("zeit", "entitaet_id", "wert_num", "wert_text", "attribut_id")
 _EPOCHE = datetime(1970, 1, 1, tzinfo=UTC)
 _MIKRO = timedelta(microseconds=1)
+
+# 0.1.48: Obergrenze für jeden einzelnen Aufruf am db-server. asyncpg begrenzt den Verbindungsaufbau (10 s),
+# jeden Befehl (60 s) und dessen Abbruch (60 s) – nicht aber das Schließen abgelaufener vorbereiteter Anweisungen
+# (rund alle 5 min je Anweisung, in asyncpg ausdrücklich ohne Zeitlimit). Antwortet der db-server genau dort
+# nicht mehr, ohne die Verbindung zu beenden (Server hängt, Netz verschluckt Pakete), wartete der Aufruf ohne
+# Ende: Der Lieferlauf hielt seine Sperre, es wurde nichts mehr geliefert und nichts mehr auf die Platte
+# versiegelt, bis die Verbindung von selbst abriss oder HA neu gestartet wurde. Die Grenze liegt weit über allem,
+# was ein gesunder Aufruf braucht; läuft sie ab, endet der Aufruf mit TimeoutError wie bei jedem anderen Ausfall.
+DB_ZEITLIMIT_S = 300
+
+
+def _begrenzt(fn):
+    """Aufruf am db-server mit Obergrenze DB_ZEITLIMIT_S (siehe dort)."""
+    @functools.wraps(fn)
+    async def mit_limit(self, *args, **kwargs):
+        grenze = asyncio.timeout(DB_ZEITLIMIT_S)
+        try:
+            async with grenze:
+                return await fn(self, *args, **kwargs)
+        except TimeoutError as err:
+            if grenze.expired() and not str(err):
+                raise TimeoutError(f"db-server antwortet nicht ({fn.__name__} nach {DB_ZEITLIMIT_S} s abgebrochen)") from err
+            raise
+    return mit_limit
+
 
 
 class SchemaFehler(Exception):
@@ -317,6 +343,7 @@ class Datenbank:
     def ssl_modus(self) -> str:
         return self._d.ssl
 
+    @_begrenzt
     async def tls_abfragen(self) -> dict:
         """0.1.38: TLS-Stand einer Pool-Verbindung für die TLS-Ampel.
 
@@ -366,6 +393,7 @@ class Datenbank:
 
     # ------------------------------------------------------------ Import (0.1.45)
 
+    @_begrenzt
     async def import_grenzen(self) -> tuple[datetime | None, datetime | None]:
         """(start_neu, roh_geloescht_bis). Ohne SQL 016 nur start_neu (der Writer darf die
         Tabelle einstellung nicht lesen, start_neu() aber aufrufen)."""
@@ -374,6 +402,7 @@ class Datenbank:
             return (r["start_neu"], r["roh_geloescht_bis"]) if r else (None, None)
         return await self.pool.fetchval("SELECT start_neu()"), None
 
+    @_begrenzt
     async def roh_zeiten(self, nummern: list[int], von: datetime, bis: datetime) -> list[tuple[int, datetime]]:
         """Zeitpunkte der schon vorhandenen Rohzeilen dieser Entitäten in [von, bis)."""
         if not nummern:
@@ -383,6 +412,7 @@ class Datenbank:
             nummern, von, bis)
         return [(r["entitaet_id"], r["zeit"]) for r in rows]
 
+    @_begrenzt
     async def roh_entitaeten(self, nummern: list[int], von: datetime, bis: datetime) -> list[int]:
         """Nummern der Entitäten, die in [von, bis) mindestens eine Rohzeile haben."""
         if not nummern:
@@ -392,6 +422,7 @@ class Datenbank:
             "GROUP BY entitaet_id", nummern, von, bis)
         return [r["entitaet_id"] for r in rows]
 
+    @_begrenzt
     async def archiv_importieren(self, zeilen: list[tuple], quelle: str) -> int:
         """Stundenwerte (Nummer, Stunde, summe, anzahl, letzter, letzter_text) ins Archiv (SQL 016).
         Rückgabe: neu eingefügte Stunden; schon vorhandene bleiben unverändert."""
@@ -403,6 +434,7 @@ class Datenbank:
             [z[0] for z in zeilen], [z[1] for z in zeilen], [z[2] for z in zeilen], [z[3] for z in zeilen],
             [z[4] for z in zeilen], [z[5] for z in zeilen], quelle)
 
+    @_begrenzt
     async def import_bestand(self, nummern: list[int], von: datetime, bis: datetime) -> tuple[int, int | None]:
         """Was lzs in [von, bis) schon hat: (Rohzeilen, Archivstunden – ohne SQL 016 unbekannt)."""
         if not nummern:
@@ -484,6 +516,7 @@ class Datenbank:
             raise RuntimeError("Keine Verbindung")
         return self._pool
 
+    @_begrenzt
     async def schema_pruefen(self) -> int:
         """Version genau aus dem konfigurierten Schema lesen (nicht über den Suchpfad)."""
         vorhanden = await self.pool.fetchval(
@@ -555,6 +588,7 @@ class Datenbank:
         )
         return [r["o"].split(":", 1)[1] for r in rows]
 
+    @_begrenzt
     async def register_laden(self) -> dict[str, tuple[int, str, str | None]]:
         """entity_id/Alias -> (Nummer, Art, Einheit)."""
         reg: dict[str, tuple[int, str, str | None]] = {}
@@ -566,6 +600,7 @@ class Datenbank:
             reg[r["alias"]] = (r["id"], r["art"], r["einheit"])
         return reg
 
+    @_begrenzt
     async def art_fest_laden(self) -> set[str]:
         """Entitäten, deren Art festgelegt ist (wird nie automatisch geändert)."""
         return {r["entity_id"] for r in await self.pool.fetch(
@@ -573,11 +608,13 @@ class Datenbank:
                UNION SELECT a.alias FROM entitaet_alias a
                      JOIN entitaet e ON e.id = a.entitaet_id WHERE e.art_fest""")}
 
+    @_begrenzt
     async def alias_laden(self) -> dict[str, str]:
         """Alias -> eigentliche entity_id (setze_art kennt nur diese)."""
         return {r["alias"]: r["entity_id"] for r in await self.pool.fetch(
             "SELECT a.alias, e.entity_id FROM entitaet_alias a JOIN entitaet e ON e.id = a.entitaet_id")}
 
+    @_begrenzt
     async def letzte_werte_laden(
         self,
     ) -> dict[str, tuple[datetime, float | None, str | None, datetime | None]]:
@@ -589,6 +626,7 @@ class Datenbank:
         )
         return {r["entity_id"]: (r["zeit"], r["wert_num"], r["wert_text"], r["ausfall_seit"]) for r in rows}
 
+    @_begrenzt
     async def fehlende_datensaetze(self, lief: Lieferung) -> list[tuple]:
         """Welche Datensätze dieser Lieferung fehlen in der DB?
 
@@ -619,6 +657,7 @@ class Datenbank:
         )
         return [ds[r["i"] - 1] for r in rows]
 
+    @_begrenzt
     async def entitaeten_registrieren(
         self, neue: list[tuple[str, str | None, str]]
     ) -> dict[str, tuple[int, str, str | None]]:
@@ -637,6 +676,7 @@ class Datenbank:
             raise RuntimeError(f"Register lieferte keine Nummer für {fehlt[:5]}")
         return ergebnis
 
+    @_begrenzt
     async def attribute_registrieren(self, neue: list[tuple[bytes, str]]) -> dict[bytes, int]:
         """Mehrere Attributsätze in einem Aufruf anlegen oder nachschlagen."""
         if not neue:
@@ -651,19 +691,23 @@ class Datenbank:
             raise RuntimeError("Register lieferte keine Nummer für einen Attributsatz")
         return ergebnis
 
+    @_begrenzt
     async def fehler_ausnahmen_lesen(self) -> list[str]:
         """Ausnahmen der Ausfall-Liste aus der DB (SQL 843)."""
         return list(await self.pool.fetchval("SELECT fehler_ausnahmen_lesen()") or [])
 
+    @_begrenzt
     async def fehler_ausnahmen_setzen(self, muster: list[str]) -> int:
         """DB-Tabelle fehler_ausnahme genau auf diese Muster bringen (SQL 843)."""
         return await self.pool.fetchval("SELECT setze_fehler_ausnahmen($1::text[])", muster)
 
+    @_begrenzt
     async def art_setzen(self, entities: list[str], art: str) -> int:
         if not entities:
             return 0
         return await self.pool.fetchval("SELECT setze_art($1::text[], $2)", entities, art)
 
+    @_begrenzt
     async def lebenszeichen(self, von: datetime, bis: datetime) -> None:
         """Lebenszeichen ins Lieferprotokoll (0.1.35): HA lief von..bis und hat alle Änderungen
         erfasst. Zeile ohne Datensätze (zeilen_soll = 0), damit werte() eine Ruhezeit nicht
@@ -674,6 +718,7 @@ class Datenbank:
             uuid.uuid4(), von, bis, self._quelle,
         )
 
+    @_begrenzt
     async def liefern(self, lief: Lieferung) -> str:
         """Handschlag: anmelden, senden, nachzählen, bestätigen.
 
@@ -776,6 +821,7 @@ class Datenbank:
             )
         return "ok"
 
+    @_begrenzt
     async def zustand(self) -> dict:
         """Kennzahlen für die Diagnose-Sensoren (leichtgewichtig)."""
         jobs = await self.pool.fetch(
@@ -800,5 +846,6 @@ class Datenbank:
             "abweichungen_24h": l24["abweichungen"] if l24 else 0,
         }
 
+    @_begrenzt
     async def groessen(self) -> list[dict]:
         return [dict(r) for r in await self.pool.fetch("SELECT * FROM groessen()")]

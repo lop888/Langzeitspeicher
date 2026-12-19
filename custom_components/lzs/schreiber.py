@@ -182,6 +182,10 @@ class Schreiber:
         # 0.1.41: geretteter loser Rest vom letzten Beenden (feste ID, Zeilen-Objekte), solange er
         # nicht geliefert, versiegelt oder als Nachlieferung gesichert ist
         self._rest: tuple[uuid.UUID, list] | None = None
+        # 0.1.48: Zeilen, die gerade zu einer Lieferung werden (aus dem Puffer genommen, die Lieferung steht
+        # noch nicht, weil der db-server erst neue Entitäten/Attributsätze nummerieren muss). Hängt die
+        # Verbindung genau dann und wird HA beendet, standen sie vorher in keiner Sicherung.
+        self._in_arbeit: list[Zeile] = []
         self._meta: tuple[dict | None, dict | None] = (None, None)   # 0.1.41: zu _datensaetze
         self.logbuch = None   # Index-Gedächtnis (0.1.23), gesetzt von __init__
         self.opt: dict = {}
@@ -257,6 +261,10 @@ class Schreiber:
         self._start_bis: datetime | None = None
         # 0.1.44: Prüfung am Ende der Startsperre (wer dann noch ungültig ist, ist ausgefallen)
         self._sperre_ende = None
+        # 0.1.48: wann die Startsperre endete (die Prüfung dort ist gelaufen) und ob seither Ausfälle
+        # verworfen wurden, weil der db-server noch keine Fehler-Entitäten kannte (siehe _fehler_nachpruefen)
+        self._sperre_vorbei: datetime | None = None
+        self._fehler_verpasst = False
         self._abgemeldet = False
         self._gestartet = False
         self._startbestand_offen = False
@@ -288,6 +296,7 @@ class Schreiber:
             "fehler_geschrieben": 0,
             "fehler_geschlossen_start": 0,
             "ausfall_nach_startsperre": 0,
+            "fehler_nachgetragen": 0,
             "fehler_ausnahmen_db": None,
             "fehler_verzoegert": 0,
             "fehler_kurz_verworfen": 0,
@@ -499,7 +508,7 @@ class Schreiber:
         # Immer sichern: Auch "alles ausgeliefert" muss eine ältere Sicherung ersetzen,
         # sonst käme deren Puffer beim nächsten Start ein zweites Mal
         await self._sichern(mit_puffer=True)
-        if self.puffer or self.offen is not None or self.nachliefern:
+        if self.puffer or self._in_arbeit or self.offen is not None or self.nachliefern:
             _LOGGER.warning("%d Zeilen nicht ausgeliefert, gesichert für den nächsten Start",
                             self.puffer_laenge)
 
@@ -519,7 +528,13 @@ class Schreiber:
                     else max(0.0, (self._start_bis - dt_util.utcnow()).total_seconds()))
             if self._sperre_ende is not None:
                 self._sperre_ende()
-            self._sperre_ende = async_call_later(self.hass, rest, self._startsperre_ende)
+                self._sperre_ende = None
+            if rest <= 0:
+                # 0.1.48: ohne Startsperre (oder schon abgelaufen) gleich prüfen statt über einen Timer mit 0 s –
+                # der lief je nach HA-Version erst einen Schleifendurchlauf später
+                self._startsperre_ende(dt_util.utcnow())
+            else:
+                self._sperre_ende = async_call_later(self.hass, rest, self._startsperre_ende)
 
     @callback
     def _startsperre_ende(self, _now: datetime) -> None:
@@ -549,8 +564,43 @@ class Schreiber:
                 self.stats["null_markiert"] += 1
                 self._zeile_anhaengen(st, f, None, None, zeit=zeit)
         self.stats["ausfall_nach_startsperre"] = n
+        self._sperre_vorbei = zeit
         if n:
             _LOGGER.info("Ende der Startsperre: %d Entitäten weiterhin ungültig, als Ausfall erfasst", n)
+        # 0.1.48: Kannte der db-server hier noch keine Fehler-Entitäten (offline gestartet) oder kam die
+        # Verbindung schon vor dem Ende der Sperre zurück, wird jetzt bzw. nach dem Startbestand nachgeprüft
+        self._fehler_nachpruefen()
+
+    def _fehler_nachpruefen(self) -> None:
+        """0.1.48: Ausfälle nachtragen, die verworfen wurden, solange der db-server keine Fehler-Entitäten kannte.
+
+        Beim Start ohne db-server (0.1.33) ist unbekannt, ob er Fehler-Entitäten behält (SQL 013): In dieser
+        Zeit schreibt lzs keine. Blieb ein Sensor danach ungültig, kam kein neues Event mehr – die
+        Fehler-Entität stand weiter auf 0 bzw. ihrem alten Code, und Ausfall-Liste, Rangliste und Board
+        zeigten den laufenden Ausfall nicht, bis sich der Sensor wieder änderte oder HA neu startete.
+        Jetzt wird einmal nachgeprüft, sobald der db-server erreichbar, der Stand aus der DB bekannt
+        (Startbestand) und die Startsperre vorbei ist. Zeitpunkt: seit wann der Sensor so steht, frühestens
+        das Ende der Startsperre. Profile, Mindestdauer und Ausnahmen gelten wie bei einem Event.
+        Ausfälle, die in der Zeit ohne db-server begannen UND endeten, fehlen weiterhin (wie dokumentiert).
+        """
+        if (not self._fehler_verpasst or self._sperre_vorbei is None or self._startbestand_offen
+                or self._beendet or not self.fehler_aktiv):
+            return
+        self._fehler_verpasst = False
+        jetzt = dt_util.utcnow()
+        grenze = jetzt - timedelta(days=STARTBESTAND_MAX_ALTER_TAGE)
+        n = 0
+        for st in self.hass.states.async_all():
+            if st.state not in self.ungueltig or not self.wird_geschrieben(st.entity_id):
+                continue
+            zeit = max(st.last_changed, self._sperre_vorbei)
+            if zeit < grenze:
+                zeit = jetzt    # wie beim Startbestand: älter als 7 Tage läge in der Quarantäne
+            if self._fehler_melden(st, fehler_code(st.state), zeit=zeit):
+                n += 1
+        self.stats["fehler_nachgetragen"] = n
+        if n:
+            _LOGGER.info("Fehler-Entitäten: %d laufende Ausfälle aus der Zeit ohne db-server nachgetragen", n)
 
     async def _startbestand_versuchen(self) -> None:
         """Startbestand erfassen; bei DB-Fehler bleibt er offen und wird wiederholt."""
@@ -560,6 +610,7 @@ class Schreiber:
             self._fehler(f"Startbestand nicht erfasst, wird wiederholt: {err}", laut=self._fehler_in_folge == 0)
             return
         self._startbestand_offen = False
+        self._fehler_nachpruefen()   # 0.1.48: der Stand aus der DB ist jetzt bekannt
 
     async def startbestand(self) -> None:
         """Werte, die sich während einer HA-Pause geändert haben, nachtragen.
@@ -968,6 +1019,9 @@ class Schreiber:
         Eine 0 (wieder gültig) geht immer durch: ein offener Ausfall wird nie festgehalten.
         """
         if not self.fehler_aktiv:
+            if self.opt.get(OPT_FEHLER_ENTITAETEN):
+                # 0.1.48: nur verworfen, weil der db-server (noch) keine Fehler-Entitäten kennt
+                self._fehler_verpasst = True
             return False
         eid = st.entity_id
         e = self.profil(eid, WAS_FEHLER)
@@ -1547,6 +1601,11 @@ class Schreiber:
                             break
                         if self.offen is None:
                             continue  # nur zu alte Zeilen: liegen in der Quarantäne
+                        if self._beendet and not letzter:
+                            # 0.1.48: Das Beenden begann, während diese Lieferung gebildet wurde. Ihre Zeilen
+                            # stehen dann schon als Puffer in der Sicherung – hier nicht mehr senden, sonst
+                            # kämen sie nach dem Neustart unter anderer ID ein zweites Mal.
+                            break
                     if not await self._senden():
                         break
                 if self._art_hoch and self._fehler_in_folge == 0:
@@ -1616,6 +1675,7 @@ class Schreiber:
             zeilen, self.puffer = self.puffer[:len(rz)], self.puffer[len(rz):]
         else:
             zeilen, self.puffer = self.puffer, []
+        self._in_arbeit = zeilen   # 0.1.48: für eine Sicherung beim Beenden sichtbar, solange gewartet wird
         try:
             datensaetze = await self._datensaetze(zeilen)
             # Zu alte Zeilen (wie _zu_alt) getrennt halten: Sonst ginge die ganze Lieferung
@@ -1623,13 +1683,16 @@ class Schreiber:
             grenze = self._alter_grenze()
             alt = [d for d in datensaetze if d[0] < grenze]
         except Exception as err:  # noqa: BLE001 – DB nicht erreichbar: Zeilen zurück in den Puffer
+            self._in_arbeit = []
             self.puffer = zeilen + self.puffer
             self._fehlschlag(f"Register nicht erreichbar: {err}")
             return False
         except BaseException:
             # Abbruch (z. B. Zeitlimit beim Beenden): Zeilen nicht verlieren
+            self._in_arbeit = []
             self.puffer = zeilen + self.puffer
             raise
+        self._in_arbeit = []       # ab hier stehen sie in self.offen bzw. in der Quarantäne
         if alt:
             alt_ids = {id(d) for d in alt}
             datensaetze = [d for d in datensaetze if id(d) not in alt_ids]
@@ -2109,7 +2172,8 @@ class Schreiber:
             if self._offen_paket is not None:
                 offen = None   # liegt schon als Paket auf der Platte
             daten["offen"] = offen.als_json() if offen is not None else None
-            daten["puffer"] = [z.als_json() for z in self.puffer]
+            # 0.1.48: samt der Zeilen, aus denen ein noch laufender Takt gerade eine Lieferung bildet
+            daten["puffer"] = [z.als_json() for z in (*self._in_arbeit, *self.puffer)]
             if offen is not None and self._rest is not None and offen.id == self._rest[0]:
                 rz = None   # steckt als "offen" mit seiner ID in der Sicherung
         elif rz is not None:
@@ -2215,6 +2279,7 @@ class Schreiber:
                 return None if self.schema_sperre is None else SchemaFehler(
                     self.schema_sperre, self.schema_stand["status"], self.schema_stand["fehlt"])
             self.schema_freigeben()
+            self._fehler_nachpruefen()   # 0.1.48: SQL 013 inzwischen eingespielt
             return None
 
     async def _verbinden_nachholen(self) -> bool:
@@ -2316,7 +2381,7 @@ class Schreiber:
     def puffer_laenge(self) -> int:
         offen = (self.offen.zeilen if self.offen is not None and not self._ist_nachlieferung(self.offen)
                  and self._offen_paket is None else 0)
-        return (len(self.puffer) + offen + sum(l.zeilen for l in self.nachliefern)
+        return (len(self.puffer) + len(self._in_arbeit) + offen + sum(l.zeilen for l in self.nachliefern)
                 + self.warteschlange.zeilen)
 
     @property

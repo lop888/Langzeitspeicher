@@ -80,6 +80,13 @@ verworfen, Zähler zuletzt.
 - **DB nicht erreichbar**: Daten bleiben im Puffer, Wiederholung mit wachsender
   Wartezeit (5 s bis 5 min). Bei vollem Puffer gehen zuerst Momentanwerte, Zähler
   und Ausfall-Markierungen zuletzt.
+- **DB antwortet nicht mehr** (die Verbindung steht, aber es kommt nichts zurück): Jeder
+  Aufruf am db-server endet spätestens nach 300 s (ab 0.1.48) und zählt dann wie ein Ausfall –
+  Wartezeit, Versiegeln auf die Platte, neuer Versuch.
+- **Start ohne db-server**: Die Integration startet trotzdem, puffert und liefert nach. In dieser
+  Zeit schreibt sie keine Fehler-Entitäten (sie weiß noch nicht, ob der Server sie behält). Ist ein
+  Sensor noch ungültig, wenn der db-server wieder da ist, wird sein laufender Ausfall nachgetragen
+  (ab 0.1.48); Ausfälle, die in dieser Zeit begannen und endeten, fehlen.
 - **Datenfehler** (die DB lehnt den Inhalt ab): nach drei Versuchen kommt die
   Lieferung in die Quarantäne (übersteht Neustarts), alles Weitere läuft normal.
   Danach wird sie halbiert, bis nur die fehlerhaften Datensätze übrig sind; alles

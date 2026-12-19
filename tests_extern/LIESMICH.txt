@@ -11,3 +11,14 @@ test_logbuch_qapg.py – Logbuch gegen echten PostgreSQL (eigener Cluster 127.0.
     .../lzs0139-qapg-*/data, Projektkopie im Ordner "qapg", logbuch_001 + logbuch_002 im Schema qa_log).
     Variablen: LZS_PG_HOST=127.0.0.1 LZS_PG_PORT=57493 QAPG_ROOT QAPG_DATA QAPG_EVIDENCE
     0.1.40: 14/14; 0.1.39: 8/14.
+
+e2e/ – Ende-zu-Ende-Dauerlauf (Prüfung 19.12.2026, 0.1.48): echte HA-Testinstanz, echte Integration, echtes
+    PostgreSQL 16 + TimescaleDB mit dem vollen Schema 001–016. Zufällige Zustände (10 % ungültig), Störungen über
+    ein TCP-Zwischenstück (proxy.py: Port zu, Verbindung hart beendet, Verbindung hängt), Neuladen, Zeitsprünge.
+    Am Ende: jeder Wert genau einmal in messung, jede Lieferung vollständig, Quarantäne leer; Fehler-Entitäten
+    Zeile für Zeile (Variante offline=False) bzw. am Endstand (offline=True, Neuladen auch ohne db-server).
+    Selbe Schranke wie tests/*_pg.py: nur gegen einen Wegwerf-Cluster. Aus dem Projektordner:
+        LZS_PG_HOST=127.0.0.1 LZS_PG_PORT=5432 python3 -m pytest tests_extern/e2e -q -p no:logging
+    Einstellungen: E2E_SEEDS (z. B. 1,2,3), E2E_SCHRITTE (1500), E2E_ARTEN (abweisen,schliessen,haengen),
+    E2E_DB/E2E_SCHEMA (für parallele Läufe), E2E_ERGEBNIS, E2E_DETAIL, E2E_HAENGER (Dateien für Auswertung).
+    Etwa 20 s je Lauf. 0.1.47: Variante offline=True schlägt fehl (fehlende Werte, laufender Ausfall fehlt).
