@@ -11,5 +11,5 @@
   "requirements": [
     "asyncpg>=0.31.0"
   ],
-  "version": "0.1.49"
+  "version": "0.1.50"
 }

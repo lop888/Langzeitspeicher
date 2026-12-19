@@ -65,7 +65,7 @@ def psql(port: int, db: str, *args: str) -> str:
 def einrichten(port: int, db: str, zone: str, sql_bis: int = 999) -> None:
     # Rollen gelten für den ganzen Cluster: erst alle früheren Lauf-Datenbanken weg, dann die Rollen
     for alt in psql(port, "postgres", "-tAc", "SELECT datname FROM pg_database WHERE datname LIKE 'z\\_%'").split():
-        psql(port, "postgres", "-c", f"DROP DATABASE IF EXISTS {alt}")
+        psql(port, "postgres", "-c", f"DROP DATABASE IF EXISTS {alt} WITH (FORCE)")
     for rolle in (f"{SCHEMA}_writer", f"{SCHEMA}_reader"):
         psql(port, "postgres", "-c", f"DROP ROLE IF EXISTS {rolle}")
     psql(port, "postgres", "-c", f"CREATE DATABASE {db}")
@@ -77,8 +77,19 @@ def einrichten(port: int, db: str, zone: str, sql_bis: int = 999) -> None:
         psql(port, db, "-v", f"schema={SCHEMA}", "-v", "writer_pw=pw1", "-v", "reader_pw=pw2", "-f", str(f))
 
 
+def nachspielen(port: int, db: str, nach: int) -> list[str]:
+    """Umstieg auf einem laufenden Schema: alle SQL-Skripte mit einer Nummer über `nach`, der Reihe nach."""
+    da = []
+    for f in sorted(SQL.glob("0*.sql")):
+        if int(f.name[:3]) > nach:
+            psql(port, db, "-v", f"schema={SCHEMA}", "-v", "writer_pw=pw1", "-v", "reader_pw=pw2", "-f", str(f))
+            da.append(f.name)
+    return da
+
+
 # ------------------------------------------------------------------------------------------ Zufallsdaten
-def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichstand: bool = False) -> dict:
+def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichstand: bool = False,
+            ohne_marker: bool = False) -> dict:
     """Die ganze Wahrheit eines Laufs: Entitäten, Ereignisse, Ausfälle, Zeiten ohne HA und ohne db-server."""
     dauer = (t1 - t0).total_seconds()
 
@@ -176,11 +187,18 @@ def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichst
                 ereignisse.append((b, e["name"] + "#f1g", 0.0, None))
             if e["marker"]:
                 ereignisse.append((a, e["name"], None, None))
+                # Lücken-Modus „NULL“: jede weitere ungültige Meldung im Ausfall ist wieder eine Markierung
+                for _ in range(rng.choice([0, 0, 1, 3])):
+                    ereignisse.append((a + (b - a) * rng.uniform(0.05, 0.95), e["name"], None, None))
             if typ == "text":
                 if gleichstand or b not in belegt:
                     ereignisse.append((b, e["name"], None, "on"))
             else:
                 ereignisse.append((b, e["name"], round(rng.uniform(0, 500), 3), None))
+    if ohne_marker:                                 # Lücken-Modus „verwerfen“: ungültige Meldungen kommen gar nicht an
+        ereignisse = [x for x in ereignisse if x[2] is not None or x[3] is not None]
+        for e in ents:
+            e["marker"] = e["nur_marker"] = False
     ereignisse.sort(key=lambda x: (x[0], x[1]))
     return {"ents": ents, "ereignisse": ereignisse, "ha_aus": ha_aus, "db_aus": db_aus,
             "archiv": erzeuge_archiv(rng, ents, t0, dauer)}
@@ -254,6 +272,7 @@ class Lauf:
         self.befunde: list[dict] = []
         self.meldungen: list[str] = []
         self.zaehler = {"schritte": 0, "zeilen": 0, "lieferungen": 0, "pruefpunkte": 0, "vergleiche": 0, "abfragen": 0}
+        self.zm_alt: dict[str, datetime] = {}  # Umstieg: bis hierhin sind die Zeitmittel mit den alten Fassungen gerechnet
 
     def befund(self, art: str, was: str, **mehr) -> None:
         if len(self.befunde) < 400:
@@ -304,7 +323,8 @@ class Lauf:
         fehlt = {"refresh_stufe_15", "refresh_stufe_60", "refresh_stufe_tag", "lzs_zeitmittel", "lzs_aufraeumen", "lzs_archiv_tag", "lieferung_aufraeumen"} - set(self.jobs)
         if fehlt or sum(k.startswith("kompr_") for k in self.jobs) < 5:
             raise RuntimeError(f"Jobs nicht gefunden: {sorted(fehlt)} (vorhanden {sorted(self.jobs)})")
-        self.welt = self.welt_fest or erzeuge(self.rng, self.t0, self.t1, a.lang, a.gleichstand)
+        self.welt = self.welt_fest or erzeuge(self.rng, self.t0, self.t1, a.lang, a.gleichstand,
+                                              getattr(a, "ohne_marker", False))
         self.ids = {}
         for e in self.welt["ents"]:
             self.ids[e["name"]] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, $2, $3)", e["name"], "W", e["art"]))["e_id"]
@@ -414,12 +434,26 @@ class Lauf:
         else:
             self.befund("archiv_tag_holt_nicht_auf", "lzs_archiv_tag kommt nach 40 Läufen nicht zur Ruhe")
 
+    async def umstieg(self, jetzt: datetime) -> None:
+        """Die fehlenden SQL-Skripte auf dem laufenden Schema nachspielen – wie auf einem Server, der schon Daten hat.
+        Zeitmittel, die bis hierhin gerechnet sind, stammen aus den alten Fassungen und bleiben, wie sie sind."""
+        da = nachspielen(self.a.port, self.db, self.a.sql_bis)
+        if not da:
+            raise RuntimeError("Umstieg ohne nachzuspielende Skripte (--sql-bis fehlt?)")
+        for r in await self.con.fetch("SELECT id FROM _timescaledb_config.bgw_job WHERE id >= 1000"):
+            await self.con.execute("SELECT alter_job($1, scheduled => false)", r["id"])
+        for r in await self.con.fetch("SELECT name, wert::timestamptz AS wert FROM einstellung WHERE name IN ('zm_15','zm_60','zm_tag')"):
+            self.zm_alt[r["name"][3:]] = r["wert"]
+        self.zaehler["umstieg"] = f"{jetzt.isoformat()}: {', '.join(da)}"
+
     async def lauf(self) -> None:
         await self.start()
         je_tag = int(86400 / self.schritt.total_seconds())
         naechster = self.rng.randint(je_tag, 4 * je_tag)
         jetzt, n = self.t0, 0
         t_real = time.time()
+        um = getattr(self.a, "umstieg", None)
+        um_n = max(1, int(um * je_tag)) if um is not None else None     # Schritt, ab dem umgestiegen wird
         while jetzt < self.t1:
             jetzt += self.schritt
             n += 1
@@ -427,18 +461,25 @@ class Lauf:
             await self.liefern(jetzt)
             await self.jobs_laufen(jetzt, n)
             self.zaehler["schritte"] = n
+            if um_n is not None and n >= um_n and not self._in(jetzt, self.welt["db_aus"]):
+                await self.umstieg(jetzt)
+                um_n = None
             if n >= naechster or jetzt >= self.t1:
                 naechster = n + self.rng.randint(je_tag, 6 * je_tag)
-                if not self._in(jetzt, self.welt["db_aus"]):
+                if um_n is not None:
+                    pass                         # vor dem Umstieg gilt der alte Stand: geprüft wird danach
+                elif not self._in(jetzt, self.welt["db_aus"]):
                     await self.einschwingen()
                     await pruefung.pruefpunkt(self, jetzt)
                     self.zaehler["pruefpunkte"] += 1
             if self.a.fortschritt and n % (je_tag * 5) == 0:
                 Path(self.a.aus + ".stand").write_text(
                     f"Tag {n // je_tag}/{self.a.tage}, {self.zaehler}, {len(self.befunde)} Befunde, {int(time.time() - t_real)} s\n")
-        if self.nachher:
-            await self.nachher(self)
-        await self.con.close()
+        try:
+            if self.nachher:
+                await self.nachher(self)
+        finally:
+            await self.con.close()
         if not self.a.behalten and not self.befunde:
             psql(self.a.port, "postgres", "-c", f"DROP DATABASE IF EXISTS {self.db}")
 
@@ -458,6 +499,10 @@ def main() -> None:
                    help="auch zwei verschiedene Texte in derselben Mikrosekunde (kann HA nicht liefern)")
     p.add_argument("--sql-bis", type=int, default=999, dest="sql_bis",
                    help="nur SQL-Skripte bis zu dieser Nummer einspielen (Gegenprobe gegen den Stand davor)")
+    p.add_argument("--umstieg", type=float, default=None,
+                   help="Tag (ab Start), an dem die Skripte nach --sql-bis auf dem laufenden Schema nachgespielt werden")
+    p.add_argument("--ohne-marker", action="store_true", dest="ohne_marker",
+                   help="keine Ausfall-Markierungen im Sensor (Lücken-Modus „verwerfen“)")
     p.add_argument("--aus", default="zufall.json")
     p.add_argument("--behalten", action="store_true", help="Datenbank nach dem Lauf nicht löschen")
     p.add_argument("--fortschritt", action="store_true")
@@ -473,7 +518,7 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001 - der Lauf selbst ist gescheitert: als Ergebnis festhalten
         abbruch = f"{type(e).__name__}: {e}"
     erg = {"seed": a.seed, "start": a.start, "tage": a.tage, "schritt": a.schritt, "zone": a.zone, "lang": a.lang,
-           "gleichstand": a.gleichstand, "sql_bis": a.sql_bis,
+           "gleichstand": a.gleichstand, "sql_bis": a.sql_bis, "umstieg": a.umstieg, "ohne_marker": a.ohne_marker,
            "zaehler": l.zaehler, "abbruch": abbruch, "dauer_s": int(time.time() - t), "befunde": l.befunde}
     Path(a.aus).write_text(json.dumps(erg, indent=1, ensure_ascii=False, default=str))
     arten = {}

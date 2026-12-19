@@ -85,7 +85,7 @@ def test_997_kennt_aktuelle_014_fassung() -> None:
     tatsächlich eingespielten Funktionstext prüfen (beide Listen in 997).
 
     0.1.45: _luecken kommt seit 0.1.44 aus 015 (geprüft in test_016_pg.py::test_997_alle_skripte).
-    0.1.49: werte() kommt aus 017 (geprüft in test_017_pg.py::test_997_alle_skripte_mit_017). Hier ist nur
+    0.1.49: werte() kommt aus 017, seit 0.1.50 aus 018 (geprüft in test_018_pg.py::test_997_alle_skripte_mit_018). Hier ist nur
     001–014 eingespielt: Beide Listen in 997 müssen dieselbe eine Fassung nennen, und sie muss von der
     hier eingespielten älteren abweichen – genau das zeigt 997 dann als "abweichend"."""
     import re

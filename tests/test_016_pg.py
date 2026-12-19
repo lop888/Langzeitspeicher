@@ -157,7 +157,9 @@ async def test_997_alle_skripte(datenbank) -> None:
     """997 kennt für jede Funktion aus 001–016 genau die zuletzt eingespielte Fassung (beide Listen).
 
     0.1.49: Drei Funktionen stehen in 997 mit ihrer Fassung aus 017; in diesem Schema (ohne 017) gilt für
-    sie noch die ältere. Mit 017 prüft sie test_017_pg.py::test_997_alle_skripte_mit_017."""
+    sie noch die ältere. 0.1.50: Diese drei, lzs_aufraeumen und _lzs_pruefen_und_grenze stehen mit ihrer
+    Fassung aus 018 in 997, dazu neu _marken_festschreiben (gibt es hier nicht). Den genauen Abgleich
+    mit 018 prüft test_018_pg.py::test_997_alle_skripte_mit_018."""
     import re
     text = (SQL / "997_abgleich_skripte.sql").read_text(encoding="utf-8")
     voll = {n: (m, s) for n, m, s in
@@ -167,11 +169,13 @@ async def test_997_alle_skripte(datenbank) -> None:
     ist = dict(r.split("|") for r in _psql(
         "SELECT proname || '|' || md5(prosrc) FROM pg_proc WHERE pronamespace = 'lzs16'::regnamespace").splitlines())
     assert liste1, "keine Einträge für 0xx-Skripte gefunden"
-    aus_017 = {n for n, (m, s) in voll.items() if s.startswith("017_")}
-    assert aus_017 == {"werte", "_luecken", "_zeitmittel_rechnen"}
-    falsch = {n: (m, ist.get(n)) for n, m in liste1.items() if n not in aus_017 and ist.get(n) != m}
+    spaeter = {n for n, (m, s) in voll.items() if s.startswith(("017_", "018_"))}
+    assert spaeter == {"werte", "_luecken", "_zeitmittel_rechnen", "lzs_aufraeumen", "_lzs_pruefen_und_grenze",
+                       "_marken_festschreiben"}
+    falsch = {n: (m, ist.get(n)) for n, m in liste1.items() if n not in spaeter and ist.get(n) != m}
     assert not falsch, falsch
-    assert all(ist.get(n) and ist[n] != liste1[n] for n in aus_017), "ohne 017 müssen die drei Funktionen abweichen"
+    assert all(ist.get(n) != liste1[n] for n in spaeter), "ohne 017/018 müssen diese Funktionen abweichen oder fehlen"
+    assert "_marken_festschreiben" not in ist
     assert {n: liste2.get(n) for n in liste1} == liste1, "Zusammenfassung in 997 weicht von der Liste ab"
 
 

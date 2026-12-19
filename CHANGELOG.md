@@ -2,6 +2,74 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.50 – 2026-12-19 (SQL 018, Schema-Version 18; Integration kennt die neue Nummer, sonst unverändert)
+
+**Die drei Punkte, die der Zufallstest in 0.1.49 gefunden und offen gelassen hatte, sind jetzt geändert** (Claude,
+19.12.2026). Alles steht in `018_markierungen.sql`. 017 und 018 gehören zusammen: erst die Integration 0.1.50, dann
+017, dann 018. Vorhandene Daten fasst 018 nicht an.
+
+- **Ausfall-Markierungen überleben die Rohdaten (SQL):** Im Lücken-Modus „NULL“ oder „markieren“ steht ein Ausfall als
+  leere Zeile in den Rohdaten. Nach 10 Tagen war sie mit den Rohdaten gelöscht. Lag in der Stunde der Markierung noch
+  ein gültiger Wert, galt dieser alte Wert danach als „unveraendert“ weiter, und kam der Sensor zurück, zählte das
+  Zeitmittel ihn im Raster der Rückkehr bis zur Rückkehr mit. Neu: Tabelle `ausfall_marke` (je Ausfall Beginn und
+  Ende). `lzs_aufraeumen` ruft vor dem Löschen `_marken_festschreiben` auf; `_luecken` und damit `werte()` lesen die
+  festgehaltenen Ausfälle, `_zeitmittel_rechnen` nimmt für ein Raster, das in einem solchen Ausfall beginnt, keinen
+  Anfangswert. Beispiel aus `tests/test_018_pg.py` (echtes `lzs_aufraeumen`, Ausfall 12 Tage alt): vorher Status
+  „unveraendert“ und in der Stunde der Rückkehr 3600 s mit Mittel 7,80 (12 Minuten lang die alte 7, dann 8); jetzt
+  „ausfall“ und 2880 s mit Mittel 8,00. Gilt für Ausfälle, deren Rohdaten beim Einspielen von 018 noch da sind – ältere
+  bleiben, wie sie waren. Im Modus „verwerfen“ (Standard) gibt es keine Markierungen; dort ändert sich nichts.
+- **Tag von `start_neu` (SQL):** Der Tageswert dieses einen Tages kam nur aus den neuen Daten; die Altdaten-Stunden
+  des Tages vor `start_neu` zählten in keinem Tageswert. Jetzt rechnet `werte(…, 'tag')` beides zusammen – das Mittel
+  zeitgewichtet (jede Altdaten-Stunde zählt eine Stunde mit ihrem Stundenmittel, der neue Teil mit seinem Zeitmittel),
+  Zähler und Texte mit dem letzten Stand. Gezielter Fall: vorher 102,93, jetzt 95,17; ein Zähler ohne neue Werte an
+  diesem Tag zeigt seinen Stand als „wert“ statt „unveraendert“.
+- **Zwei Werte in derselben Mikrosekunde (SQL):** Kann Home Assistant nicht liefern, ein eigener Import schon. Beim
+  Zeitmittel galt als Anfangswert des nächsten Fensters eine beliebige der beiden Zeilen (gezielter Fall: Stundenmittel
+  vorher 3,5, jetzt 5,5) – jetzt dieselbe Regel wie innerhalb des Fensters: gültiger Wert vor Markierung, dann der
+  größere. Das gilt, solange die Rohzeilen da sind; nach 10 Tagen kommt der Anfangswert wie bisher aus `stufe_60`, und
+  dort steht als letzter Wert eine der beiden Zeilen (welche, legt die Stufe nicht fest).
+  Bei zwei verschiedenen **Texten** brach `lzs_aufraeumen` für den Tag jeden Tag ab („letzter Text weicht ab“), und
+  Nachrechnen half nicht. Jetzt gilt jeder Text, der zum jüngsten Text-Zeitpunkt des Rasters in den Rohdaten steht, als
+  richtiger letzter Text. Anzahl und Vollständigkeit prüft der Löschwächter unverändert; ein Text in der Stufe, den es
+  in den Rohdaten nicht gibt, hält ihn weiter an.
+
+**Zufallstest** (`tests_extern/zufall`), jetzt mit strenger Gegenrechnung (was in 0.1.49 als bekannte Grenze nur gezählt wurde,
+muss stimmen), wiederholten Markierungen im Ausfall und dem **Umstieg mitten im Lauf**: Das Schema läuft mit dem alten
+Stand an und bekommt 017 und 018 eingespielt, wenn schon Daten, Stufen, komprimierte Blöcke und gelöschte Rohdaten da
+sind. Zwei volle Runden. Zweite Runde auf dem Endstand: **65 Läufe, 2.739 simulierte Tage, 19.665.720 Rohzeilen,
+752 Prüfpunkte, 23.239.858 Einzelvergleiche, 93.755 Abfragen – keine Abweichung**, darunter 12 Läufe mit Umstieg
+(von Schema 16 und von 17). Dieselben 14 Zufallsfolgen gegen den Stand davor (Schema 17): Abweichungen in 14 von 14
+Läufen. Gezielte Fälle: 10 von 10, gegen Schema 17 3 von 10 (die drei, die schon 017 behoben hat). Die erste Runde
+(50 Läufe) hat an 018 nichts geändert, aber zwei Dinge gezeigt: einen Fehler der Gegenrechnung bei `ltss_kompat`
+(korrigiert) und eine Grenze der Stufen bei gleicher Mikrosekunde (siehe README, „Bekannte Grenzen“): In den Stufen
+steht als letzter Wert eine der Zahlen, und nach dem Löschen der Rohdaten kommt der Anfangswert des Zeitmittels von
+dort (99.718 der Vergleiche in der zweiten Runde sind deshalb gezählt statt streng verglichen). Außerhalb der
+Auslegung (db-server 9,5 bis 12 Tage weg, 3 Läufe): `lzs_aufraeumen` hält wie vorgesehen an und löscht nichts.
+
+Beobachtet, nicht geändert (steht unter „Bekannte Grenzen“): `ltss_kompat` kennt keinen Status. Steht in einem Raster
+nur eine Ausfall-Markierung, war der Sensor zu Beginn des Rasters aber noch gültig, zeigt die Sicht das Zeitmittel
+dieses Anfangs; `werte()` meldet für dasselbe Raster „ausfall“ ohne Wert. Weiter offen: Entitäten, die abwechselnd
+Zahlen und Texte liefern (vom Zufallstest nicht erzeugt), und wer ausdrücklich `'15'` oder `'roh'` verlangt, bekommt vor
+`start_neu` keine Altdaten.
+
+Sonst:
+
+- **Integration:** `SCHEMA_VERSION_MAX = 18`. Kein anderer Code geändert. Enthält alles aus 0.1.48 und 0.1.49.
+- **SQL:** `018_markierungen.sql` (neue Tabelle `ausfall_marke`, neue Funktion `_marken_festschreiben`, fünf Funktionen
+  ersetzt: `lzs_aufraeumen`, `_lzs_pruefen_und_grenze`, `_zeitmittel_rechnen`, `_luecken`, `werte`; läuft in einer
+  Transaktion, mehrfach einspielbar, festgehaltene Ausfälle bleiben dabei erhalten; bricht ohne 017 ab, ohne etwas zu
+  ändern). `993_selbsttest_018.sql` (Tests 60–64, schlagen ohne 018 alle fehl), `980` spielt beides mit, `997` kennt die
+  sechs Fassungen. Werden ältere Skripte später noch einmal eingespielt (immer der Reihe nach), danach 017 und 018 als
+  letzte noch einmal (997 zeigt es).
+- **Tests:** `tests/test_018_pg.py` (7, darunter der ganze Weg mit dem echten `lzs_aufraeumen`, die Gegenprobe mit den
+  Fassungen von vor 018 und 018 auf einem Schema, das schon Daten hat); `test_017_pg.py`, `test_016_pg.py` und
+  `test_014_luecken_0140.py` an die Liste in `997` angepasst. `tests_extern/zufall`: Gegenrechnung streng (gezählt
+  statt verglichen werden nur noch die 15-Minuten-Stufe vor `start_neu` und ein Gleichstand, dessen Rohzeilen schon
+  gelöscht sind), wiederholte Markierungen im Ausfall, Umstieg mitten im Lauf (`--umstieg`), Welt ohne Markierungen
+  (`--ohne-marker`), `gezielt.py` mit zehn Fällen.
+  Suite: 623 bestanden, 5 übersprungen (PostgreSQL 16, TimescaleDB 2.32.1) unter Home Assistant 2026.2 / Python 3.13 und
+  2026.10 / Python 3.14; ohne PostgreSQL 405 bestanden, 223 übersprungen. Selbsttest 980: sechsmal „BESTANDEN“.
+
 ## 0.1.49 – 2026-12-19 (SQL 017, Schema-Version 17; Integration kennt die neue Nummer, sonst unverändert)
 
 **Zufallstest der Server-Funktionen** (Claude, 19.12.2026, Stand 0.1.48 / Schema 16). Neu: `tests_extern/zufall` – ein

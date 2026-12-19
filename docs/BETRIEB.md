@@ -28,6 +28,10 @@ Haushaltsverbrauch 13–14 Uhr 2.501 W statt richtig 1.438 W). Darum rechnet der
 (Sekunden mit gültigem Wert) in `zeitmittel_15/60/tag`:
 - Jeder Wert gilt bis zum nächsten Eintrag; eine Lücken-Markierung oder ein Text
   beendet die Gültigkeit. Den Wert am Rasterbeginn liefert der Eintrag davor.
+- Sind die Rohdaten davor schon gelöscht, liefert ihn die Stundenstufe. Ausfälle über
+  eine Markierung hält der Server vor dem Löschen fest (ab SQL 018, Tabelle
+  `ausfall_marke`): Beginnt ein Raster in einem solchen Ausfall, gilt kein Wert, und
+  es zählt erst ab der Rückkehr des Sensors.
 - Eine Zeile gibt es nur für Raster mit mindestens einem Eintrag (wie bei den
   Stufen); sie deckt das ganze Raster ab.
 - Nachlieferungen erkennt der Job am Lieferprotokoll und rechnet ab dort neu.

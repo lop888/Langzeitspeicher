@@ -8,13 +8,13 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.49"
+VERSION = "0.1.50"
 VERSION_ERSTELLT = "2026-12-19"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
 # diese Version arbeiten kann. Ab 5 wird zusätzlich "ausfall_seit" gepflegt.
 SCHEMA_VERSION_MIN = 4
-SCHEMA_VERSION_MAX = 17
+SCHEMA_VERSION_MAX = 18
 SCHEMA_VERSION_AUSFALL = 5
 SCHEMA_VERSION_RUECKSTAND = 6
 # Ab 13 (013_fehler_entitaeten.sql) behält der db-server die Fehler-Entitäten roh;
@@ -24,6 +24,9 @@ SCHEMA_VERSION_FEHLER = 13
 SCHEMA_VERSION_IMPORT = 16
 # 17 (017_korrekturen.sql, 0.1.49): nur Korrekturen in drei Server-Funktionen (Zeitmittel, Lücken,
 # werte) – für die Integration ändert sich nichts, sie muss die Nummer nur kennen.
+# 18 (018_markierungen.sql, 0.1.50): der Server hält Ausfall-Markierungen fest, bevor er Rohdaten löscht,
+# rechnet den Tag von start_neu aus Altdaten und neuen Daten zusammen und kommt mit zwei Werten in
+# derselben Mikrosekunde zurecht – auch hier muss die Integration nur die Nummer kennen.
 
 # Verbindung (Config Entry data)
 CONF_HOST = "host"

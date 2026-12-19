@@ -4,10 +4,13 @@ Spielt 001–017 in eine Wegwerf-Datenbank lzs_test_017 ein, zweimal:
   lzs17     der Stand, wie er sein soll
   lzs17alt  danach 009, 010, 014 und 015 noch einmal – sie bringen die Fassungen von vor 017 zurück
 
-Geprüft wird: die Integration arbeitet mit Schema-Version 17; 997 kennt die drei neuen Fassungen und
-meldet die alten als abweichend; der Selbsttest 994 besteht mit 017 und schlägt ohne die Korrekturen an
+Geprüft wird: die Integration arbeitet mit Schema-Version 17; die drei Funktionen aus 017 unterscheiden
+sich von den älteren Fassungen; der Selbsttest 994 besteht mit 017 und schlägt ohne die Korrekturen an
 jeder der drei Stellen fehl. Die Stellen selbst sind in sql/017_korrekturen.sql beschrieben; gefunden hat
 sie tests_extern/zufall (simulierte Wochen mit gestellter Uhr).
+
+0.1.50: Hier wird weiter nur 001–017 eingespielt. 997 nennt für die drei Funktionen inzwischen die
+Fassung aus 018 – der genaue Abgleich aller Funktionen steht deshalb in test_018_pg.py.
 
     LZS_PG_HOST=127.0.0.1 LZS_PG_PORT=55433 python3 -m pytest tests/test_017_pg.py
 """
@@ -30,7 +33,7 @@ SQL = pathlib.Path(__file__).resolve().parent.parent / "sql"
 DB = "lzs_test_017"
 PW = "pw_017_test"
 ROLLEN = ("lzs17_writer", "lzs17_reader", "lzs17alt_writer", "lzs17alt_reader")
-SKRIPTE = sorted(f.name for f in SQL.glob("0*.sql"))
+SKRIPTE = sorted(f.name for f in SQL.glob("0*.sql") if f.name[:3] <= "017")
 DREI = {"werte", "_luecken", "_zeitmittel_rechnen"}
 
 pytestmark = [
@@ -100,7 +103,7 @@ def datenbank():
 
 
 async def test_integration_arbeitet_mit_schema_17(datenbank) -> None:
-    assert SCHEMA_VERSION_MAX == 17
+    assert SCHEMA_VERSION_MAX >= 17
     d = Datenbank(Verbindungsdaten(HOST, PORT, DB, "lzs17_writer", PW, "lzs17"), "test")
     await d.verbinden()
     try:
@@ -115,12 +118,15 @@ async def test_integration_arbeitet_mit_schema_17(datenbank) -> None:
 
 
 def test_997_alle_skripte_mit_017(datenbank) -> None:
-    """997 kennt für jede Funktion aus 001–017 genau die zuletzt eingespielte Fassung."""
+    """997 kennt für jede Funktion aus 001–017 die zuletzt eingespielte Fassung – bis auf die, die
+    seit 0.1.50 aus 018 kommen (darunter die drei aus 017); die weichen in diesem Schema ohne 018 ab."""
     liste = _liste_997()
     ist = _fassungen("lzs17")
-    assert {n for n, (_m, s) in liste.items() if s.startswith("017_")} == DREI
-    falsch = {n: (m, ist.get(n)) for n, (m, _s) in liste.items() if ist.get(n) != m}
+    aus_018 = {n for n, (_m, s) in liste.items() if s.startswith("018_")}
+    assert DREI < aus_018 and not {n for n, (_m, s) in liste.items() if s.startswith("017_")}
+    falsch = {n: (m, ist.get(n)) for n, (m, _s) in liste.items() if n not in aus_018 and ist.get(n) != m}
     assert not falsch, falsch
+    assert all(ist.get(n) != liste[n][0] for n in aus_018), "ohne 018 müssen diese Funktionen abweichen oder fehlen"
 
 
 def test_994_besteht_mit_017(datenbank) -> None:
@@ -131,14 +137,11 @@ def test_994_besteht_mit_017(datenbank) -> None:
 
 def test_ohne_die_korrekturen_meldet_997_die_drei_und_994_scheitert_an_jeder_stelle(datenbank, tmp_path) -> None:
     """Die Gegenprobe im Schema mit den Fassungen von vor 017 (009/010/014/015 erneut eingespielt):
-    997 meldet genau die drei Funktionen; 994 – als Warnungen gelesen – scheitert an jeder Prüfung.
-    Danach 017 noch einmal: alles stimmt wieder."""
-    liste = _liste_997()
+    genau die drei Funktionen unterscheiden sich vom Stand mit 017; 994 – als Warnungen gelesen –
+    scheitert an jeder Prüfung. Danach 017 noch einmal: alles stimmt wieder."""
+    mit = _fassungen("lzs17")
     ist = _fassungen("lzs17alt")
-    assert {n for n, (m, _s) in liste.items() if ist.get(n) != m} == DREI
-    aus = _psql(datei=SQL / "997_abgleich_skripte.sql", schema="lzs17alt").stdout
-    for n in DREI:
-        assert re.search(rf"^{n}\|017_korrekturen\.sql\|abweichend\|", aus, re.M), aus[:600]
+    assert set(mit) == set(ist) and {n for n in mit if mit[n] != ist[n]} == DREI
 
     assert _psql(datei=SQL / "994_selbsttest_017.sql", schema="lzs17alt", pruefen=False).returncode != 0   # bricht bei 50 ab
     warn = tmp_path / "994_warn.sql"
@@ -148,5 +151,4 @@ def test_ohne_die_korrekturen_meldet_997_die_drei_und_994_scheitert_an_jeder_ste
     assert re.findall(r"(?:WARNING|WARNUNG):\s+(5\d):", r.stderr) == ["50", "50", "51", "52", "52"], r.stderr[-1500:]
 
     _einspielen("lzs17alt", ["017_korrekturen.sql"])
-    ist = _fassungen("lzs17alt")
-    assert not {n for n, (m, _s) in liste.items() if ist.get(n) != m}
+    assert _fassungen("lzs17alt") == mit

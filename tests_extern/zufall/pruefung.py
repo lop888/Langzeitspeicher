@@ -70,12 +70,17 @@ class Wahrheit:
             v.sort(key=lambda x: x[0])
         self.lebend = sorted((us(a), us(b)) for a, b in lauf.lebend)
         self.start_neu = us(lauf.start_neu)
-        # Entitäten mit Fehler-Entität: ihre Ausfälle bleiben für immer bekannt. Ohne sie steht ein Ausfall nur als
-        # Markierung in den Rohdaten – und ist mit dem Löschen der Rohdaten (nach 10 Tagen) vergessen (bekannte Grenze).
-        self.mit_fehler = {e["name"] for e in lauf.welt["ents"] if e["fehler"]}
-        self.roh_ab = -(10 ** 30)                # bis hier sind Rohdaten gelöscht (setzt pruefpunkt)
+        # Umstieg mitten im Lauf (sim.py --umstieg): Zeitmittel vor diesen Marken sind mit den alten Fassungen
+        # gerechnet und bleiben so – sie werden nicht streng verglichen.
+        self.zm_alt = {st: us(t) for st, t in getattr(lauf, "zm_alt", {}).items()}
+        # Mehrere verschiedene Zahlen in derselben Mikrosekunde: Solange die Rohdaten da sind, gilt als Anfangswert
+        # des nächsten Rasters die größte. Sind sie gelöscht (nach 10 Tagen), kommt der Anfangswert aus stufe_60 –
+        # dort steht als letzter Wert eine der Zahlen, welche, ist nicht festgelegt (last() der Stufe). Raster, deren
+        # Anfangswert an einem so alten Gleichstand hängt, werden gezählt statt streng verglichen.
+        self.jetzt = us(lauf.uhr.jetzt) if getattr(lauf.uhr, "jetzt", None) else 0
         self.unsicher: set = set()
-        self.vergessen: set = set()
+        # Seit 018 hält der Server Ausfall-Markierungen fest, bevor er die Rohdaten löscht: Ein Ausfall bleibt
+        # bekannt, ob er über die Fehler-Entität oder nur über die Markierung im Sensor gemeldet wurde.
         self.arch = defaultdict(list)            # e_id -> [(us, summe, anzahl, letzter, text)] – Altdaten vor dem Start
         for (eid, z), (su, n, lz, tx) in lauf.archiv.items():
             self.arch[eid].append((us(z), su, n, lz, tx))
@@ -141,31 +146,26 @@ class Wahrheit:
                 out.append((u, z))
         return out
 
-    def gleichstand(self, name: str) -> set:
-        """Zeitstempel, zu denen mehrere verschiedene Einträge vorliegen (welcher „gilt“, ist dann Auslegungssache)."""
-        out, ev = set(), self.je.get(name, [])
-        for i in range(1, len(ev)):
-            if ev[i][0] == ev[i - 1][0] and ev[i][1:] != ev[i - 1][1:]:
-                out.add(ev[i][0])
-        return out
+    def gleichstand_zahlen(self, name: str) -> set:
+        """Zeitstempel, zu denen mehrere verschiedene Zahlen vorliegen."""
+        je_zeit = defaultdict(set)
+        for u, z, _tx in self.je.get(name, []):
+            if z is not None:
+                je_zeit[u].add(z)
+        return {u for u, zs in je_zeit.items() if len(zs) > 1}
 
     def zeitmittel(self, stufe: str, bis_us: int) -> dict:
         """(eid, raster) -> (integral, dauer) für jedes Raster mit mindestens einem Eintrag, das bis bis_us endet.
-        self.unsicher sammelt die Raster, deren Anfangswert von einem doppelten Zeitstempel abhängt."""
+        Mehrere Einträge zum selben Zeitpunkt: es gilt ein gültiger Wert, unter mehreren der größte (verlauf).
+        self.unsicher sammelt die Raster, deren Anfangswert an einem Gleichstand hängt, der älter ist als die Rohdaten."""
         out = {}
+        alt = self.jetzt - 9 * 86_400_000_000    # davor können die Rohzeilen des Gleichstands schon gelöscht sein
         for name in self.je:
             v = self.verlauf(name)
             if not v:
                 continue
             eid = self.ids[name]
-            if not name.endswith("#f1g"):
-                # Rückkehr nach einem langen Ausfall mit Markierung: die Markierung ist mit den Rohdaten gelöscht,
-                # der Server kann den alten Wert bis zur Rückkehr mitzählen (bekannte Grenze, wird gezählt).
-                # Das gilt auch mit Fehler-Entität – das Zeitmittel liest nur die Markierung im Sensor selbst.
-                for a, b in self.ausfall_intervalle(name):
-                    if b is not None and b - a > 9 * 86_400_000_000:
-                        self.vergessen.add((stufe, eid, raster(b, stufe)))
-            gl = self.gleichstand(name)
+            gl = self.gleichstand_zahlen(name)
             belegt = sorted({raster(u, stufe) for u, _ in v})
             zeiten = [u for u, _ in v]
             for r in belegt:
@@ -173,7 +173,7 @@ class Wahrheit:
                 if e > bis_us:
                     continue
                 i = max(0, bisect.bisect_right(zeiten, r) - 1)
-                if v[i][0] < r and v[i][0] in gl:
+                if gl and v[i][0] < r and v[i][0] in gl and v[i][0] < alt:
                     self.unsicher.add((stufe, eid, r))
                 integral = dauer = 0.0
                 while i < len(v) and v[i][0] < e:
@@ -209,11 +209,6 @@ class Wahrheit:
                 out[-1][1] = u
             zustand = neu
         return out
-
-    def ausfall_bekannt(self, name: str) -> list:
-        """Die Ausfälle, die der Server noch kennen kann (siehe mit_fehler / roh_ab)."""
-        alle = self.ausfall_intervalle(name)
-        return alle if name in self.mit_fehler else [x for x in alle if x[0] >= self.roh_ab]
 
     def lebens_luecken(self) -> list:
         """[(beginn, ende)] – zwischen zwei Lebenszeichen liegen mehr als 5 Minuten: HA hat nachweislich nichts geliefert."""
@@ -254,7 +249,7 @@ class Wahrheit:
         Ein None in der Wertemenge heißt „kein Wert“. Für Raster mit unklarem Anfangswert steht "?" in der Menge."""
         ev = self.je.get(name, [])
         zeiten = [u for u, _, _ in ev]
-        aus = self.ausfall_bekannt(name)
+        aus = self.ausfall_intervalle(name)
         luecken = self.lebens_luecken()
         ende = min(bis, jetzt)
         # noch offene Lücke: das letzte Lebenszeichen ist länger als 5 Minuten her (HA ist gerade aus)
@@ -274,14 +269,42 @@ class Wahrheit:
         arch = self.arch.get(eid, [])
         azeiten = [a[0] for a in arch]
         sn = self.start_neu
-        grenztag_ende = raster_ende(raster(sn, "tag"), "tag")
+        starttag = raster(sn, "tag")             # der Tag, in dem der Start liegt (Altdaten bis sn, neue Daten ab sn)
         out = []
         r = raster(von, stufe)
         if r < von:
             r = raster_ende(r, stufe)
-        r0 = r                                   # erstes Raster der Abfrage
         while r < ende:
             e = raster_ende(r, stufe)
+            if stufe == "tag" and r == starttag and starttag < sn:
+                ah = arch[bisect.bisect_left(azeiten, r):bisect.bisect_left(azeiten, sn)]
+                drin = ev[bisect.bisect_left(zeiten, r):bisect.bisect_left(zeiten, e)]
+                if ah or drin:
+                    zahlen = [(u, z) for u, z, _ in drin if z is not None]
+                    texte = [(u, tx) for u, _, tx in drin if tx is not None]
+                    alt_lz = [a[3] for a in ah if a[3] is not None]
+                    alt_lt = [a[4] for a in ah if a[4] is not None]
+                    tset = {tx for u, tx in texte if u == texte[-1][0]} if texte else {alt_lt[-1] if alt_lt else None}
+                    if sum(a[2] for a in ah) + len(zahlen) == 0 and tset == {None}:
+                        out.append((r, {None}, {None}, "ausfall"))
+                    elif art == "letzter":
+                        out.append((r, {z for u, z in zahlen if u == zahlen[-1][0]} if zahlen else {alt_lz[-1] if alt_lz else None},
+                                    tset, "wert"))
+                    else:
+                        # zeitgewichtet: jede Altdaten-Stunde eine Stunde mit ihrem Stundenmittel, der neue Teil mit seinem Zeitmittel
+                        mit = [a for a in ah if a[2] > 0 and a[1] is not None]
+                        a_int, a_dur = sum(a[1] / a[2] * 3600 for a in mit), 3600.0 * len(mit)
+                        if r < self.zm_alt.get("tag", 0) or ("tag", eid, r) in self.unsicher:
+                            wset = {"?"}             # Zeitmittel dieses Tages: von vor dem Umstieg oder alter Gleichstand
+                        elif (eid, r) in zm and e <= zm_bis:
+                            wset = {(a_int + zm[(eid, r)][0]) / (a_dur + zm[(eid, r)][1])}
+                        elif zahlen:
+                            wset = {"?"}             # Zeitmittel des neuen Teils steht noch aus: Wechsel-Mittel über die Zeit seit dem Start
+                        else:
+                            wset = {a_int / a_dur if a_dur else None}
+                        out.append((r, wset, tset, "wert"))
+                    r = e
+                    continue
             if stufe in ("60", "tag") and e <= sn:
                 # Archivzone: ein Raster, das vor dem Start endet, kommt aus den Altdaten
                 drin = arch[bisect.bisect_left(azeiten, r):bisect.bisect_left(azeiten, e)]
@@ -307,12 +330,6 @@ class Wahrheit:
                 out.append((r, {None}, {None}, "ausfall"))
             elif any(a <= r and (b is None or r < b) for a, b in luecken):
                 out.append((r, {None}, {None}, "keine_daten"))
-            elif i0 and raster(zeiten[i0 - 1], stufe) >= r0 and not any(z is not None or tx is not None
-                                for _, z, tx in ev[bisect.bisect_left(zeiten, raster(zeiten[i0 - 1], stufe)):i0]):
-                # das jüngste Raster davor enthält nur eine Ausfall-Markierung und liegt im abgefragten Zeitraum:
-                # nichts bekannt. Liegt es davor, nimmt der Server den Wert von vor der Markierung (bekannte Grenze:
-                # ohne Fehler-Entität hängt der Stand nach einem vergessenen Ausfall vom Beginn der Abfrage ab).
-                out.append((r, {None}, {None}, "keine_daten"))
             else:
                 lz = [(u, z) for u, z, _ in ev[:i0] if z is not None]
                 lt = [(u, tx) for u, _, tx in ev[:i0] if tx is not None]
@@ -321,16 +338,6 @@ class Wahrheit:
                 if not lz or not lt:
                     # nichts Neues bekannt: der letzte Stand der Altdaten gilt weiter
                     az, at = self.archiv_stand(eid, min(r, sn))
-                    if stufe == "tag" and r >= grenztag_ende:
-                        # Tag des Starts: seine Altdaten-Stunden zählen in keinem Tageswert; der Server führt
-                        # darum je nach Beginn der Abfrage den Stand vom Vortag weiter (beides zulässig, wird gezählt)
-                        bz, bt = self.archiv_stand(eid, raster(sn, "tag"))
-                        if (bz, bt) != (az, at):
-                            self.grenztag = getattr(self, "grenztag", 0) + 1
-                            if not lz:
-                                wset.add(bz)
-                            if not lt:
-                                tset.add(bt)
                     if not lz:
                         wset.add(az)
                     if not lt:
@@ -359,17 +366,15 @@ class Wahrheit:
             wset = {sum(z for _, z in zahlen) / len(zahlen)} if (eid, r) not in zm or e > zm_bis else set()
             if (eid, r) in zm:
                 wset.add(zm[(eid, r)][0] / zm[(eid, r)][1])
-            if e > zm_bis or (stufe, eid, r) in self.unsicher or (stufe, eid, r) in self.vergessen:
-                wset.add("?")
+            if e > zm_bis or r < self.zm_alt.get(stufe, 0) or (stufe, eid, r) in self.unsicher:
+                wset.add("?")                    # noch nicht berechnet (bis dahin das Wechsel-Mittel), von vor dem Umstieg
+                #                                  oder Anfangswert an einem Gleichstand, der älter ist als die Rohdaten
         return wset, tset, "wert"
 
 
 async def pruefpunkt(lauf, jetzt: datetime) -> None:
     w = Wahrheit(lauf)
     con = lauf.con
-    geloescht = await con.fetchval("SELECT wert::timestamptz FROM einstellung WHERE name = 'roh_geloescht_bis'")
-    if geloescht is not None:
-        w.roh_ab = us(geloescht)
     j_us = us(jetzt)
     name_von = {v: k for k, v in lauf.ids.items()}
     alt_15 = us(jetzt - timedelta(days=30))          # davor darf stufe_15 / zeitmittel_15 gelöscht sein
@@ -415,19 +420,20 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
         for k, (si, sd) in soll.items():
             wo = f"zeitmittel_{stufe} {name_von[k[0]]} {zeit(k[1]).isoformat()}"
             i = ist.get(k)
+            if k[1] < w.zm_alt.get(stufe, 0):
+                continue                         # von vor dem Umstieg (alte Fassung der Rechnung)
+            if (stufe, k[0], k[1]) in w.unsicher:
+                lauf.zaehler["gleichstand_alt"] = lauf.zaehler.get("gleichstand_alt", 0) + 1
+                continue
             if i is None:
                 if not (stufe == "15" and k[1] < alt_15) and not spaet(stufe, k[1]):
                     lauf.befund("zm_fehlt", f"{wo}: fehlt (Soll: Mittel {si / sd:.6g} über {sd:.3f} s)", stufe=stufe)
             elif spaet(stufe, k[1]):
                 continue
-            elif (stufe, k[0], k[1]) in w.unsicher:
-                lauf.zaehler["gleichstand"] = lauf.zaehler.get("gleichstand", 0) + 1
-            elif (stufe, k[0], k[1]) in w.vergessen:
-                lauf.zaehler["ausfall_vergessen"] = lauf.zaehler.get("ausfall_vergessen", 0) + 1
             elif not nah(i[1], sd, ab=2e-3) or not nah(i[0] / i[1], si / sd, rel=1e-7, ab=1e-6):
                 lauf.befund("zm_falsch", f"{wo}: Mittel {i[0] / i[1]:.9g} über {i[1]:.3f} s, Soll {si / sd:.9g} über {sd:.3f} s", stufe=stufe)
         for k in ist.keys() - soll.keys():
-            if k[1] < us(marken[f"zm_{stufe}"]) and not spaet(stufe, k[1]) and (stufe, k[0], k[1]) not in w.vergessen:
+            if k[1] < us(marken[f"zm_{stufe}"]) and not spaet(stufe, k[1]) and k[1] >= w.zm_alt.get(stufe, 0):
                 lauf.befund("zm_zuviel", f"zeitmittel_{stufe} {name_von.get(k[0], k[0])} {zeit(k[1]).isoformat()}: {ist[k]} ohne Soll", stufe=stufe)
 
     # ---------------------------------------------------------------- P3 werte(): Zufallsabfragen
@@ -544,18 +550,7 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
                     continue
                 if not gleich(frueher, ist):
                     ab = next(((a, b) for a, b in zip(frueher, ist) if not gleich([a], [b])), (None, None))
-                    grenz = stufe == "tag" and ab[1] is not None and ab[1][0] >= raster_ende(raster(w.start_neu, "tag"), "tag") and ab[1][3] == "unveraendert"
-                    # Ausfall nur als Markierung, Rohdaten gelöscht: der Stand danach hängt vom Beginn der Abfrage ab (bekannte Grenze)
-                    marke = (name not in w.mit_fehler and ab[0] is not None and {ab[0][3], ab[1][3]} == {"keine_daten", "unveraendert"}
-                             and any(z is None and tx is None for _, z, tx in w.je.get(name, [])))
-                    if grenz:
-                        lauf.zaehler["grenztag"] = lauf.zaehler.get("grenztag", 0) + 1
-                    elif marke:
-                        lauf.zaehler["ausfall_vergessen"] = lauf.zaehler.get("ausfall_vergessen", 0) + 1
-                    else:
-                        lauf.befund("werte_beginn", f"{wo}: mit Beginn {zeit(von2).isoformat()} anders – {ab[0]} statt {ab[1]}", stufe=stufe)
-
-    lauf.zaehler["grenztag"] = lauf.zaehler.get("grenztag", 0) + getattr(w, "grenztag", 0)
+                    lauf.befund("werte_beginn", f"{wo}: mit Beginn {zeit(von2).isoformat()} anders – {ab[0]} statt {ab[1]}", stufe=stufe)
 
     # ---------------------------------------------------------------- P5 Ausfall-Liste
     for _ in range(3):
@@ -650,6 +645,13 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
             if lo is None and e <= w.start_neu:
                 continue
             ws, ts, _st = w.rasterwert(name, ev[bisect.bisect_left(zeiten, r):bisect.bisect_left(zeiten, e)], r, e, stufe, zm, zm_bis[stufe])
+            if art == "mittel" and ws == {None} and ts == {None}:
+                # ltss_kompat kennt keinen Status. Steht im Raster nur eine Ausfall-Markierung, war der Sensor aber zu
+                # Beginn noch gültig, zeigt die Sicht das Zeitmittel dieses Anfangs (werte() meldet dafür „ausfall“).
+                if (eid, r) in zm and zm[(eid, r)][1] > 0:
+                    ws = {zm[(eid, r)][0] / zm[(eid, r)][1]}
+                if e > zm_bis[stufe] or r < w.zm_alt.get(stufe, 0) or (stufe, eid, r) in w.unsicher:
+                    ws = ws | {"?"}
             soll.append((r, ws, ts))
     for a in w.arch.get(eid, []):
         if von <= a[0] < bis:

@@ -3,8 +3,9 @@
 Stelle trifft. Läuft wie sim.py gegen den Wegwerf-Cluster mit stellbarer Uhr und prüft mit derselben
 zweiten Rechnung (pruefung.py). Aufruf: gezielt.py [--port 5434] [fall ...]
 
-selten, neu, luecke_doppelt und altdaten_auto schlagen mit dem Stand vor 017 fehl (--sql-bis 16).
-rueckkehr und rueckkehr_stunde halten die bekannte Grenze fest (Ausfall-Markierung älter als die Rohdaten)."""
+selten, neu, luecke_doppelt und altdaten_auto schlagen mit dem Stand vor 017 fehl (--sql-bis 16),
+rueckkehr, rueckkehr_stunde, markierung_wiederholt, starttag, zahl_gleichstand und text_gleichstand mit dem
+Stand vor 018 (--sql-bis 17)."""
 from __future__ import annotations
 
 import argparse
@@ -58,10 +59,9 @@ def fall_neu(tage=3):
 
 
 def fall_rueckkehr(tage=17):
-    """Ein Sensor fällt aus (nur Markierung, keine Fehler-Entität), bleibt 12 Tage weg und kommt zurück. Die Stunde
-    der Markierung enthält sonst nichts: Stunde und Tag der Rückkehr zählen den Wert von vor dem Ausfall nicht mit.
-    Die Markierung selbst ist nach 10 Tagen gelöscht – wie werte() die Zeit dann zeigt, hängt vom Beginn der Abfrage
-    ab (bekannte Grenze, wird gezählt, kein Fehler)."""
+    """Ein Sensor fällt aus (nur Markierung, keine Fehler-Entität), bleibt 12 Tage weg und kommt zurück. Die
+    Markierung ist nach 10 Tagen aus den Rohdaten gelöscht; werte() muss die ganze Zeit trotzdem als Ausfall zeigen,
+    gleich, wo die Abfrage beginnt (seit 018: der Server hält Markierungen fest)."""
     ev = [(T0 + timedelta(minutes=5), "sensor.weg", 500.0, None),
           (T0 + timedelta(days=1, hours=3, minutes=20), "sensor.weg", None, None),
           (T0 + timedelta(days=13, hours=12, minutes=7), "sensor.weg", 100.0, None),
@@ -72,9 +72,8 @@ def fall_rueckkehr(tage=17):
 
 
 def fall_rueckkehr_stunde(tage=17):
-    """Wie rueckkehr, aber in der Stunde der Markierung liegt noch ein gültiger Wert. Hier greift die bekannte
-    Grenze: Die Markierung ist nach 10 Tagen gelöscht, die Stufe weiß nichts von ihr (wird gezählt, kein Fehler).
-    Der Fall hält fest, dass sich daran nichts unbemerkt ändert und dass nichts anderes abweicht."""
+    """Wie rueckkehr, aber in der Stunde der Markierung liegt noch ein gültiger Wert. Vor 018 zählte das Zeitmittel
+    in Stunde und Tag der Rückkehr diesen alten Wert bis zur Rückkehr mit, und werte() zeigte ihn als unverändert."""
     tage, welt = fall_rueckkehr(tage)
     welt["ereignisse"] = sorted(welt["ereignisse"] + [(T0 + timedelta(days=1, hours=3, minutes=5), "sensor.weg", 480.0, None)],
                                 key=lambda x: (x[0], x[1]))
@@ -115,8 +114,90 @@ def fall_altdaten_auto(tage=4):
     return tage, {"ents": [ent("sensor.alt")], "ereignisse": ev, "ha_aus": [], "db_aus": [], "archiv": archiv, "nachher": nachher}
 
 
+def fall_markierung_wiederholt(tage=30):
+    """Lücken-Modus „NULL“: im Ausfall kommen weitere Markierungen, auch noch nach 10 Tagen; danach ein zweiter,
+    kurzer Ausfall. Festgehalten sein müssen genau zwei Ausfälle mit dem richtigen Beginn und Ende."""
+    a1, b1 = T0 + timedelta(days=1, hours=3, minutes=20), T0 + timedelta(days=14, hours=9, minutes=2)
+    a2, b2 = T0 + timedelta(days=15, hours=1), T0 + timedelta(days=15, hours=1, minutes=40)
+    ev = [(T0 + timedelta(minutes=5), "sensor.null", 500.0, None), (a1 - timedelta(minutes=10), "sensor.null", 480.0, None),
+          (a1, "sensor.null", None, None)]
+    ev += [(a1 + timedelta(days=d, hours=7), "sensor.null", None, None) for d in (0, 2, 5, 9, 11, 12)]
+    ev += [(b1, "sensor.null", 100.0, None), (a2, "sensor.null", None, None), (a2 + timedelta(minutes=5), "sensor.null", None, None),
+           (b2, "sensor.null", 110.0, None)]
+    ev += takt("sensor.nachbar", T0, T0 + timedelta(days=tage), 600)
+
+    async def nachher(lauf):
+        ist = [(r["beginn"], r["ende"]) for r in await lauf.con.fetch(
+            "SELECT a.beginn, a.ende FROM ausfall_marke a JOIN entitaet e ON e.id = a.entitaet_id "
+            "WHERE e.entity_id = 'sensor.null' ORDER BY 1")]
+        if ist != [(a1, b1), (a2, b2)]:
+            lauf.befund("marken", f"festgehalten {[(str(x), str(y)) for x, y in ist]}, erwartet {[(str(a1), str(b1)), (str(a2), str(b2))]}")
+    return tage, {"ents": [ent("sensor.null"), ent("sensor.nachbar")], "ereignisse": sorted(ev, key=lambda x: (x[0], x[1])),
+                  "ha_aus": [], "db_aus": [], "archiv": [], "nachher": nachher}
+
+
+def fall_starttag(tage=3):
+    """Der Tag, in dem der Start liegt: zwei Altdaten-Stunden (00–02 Uhr Berlin), danach neue Werte. Der Tageswert
+    muss beides enthalten – als Mittel (zeitgewichtet) und als letzter Wert."""
+    ev = takt("sensor.mittel", T0 + timedelta(minutes=3), T0 + timedelta(days=tage), 900, 100.0)
+    ev += [(T0 + timedelta(hours=30), "sensor.stand", 77.0, None)]            # Zähler: am Starttag selbst nichts Neues
+    archiv = [(0.0, [("sensor.mittel", T0 - timedelta(hours=k), 10.0 * 4, 4, 12.0, None) for k in range(1, 30)]
+                    + [("sensor.stand", T0 - timedelta(hours=k), 50.0 - k, 1, 50.0 - k, None) for k in range(1, 30)])]
+
+    async def nachher(lauf):
+        import pruefung
+        w = pruefung.Wahrheit(lauf)
+        tag = T0 - timedelta(hours=2)                                         # 08.10. 00:00 Berlin
+        for name in ("sensor.mittel", "sensor.stand"):
+            ist = await lauf.con.fetch("SELECT zeit, wert, status FROM werte($1, $2, $3, 'tag')", name, tag, tag + timedelta(days=1))
+            zm_bis = pruefung.us(await lauf.con.fetchval("SELECT wert::timestamptz FROM einstellung WHERE name = 'zm_tag'"))
+            soll = w.werte_soll(name, pruefung.us(tag), pruefung.us(tag + timedelta(days=1)), "tag", pruefung.us(lauf.uhr.jetzt), zm_bis)
+            if len(ist) != 1 or ist[0]["status"] != "wert" or not any(pruefung.nah(ist[0]["wert"], x, rel=1e-7) for x in soll[0][1]):
+                lauf.befund("starttag", f"{name}: Tageswert {[(str(r['zeit']), r['wert'], r['status']) for r in ist]}, erwartet {soll[0][1]}")
+        # das Mittel des Starttags liegt zwischen Altdaten (10) und neuen Werten (100 bis 106): beides zählt
+        m = await lauf.con.fetchval("SELECT wert FROM werte('sensor.mittel', $1, $2, 'tag')", tag, tag + timedelta(days=1))
+        if m is None or not 80 < m < 100:
+            lauf.befund("starttag", f"sensor.mittel: Tagesmittel {m}, erwartet zwischen 80 und 100 (2 Stunden mit 10, 22 Stunden mit etwa 103)")
+        s_ = await lauf.con.fetchval("SELECT wert FROM werte('sensor.stand', $1, $2, 'tag')", tag, tag + timedelta(days=1))
+        if s_ != 49.0:
+            lauf.befund("starttag", f"sensor.stand: Tageswert {s_}, erwartet 49 (letzte Altdaten-Stunde des Tages)")
+    return tage, {"ents": [ent("sensor.mittel"), ent("sensor.stand", "zaehler", "letzter")], "ereignisse": sorted(ev, key=lambda x: (x[0], x[1])),
+                  "ha_aus": [], "db_aus": [], "archiv": archiv, "nachher": nachher}
+
+
+def fall_zahl_gleichstand(tage=2):
+    """Zwei verschiedene Zahlen in derselben Mikrosekunde, danach 40 Minuten nichts: Bis zum nächsten Wert gilt die
+    größere – auch über die Grenze des Rechenfensters hinweg (zwei Entitäten, in beiden Reihenfolgen geliefert)."""
+    t = T0 + timedelta(days=1, hours=6, minutes=50)
+    ev = [(T0 + timedelta(minutes=5), "sensor.gl_a", 1.0, None), (T0 + timedelta(minutes=5), "sensor.gl_b", 1.0, None),
+          (t, "sensor.gl_a", 5.0, None), (t, "sensor.gl_a", 9.0, None), (t, "sensor.gl_b", 9.0, None), (t, "sensor.gl_b", 5.0, None),
+          (t + timedelta(minutes=40), "sensor.gl_a", 2.0, None), (t + timedelta(minutes=40), "sensor.gl_b", 2.0, None)]
+    ev += takt("sensor.nachbar", T0, T0 + timedelta(days=tage), 600)
+    return tage, {"ents": [ent("sensor.gl_a"), ent("sensor.gl_b"), ent("sensor.nachbar")], "ereignisse": sorted(ev, key=lambda x: x[0]),
+                  "ha_aus": [], "db_aus": [], "archiv": []}
+
+
+def fall_text_gleichstand(tage=14):
+    """Zwei verschiedene Texte in derselben Mikrosekunde als letzte Texte eines Rasters (zwei Entitäten, in beiden
+    Reihenfolgen geliefert): lzs_aufraeumen darf deswegen nicht anhalten – die Rohdaten müssen nach 10 Tagen weg sein."""
+    t = T0 + timedelta(days=1, hours=6, minutes=50)
+    ev = [(T0 + timedelta(minutes=5), "sensor.tx_a", None, "off"), (T0 + timedelta(minutes=5), "sensor.tx_b", None, "off"),
+          (t, "sensor.tx_a", None, "heat"), (t, "sensor.tx_a", None, "idle"), (t, "sensor.tx_b", None, "idle"), (t, "sensor.tx_b", None, "heat"),
+          (t + timedelta(hours=3), "sensor.tx_a", None, "off"), (t + timedelta(hours=3), "sensor.tx_b", None, "off")]
+    ev += takt("sensor.nachbar", T0, T0 + timedelta(days=tage), 600)
+
+    async def nachher(lauf):
+        bis = await lauf.con.fetchval("SELECT wert::timestamptz FROM einstellung WHERE name = 'roh_geloescht_bis'")
+        if bis is None or bis < T0 + timedelta(days=2):
+            lauf.befund("text_gleichstand", f"Rohdaten des Tages mit den zwei Texten sind nicht gelöscht (roh_geloescht_bis = {bis})")
+    return tage, {"ents": [ent("sensor.tx_a", "text", "letzter"), ent("sensor.tx_b", "text", "letzter"), ent("sensor.nachbar")],
+                  "ereignisse": sorted(ev, key=lambda x: x[0]), "ha_aus": [], "db_aus": [], "archiv": [], "nachher": nachher}
+
+
 FAELLE = {"selten": fall_selten, "neu": fall_neu, "rueckkehr": fall_rueckkehr, "rueckkehr_stunde": fall_rueckkehr_stunde,
-          "luecke_doppelt": fall_luecke_doppelt, "altdaten_auto": fall_altdaten_auto}
+          "luecke_doppelt": fall_luecke_doppelt, "altdaten_auto": fall_altdaten_auto,
+          "markierung_wiederholt": fall_markierung_wiederholt, "starttag": fall_starttag,
+          "zahl_gleichstand": fall_zahl_gleichstand, "text_gleichstand": fall_text_gleichstand}
 
 
 def main() -> None:
@@ -138,7 +219,10 @@ def main() -> None:
                                  uhr=uhr, zone="Europe/Berlin", abfragen=25, lang=False, gleichstand=False, sql_bis=a.sql_bis, aus="", behalten=True, fortschritt=False)
         lauf = sim.Lauf(arg, welt)
         lauf.nachher = welt.pop("nachher", None)
-        asyncio.run(lauf.lauf())
+        try:
+            asyncio.run(lauf.lauf())
+        except Exception as e:  # noqa: BLE001 – z. B. eine Tabelle, die es im älteren Stand noch nicht gibt
+            lauf.befunde.append({"art": "abbruch", "zeit": None, "was": f"{type(e).__name__}: {e}"[:300]})
         arten = {}
         for b in lauf.befunde:
             arten[b["art"]] = arten.get(b["art"], 0) + 1
