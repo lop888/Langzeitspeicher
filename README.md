@@ -1,12 +1,11 @@
 # Langzeitspeicher (lzs)
 
 Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
-**PostgreSQL + TimescaleDB** auf einem eigenen Server speichert – als Ersatz für
-[LTSS](https://github.com/freol35241/ltss). Der Server verdichtet und räumt selbst auf,
-die Integration filtert, puffert und liefert. Alles wird über die HA-Oberfläche
-eingestellt.
+**PostgreSQL + TimescaleDB** auf einem eigenen Server speichert. Der Server verdichtet
+und räumt selbst auf, die Integration filtert, puffert und liefert. Alles wird über die
+HA-Oberfläche eingestellt.
 
-> **Status: Vorabversion (0.1.x, aktuell 0.1.47).** Seit Ende 2026 im täglichen Einsatz mit rund
+> **Status: Vorabversion (0.1.x, aktuell 0.1.51).** Seit Ende 2026 im täglichen Einsatz mit rund
 > 2.000 Entitäten und ~1,5 Mio. Zeilen am Tag. Schnittstellen und Skripte können sich
 > noch ändern. Vor dem Einsatz bitte [Einrichtung](#einrichtung) ganz lesen.
 
@@ -551,7 +550,7 @@ laufen lassen.
 ## English summary
 
 **Langzeitspeicher** ("long-term storage") is a Home Assistant custom integration that stores
-entity states in **PostgreSQL + TimescaleDB** on a separate server, as a replacement for LTSS.
+entity states in **PostgreSQL + TimescaleDB** on a separate server.
 
 - Raw values for 10 days, then 15-min / hourly / daily continuous aggregates (hourly and daily
   kept forever), time-weighted means, "last value" for counters/switches, compression per entity.
