@@ -2,6 +2,67 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.49 – 2026-12-19 (SQL 017, Schema-Version 17; Integration kennt die neue Nummer, sonst unverändert)
+
+**Zufallstest der Server-Funktionen** (Claude, 19.12.2026, Stand 0.1.48 / Schema 16). Neu: `tests_extern/zufall` – ein
+eigener PostgreSQL-16-Cluster mit TimescaleDB 2.32.1 läuft mit **gestellter Uhr** (libfaketime); eine Simulation geht
+Schritt für Schritt durch simulierte Wochen: Zufallsdaten (Messwerte, Zähler, Texte, Ausfälle über Fehler-Entität und
+über Markierung, Zeiten ohne Home Assistant, Zeiten ohne db-server mit Nachlieferung in komprimierte Chunks, Altdaten-Importe),
+alle Jobs zu ihren Zeiten (Verdichten 15/60/Tag, `lzs_zeitmittel`, `lzs_aufraeumen`, `lzs_archiv_tag`, `lieferung_aufraeumen`,
+Kompression). An Prüfpunkten wird alles, was der Server liefert, mit einer **zweiten, unabhängigen Rechnung** verglichen:
+Stufen, Zeitmittel, `werte()` in allen Stufen und ohne Stufe, `ausfaelle()`, `ausfall_rangliste()`, `ltss_kompat`,
+Archiv und seine Tageswerte, und dass nichts zu früh gelöscht wird.
+Schlussrunde auf dem Endstand: **44 Läufe, 1.874 simulierte Tage, 10.954.789 Rohzeilen, 542 Prüfpunkte,
+15.372.470 Einzelvergleiche, 68.535 Abfragen – keine Abweichung.** Dieselben 12 Zufallsfolgen gegen den Stand davor
+(Schema 16): Abweichungen in 12 von 12 Läufen. Dabei: Zeitumstellung im März und im Oktober, Jahreswechsel, Schritt 15 und 60
+Minuten, Start auf und neben dem Raster, Datenbank in Europe/Berlin und in UTC, Läufe über 70 Tage. Außerhalb der Auslegung
+(db-server 9,5 bis 12 Tage weg, 3 Läufe): `lzs_aufraeumen` hält wie vorgesehen an, löscht nichts und nennt den Befehl zum
+Nachrechnen.
+
+Gefunden und behoben (alles in `017_korrekturen.sql`, je mit gezieltem Fall in `tests_extern/zufall/gezielt.py` und
+Test in `994_selbsttest_017.sql`; keine der Stellen hat Daten verloren oder verfälscht gespeichert):
+
+- **Zeitmittel 15 min, erster Wert nach langer Ruhe (SQL):** Hat eine Entität keine Rohzeile vor dem Raster – sie ist neu,
+  oder ihr letzter Wert ist älter als 10 Tage und damit aus den Rohdaten gelöscht –, holte `_zeitmittel_rechnen` den
+  Anfangswert aus der **laufenden** Stunde von `stufe_60`. Die enthält aber schon die Werte des Rasters selbst: der spätere
+  Wert galt rückwirkend ab Rasterbeginn. Beispiel: 12 Tage 20,0, um 06:50 auf 21,0, um 06:58 auf 23,0 – das Raster 06:45
+  zeigte 21,93 statt 20,93; bei einer neuen Entität deckte es 15 statt 10 Minuten ab. Betroffen war nur dieses eine
+  15-Minuten-Raster je Ereignis; Stunde und Tag waren richtig. Jetzt zählen nur Stunden, die vor dem Raster zu Ende sind.
+- **Lückenzeile doppelt (SQL):** Endete ein Zeitraum mitten in einer schon festgehaltenen Lücke (HA war aus), lieferte
+  `_luecken` sie zweimal – einmal offen, einmal mit ihrem Ende – und `werte(..., 'roh')` gab die Lückenzeile doppelt aus.
+  Die Stufen 15/60/Tag waren nicht betroffen.
+- **Automatische Stufe vor `start_neu` (SQL):** Rohdaten und die 15-Minuten-Stufe gibt es erst ab `start_neu`. In den
+  ersten 10 bzw. 30 Tagen nach dem Start wählte `werte()` sie trotzdem für Zeiträume, die davor beginnen – der Teil vor
+  `start_neu` blieb leer bzw. zeigte den Stand von vor dem Zeitraum als „unveraendert“, obwohl das Archiv Stundenwerte
+  hat. Jetzt nimmt die Automatik dort die Stundenstufe.
+
+Gefunden und **nicht** geändert (stehen jetzt unter „Bekannte Grenzen“ im README):
+
+- Ausfall-Markierungen im Sensor selbst (Lücken-Modus „NULL“ oder „markieren“) sind mit dem Löschen der Rohdaten nach
+  10 Tagen vergessen. Dauert ein Ausfall länger und lag in der Stunde der Markierung noch ein gültiger Wert, zählt das
+  Zeitmittel im Raster der Rückkehr (15 min, Stunde, Tag) diesen alten Wert bis zur Rückkehr mit – wie im Modus
+  „verwerfen“ bei jedem Ausfall. Ohne Fehler-Entität zeigt `werte()` die Zeit nach der Markierung dann als
+  „keine_daten“ oder mit dem alten Wert als „unveraendert“ – je nachdem, ob die Abfrage vor oder nach der Markierung
+  beginnt. Eine Lösung bräuchte eine neue Tabelle (Markierungen festhalten wie die Lücken in 015); das ist ein eigener
+  Schritt, kein Nachbessern. Ein Versuch, wenigstens den Beginn der Abfrage gleichzuziehen, hat die Tagesstufe
+  uneinheitlicher gemacht (sie rechnet in Tagen, der Erstwert in Stunden) und ist wieder herausgenommen.
+- Zwei verschiedene Werte derselben Entität in derselben Mikrosekunde (kann Home Assistant nicht liefern): Das
+  Zeitmittel nimmt als Anfangswert des nächsten Fensters eine beliebige der beiden Zeilen; bei zwei verschiedenen
+  **Texten** bricht `lzs_aufraeumen` für den Tag ab. Der Löschwächter bleibt, wie er ist.
+- Tag von `start_neu`: seine Altdaten-Stunden zählen in keinem Tageswert.
+
+Sonst:
+
+- **Integration:** `SCHEMA_VERSION_MAX = 17`. Kein anderer Code geändert. Enthält alles aus 0.1.48.
+- **SQL:** `017_korrekturen.sql` (ersetzt drei Funktionen, ändert keine Daten, mehrfach einspielbar), `994_selbsttest_017.sql`
+  (Tests 50–52, schlagen ohne 017 alle fehl), `980` spielt beides mit, `997` kennt die neuen Fassungen. Werden ältere
+  Skripte später noch einmal eingespielt (immer der Reihe nach), danach 017 als letztes noch einmal (997 zeigt es).
+- **Tests:** `tests/test_017_pg.py` (4), `tests/test_016_pg.py::test_997_alle_skripte` angepasst.
+  Suite: 616 bestanden, 5 übersprungen (PostgreSQL 16, TimescaleDB 2.32.1) unter Home Assistant 2026.2 / Python 3.13 und
+  2026.10 / Python 3.14; ohne PostgreSQL 405 bestanden, 216 übersprungen. Selbsttest 980: fünfmal „BESTANDEN“.
+- Schon berechnete Zeitmittel bleiben, wie sie sind. Die letzten Tage lassen sich neu rechnen:
+  `SELECT zeitmittel_neu_ab(now() - INTERVAL '9 days');` (nicht nötig – die Abweichung betrifft einzelne 15-Minuten-Raster).
+
 ## 0.1.48 – 2026-12-19 (nur Integration, kein neues SQL; Schema-Version bleibt 16)
 
 Prüfung 18./19.12.2026 (Claude, Stand 0.1.47), zwei volle Runden. Neu in dieser Prüfung: ein **Ende-zu-Ende-Dauerlauf**

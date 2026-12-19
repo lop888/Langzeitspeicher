@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Zufallstest der Server-Funktionen von lzs gegen eine zweite, unabhängige Rechnung.
+
+Ein eigener PostgreSQL-Cluster mit TimescaleDB läuft unter libfaketime; seine Uhr steht in einer Datei
+und wird von hier gestellt. Die Simulation geht Schritt für Schritt durch simulierte Wochen:
+
+  * Zufallsdaten entstehen (Messwerte, Zähler, Texte; dicht, selten, auf Rastergrenzen, doppelte Zeitstempel),
+    dazu Ausfälle (Fehler-Entität #f1g, wahlweise NULL-Markierung), Zeiten ohne Home Assistant (keine
+    Lebenszeichen) und Zeiten ohne db-server (alles kommt verspätet in einem Stück, auch in komprimierte Chunks).
+  * Die Jobs laufen wie auf dem Server geplant, nur von Hand: Verdichten 15/60/Tag, lzs_zeitmittel,
+    lzs_aufraeumen, lzs_archiv_tag, lieferung_aufraeumen, Komprimierung.
+  * An Prüfpunkten wird verglichen, was der Server liefert, mit dem, was aus der vollständigen Liste aller
+    je gelieferten Werte herauskommen muss (zweite Rechnung in Python, pruefung.py).
+
+Nur gegen den Wegwerf-Cluster, nie gegen den db-server. Anleitung: tests_extern/LIESMICH.txt.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import asyncpg
+
+sys.path.insert(0, str(Path(__file__).parent))
+import pruefung  # noqa: E402
+
+UTC = timezone.utc
+BERLIN = ZoneInfo("Europe/Berlin")
+SCHEMA = "lzs_z"
+SQL = Path(__file__).resolve().parents[2] / "sql"
+
+
+class Uhr:
+    """Stellt die Uhr des Clusters (Datei, die libfaketime bei jedem Zeitaufruf liest)."""
+
+    def __init__(self, datei: str):
+        self.datei = Path(datei)
+        self.jetzt: datetime | None = None
+
+    def setze(self, t: datetime) -> None:
+        tmp = self.datei.with_suffix(".neu")
+        tmp.write_text(t.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S\n"))
+        os.replace(tmp, self.datei)
+        self.jetzt = t
+
+
+def psql(port: int, db: str, *args: str) -> str:
+    r = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(port),
+                        "-U", "postgres", "-d", db, *args], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"psql {args[:2]}: {r.stderr[-600:]}")
+    return r.stdout
+
+
+def einrichten(port: int, db: str, zone: str, sql_bis: int = 999) -> None:
+    # Rollen gelten für den ganzen Cluster: erst alle früheren Lauf-Datenbanken weg, dann die Rollen
+    for alt in psql(port, "postgres", "-tAc", "SELECT datname FROM pg_database WHERE datname LIKE 'z\\_%'").split():
+        psql(port, "postgres", "-c", f"DROP DATABASE IF EXISTS {alt}")
+    for rolle in (f"{SCHEMA}_writer", f"{SCHEMA}_reader"):
+        psql(port, "postgres", "-c", f"DROP ROLE IF EXISTS {rolle}")
+    psql(port, "postgres", "-c", f"CREATE DATABASE {db}")
+    psql(port, "postgres", "-c", f"ALTER DATABASE {db} SET timezone = '{zone}'")
+    psql(port, db, "-c", "CREATE EXTENSION timescaledb")
+    for f in sorted(SQL.glob("0*.sql")):
+        if int(f.name[:3]) > sql_bis:          # Gegenprobe: Stand vor einem Korrektur-Skript
+            continue
+        psql(port, db, "-v", f"schema={SCHEMA}", "-v", "writer_pw=pw1", "-v", "reader_pw=pw2", "-f", str(f))
+
+
+# ------------------------------------------------------------------------------------------ Zufallsdaten
+def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichstand: bool = False) -> dict:
+    """Die ganze Wahrheit eines Laufs: Entitäten, Ereignisse, Ausfälle, Zeiten ohne HA und ohne db-server."""
+    dauer = (t1 - t0).total_seconds()
+
+    def fenster(anzahl, kurz, lang_s):
+        out = []
+        for _ in range(anzahl):
+            l = rng.choice([kurz, kurz * 6, lang_s / 20, lang_s]) * rng.uniform(0.3, 1.0)
+            a = t0 + timedelta(seconds=rng.uniform(0.05, 0.93) * dauer)
+            out.append((a, min(a + timedelta(seconds=l), t1 - timedelta(hours=2))))
+        out.sort()
+        zus = []                                   # überlappende zusammenlegen
+        for a, b in out:
+            if b <= a:
+                continue
+            if zus and a <= zus[-1][1]:
+                zus[-1] = (zus[-1][0], max(zus[-1][1], b))
+            else:
+                zus.append((a, b))
+        return zus
+
+    ha_aus = fenster(rng.randint(0, 3), 600, 2 * 86400)           # HA läuft nicht: nichts wird erfasst
+    db_aus = fenster(rng.randint(1, 5), 300, (12 if lang else 6) * 86400)   # db-server weg: alles kommt später
+    if lang:                                    # außerhalb der Auslegung: sicher einmal länger als 9 Tage
+        a = t0 + timedelta(seconds=rng.uniform(0.1, 0.5) * dauer)
+        db_aus = fenster(0, 0, 0) + sorted(db_aus + [(a, min(a + timedelta(days=rng.uniform(9.5, 12)), t1 - timedelta(hours=2)))])
+        zus = []
+        for x, y in db_aus:
+            if zus and x <= zus[-1][1]:
+                zus[-1] = (zus[-1][0], max(zus[-1][1], y))
+            else:
+                zus.append((x, y))
+        db_aus = zus
+
+    def in_fenster(t, fs):
+        return any(a <= t < b for a, b in fs)
+
+    def raster_nah(t):
+        """Ab und zu genau auf eine Rastergrenze (oder 1 µs davor) legen."""
+        x = rng.random()
+        if x < 0.03 or x < 0.05:
+            sek = 900 if rng.random() < 0.7 else 3600
+            g = datetime.fromtimestamp(round(t.timestamp() / sek) * sek, UTC)
+            return g if x < 0.03 else g - timedelta(microseconds=1)
+        if x < 0.055:                               # Berliner Mitternacht
+            lok = t.astimezone(BERLIN).replace(hour=0, minute=0, second=0, microsecond=0)
+            return lok.astimezone(UTC)
+        return t
+
+    ents, ereignisse = [], []                       # ereignisse: (zeit, name, zahl, text)
+    for i in range(rng.randint(7, 11)):
+        typ = rng.choice(["mess", "mess", "mess", "zaehler", "text"])
+        art = "letzter" if typ in ("zaehler", "text") or rng.random() < 0.15 else "mittel"
+        if typ == "text" and rng.random() < 0.25:
+            art = "mittel"
+        e = {"name": f"sensor.z{i}_{typ}", "typ": typ, "art": art,
+             "takt": rng.choice([20, 90, 400, 1800, 7200, 43200, 200000]),
+             "fehler": rng.random() < 0.6, "marker": rng.random() < 0.5}
+        # Ausfälle nur über die Markierung im Sensor selbst (Lücken-Modus NULL/markieren ohne Fehler-Entität)
+        e["nur_marker"] = not e["fehler"] and rng.random() < 0.4
+        e["marker"] = e["marker"] or e["nur_marker"]
+        ents.append(e)
+        aus = (fenster(rng.randint(1, 6), 120, (14 if lang or rng.random() < 0.3 else 3) * 86400)
+               if e["fehler"] or e["nur_marker"] else [])
+        e["ausfaelle"] = aus
+        t = t0 + timedelta(seconds=rng.uniform(0, e["takt"]))
+        wert = rng.uniform(-50, 3000)
+        belegt = set()                              # Zeitstempel dieser Entität (für Texte)
+        while t < t1:
+            tt = raster_nah(t)
+            # Zwei VERSCHIEDENE Texte in derselben Mikrosekunde kann Home Assistant nicht liefern;
+            # sie entstehen hier nur durch das Verschieben auf Rastergrenzen (nur mit --gleichstand).
+            doppelt = typ == "text" and not gleichstand and tt in belegt
+            if t0 <= tt < t1 and not in_fenster(tt, ha_aus) and not in_fenster(tt, aus) and not doppelt:
+                belegt.add(tt)
+                if typ == "mess":
+                    wert = round(wert + rng.gauss(0, 30), 3)
+                    if rng.random() < 0.01:
+                        wert = rng.choice([0.0, -0.0, 1e9, -12345.678, 1e-7])
+                    ereignisse.append((tt, e["name"], wert, None))
+                elif typ == "zaehler":
+                    wert = 0.0 if rng.random() < 0.003 else round(abs(wert) + rng.uniform(0, 2), 3)
+                    ereignisse.append((tt, e["name"], wert, None))
+                else:
+                    ereignisse.append((tt, e["name"], None, rng.choice(["on", "off", "heat", "idle", "Störung <b>"])))
+                if rng.random() < 0.004:            # zweiter Eintrag zum selben Zeitstempel (bei Text: dieselbe Zeile doppelt)
+                    ereignisse.append((tt, e["name"], round(rng.uniform(-5, 5), 3), None) if typ != "text" else ereignisse[-1])
+            t += timedelta(seconds=max(0.001, rng.expovariate(1 / e["takt"])))
+        for a, b in aus:                            # Ausfall: Fehler-Entität, wahlweise Markierung, Rückkehr mit Wert
+            if in_fenster(a, ha_aus) or in_fenster(b, ha_aus):
+                continue
+            if e["fehler"]:
+                ereignisse.append((a, e["name"] + "#f1g", float(rng.choice([1, 2, 3])), None))
+                if rng.random() < 0.3 and (b - a).total_seconds() > 60:   # Zustand wechselt im Ausfall
+                    ereignisse.append((a + (b - a) * rng.uniform(0.1, 0.9), e["name"] + "#f1g", float(rng.choice([1, 2, 3])), None))
+                ereignisse.append((b, e["name"] + "#f1g", 0.0, None))
+            if e["marker"]:
+                ereignisse.append((a, e["name"], None, None))
+            if typ == "text":
+                if gleichstand or b not in belegt:
+                    ereignisse.append((b, e["name"], None, "on"))
+            else:
+                ereignisse.append((b, e["name"], round(rng.uniform(0, 500), 3), None))
+    ereignisse.sort(key=lambda x: (x[0], x[1]))
+    return {"ents": ents, "ereignisse": ereignisse, "ha_aus": ha_aus, "db_aus": db_aus,
+            "archiv": erzeuge_archiv(rng, ents, t0, dauer)}
+
+
+def erzeuge_archiv(rng: random.Random, ents: list, t0: datetime, dauer: float) -> list:
+    """Altdaten vor dem Start: Stundenwerte je Entität, in mehreren Importen (auch später, auch doppelt,
+    auch mit Zeilen, die der Server ablehnen muss). Liste von (Anteil der Laufzeit, Zeilen);
+    Zeile = (name_oder_None, zeit, summe, anzahl, letzter, text)."""
+    tage = rng.choice([0, 20, 60, 200, 420])
+    if not tage:
+        return []
+    h0 = datetime.fromtimestamp((t0.timestamp() // 3600) * 3600, UTC)      # volle Stunde <= Start
+    n_imp = rng.randint(1, 4)
+    importe = [[] for _ in range(n_imp)]
+    for e in ents:
+        if rng.random() < 0.25:
+            continue
+        dichte = rng.choice([1.0, 0.9, 0.5, 0.1])
+        beginn = rng.uniform(0.0, 0.7) * tage * 24                         # Entität gibt es erst später
+        ende = 0 if rng.random() < 0.8 else rng.uniform(1, 72)             # ... oder sie endet vor dem Start
+        wert = rng.uniform(-50, 3000)
+        for k in range(tage * 24, 0, -1):                                  # k Stunden vor h0
+            if k > tage * 24 - beginn or k <= ende or rng.random() > dichte:
+                continue
+            z = h0 - timedelta(hours=k)
+            if e["typ"] == "text":
+                zeile = (e["name"], z, None, 0, None, rng.choice(["on", "off", "heat", "idle"]))
+            else:
+                n = rng.randint(1, 40)
+                wert = round(abs(wert) + rng.uniform(0, 5), 3) if e["typ"] == "zaehler" else round(wert + rng.gauss(0, 30), 3)
+                zeile = (e["name"], z, round(wert * n + rng.uniform(-n, n), 3), n, wert, None)
+            importe[rng.randrange(n_imp)].append(zeile)
+    out = []
+    frueher: list = []
+    for i, zeilen in enumerate(importe):
+        rng.shuffle(zeilen)
+        extra = []
+        for z in rng.sample(frueher, min(len(frueher), 40)):               # schon Vorhandenes noch einmal, mit anderem Wert
+            # (Zahl bleibt Zahl, Text bleibt Text: Entitäten, die beides mischen, sind hier nicht Gegenstand)
+            extra.append((z[0], z[1], 777.0, 3, 259.0, None) if z[5] is None else (z[0], z[1], None, 0, None, "anders"))
+        for z in rng.sample(zeilen, min(len(zeilen), 15)):
+            extra.append(z)                                                # dieselbe Zeile doppelt im selben Import
+            extra.append((z[0], z[1] + timedelta(minutes=17), 1.0, 1, 1.0, None))      # keine ganze Stunde
+            extra.append((None, z[1], 1.0, 1, 1.0, None))                  # unbekannte Entität
+        if ents:
+            name = ents[0]["name"]
+            extra += [(name, h0, 5.0, 1, 5.0, None),                        # Stunde reicht über den Start hinaus
+                      (name, h0 + timedelta(hours=30), 5.0, 1, 5.0, None),  # liegt ganz nach dem Start
+                      (name, h0 - timedelta(hours=tage * 24 + 5), None, None, None, None)]   # ganz leer
+        frueher += zeilen
+        zeilen = zeilen + extra
+        rng.shuffle(zeilen)
+        out.append((0.0 if i == 0 else rng.uniform(0.02, 0.7), zeilen))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+# ------------------------------------------------------------------------------------------ Lauf
+class Lauf:
+    def __init__(self, a, welt: dict | None = None):
+        self.a = a
+        self.welt_fest = welt                # gezielte Fälle (gezielt.py) bringen ihre Welt mit
+        self.nachher = None                  # gezielte Fälle: eigene Prüfung am Ende (async, bekommt den Lauf)
+        self.rng = random.Random(a.seed)
+        self.uhr = Uhr(a.uhr)
+        self.t0 = datetime.fromisoformat(a.start).replace(tzinfo=UTC)
+        self.t1 = self.t0 + timedelta(days=a.tage)
+        self.schritt = timedelta(minutes=a.schritt)
+        self.db = f"z_{a.seed}"
+        self.befunde: list[dict] = []
+        self.meldungen: list[str] = []
+        self.zaehler = {"schritte": 0, "zeilen": 0, "lieferungen": 0, "pruefpunkte": 0, "vergleiche": 0, "abfragen": 0}
+
+    def befund(self, art: str, was: str, **mehr) -> None:
+        if len(self.befunde) < 400:
+            self.befunde.append({"art": art, "zeit": self.uhr.jetzt.isoformat() if self.uhr.jetzt else None, "was": was[:900], **mehr})
+
+    async def job(self, name: str) -> None:
+        """Einen Job laufen lassen; Abbrüche und Warnungen sind Befunde (zu klären, nicht zu verschlucken)."""
+        vorher = len(self.meldungen)
+        try:
+            if name in self.jobs:
+                await self.con.execute(f"CALL run_job({self.jobs[name]})")
+            else:
+                await self.con.execute(f"CALL {SCHEMA}.{name}(0, '{{\"schema\": \"{SCHEMA}\"}}'::jsonb)")
+        except asyncpg.PostgresError as e:
+            self.befund("job_abbruch", f"{name}: {e}", job=name)
+        for m in self.meldungen[vorher:]:
+            if "WARNING" in m and "noch leer" not in m and "noch nicht berechnet" not in m:
+                self.befund("job_warnung", f"{name}: {m}", job=name)
+
+    async def start(self) -> None:
+        a = self.a
+        self.uhr.setze(self.t0)
+        einrichten(a.port, self.db, a.zone, a.sql_bis)
+        self.con = await asyncpg.connect(host="127.0.0.1", port=a.port, user="postgres", database=self.db,
+                                         server_settings={"search_path": f"{SCHEMA},public"})
+        self.con.add_log_listener(lambda c, m: self.meldungen.append(f"{m.severity}: {m.message}"))
+        jetzt = await self.con.fetchval("SELECT now()")
+        if abs((jetzt - self.t0).total_seconds()) > 1:
+            raise RuntimeError(f"Die Uhr des Clusters lässt sich nicht stellen: now() = {jetzt}, erwartet {self.t0}")
+        # Jobs nicht vom Planer starten lassen – sie laufen hier von Hand zu ihren Zeiten
+        self.jobs = {}
+        for r in await self.con.fetch(
+                """SELECT j.id AS job_id, j.proc_name,
+                          coalesce(ca.user_view_name, h.table_name) AS ziel
+                   FROM _timescaledb_config.bgw_job j
+                   LEFT JOIN _timescaledb_catalog.continuous_agg ca
+                          ON ca.mat_hypertable_id = coalesce((j.config ->> 'mat_hypertable_id')::int, (j.config ->> 'hypertable_id')::int)
+                   LEFT JOIN _timescaledb_catalog.hypertable h
+                          ON h.id = coalesce((j.config ->> 'mat_hypertable_id')::int, (j.config ->> 'hypertable_id')::int)
+                   WHERE j.id >= 1000"""):
+            await self.con.execute("SELECT alter_job($1, scheduled => false)", r["job_id"])
+            if r["proc_name"] == "policy_refresh_continuous_aggregate":
+                self.jobs["refresh_" + r["ziel"]] = r["job_id"]
+            elif r["proc_name"] == "policy_compression":
+                self.jobs["kompr_" + r["ziel"]] = r["job_id"]
+            else:
+                self.jobs[r["proc_name"]] = r["job_id"]
+        fehlt = {"refresh_stufe_15", "refresh_stufe_60", "refresh_stufe_tag", "lzs_zeitmittel", "lzs_aufraeumen", "lzs_archiv_tag", "lieferung_aufraeumen"} - set(self.jobs)
+        if fehlt or sum(k.startswith("kompr_") for k in self.jobs) < 5:
+            raise RuntimeError(f"Jobs nicht gefunden: {sorted(fehlt)} (vorhanden {sorted(self.jobs)})")
+        self.welt = self.welt_fest or erzeuge(self.rng, self.t0, self.t1, a.lang, a.gleichstand)
+        self.ids = {}
+        for e in self.welt["ents"]:
+            self.ids[e["name"]] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, $2, $3)", e["name"], "W", e["art"]))["e_id"]
+            if e["fehler"]:
+                self.ids[e["name"] + "#f1g"] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, NULL, NULL)", e["name"] + "#f1g"))["e_id"]
+        self.arten = {e["name"]: e["art"] for e in self.welt["ents"]}
+        self.start_neu = await self.con.fetchval("SELECT start_neu()")
+        self.zeiger = 0                      # nächstes noch nicht geliefertes Ereignis
+        self.geliefert: list[tuple] = []     # alles, was der Server je bekommen hat (die Wahrheit für die zweite Rechnung)
+        self.lebend: list[tuple] = []        # Lebenszeichen (von, bis)
+        self.lebend_bis = self.t0
+        self.stau: list[tuple] = []
+        self.archiv: dict = {}               # (e_id, stunde) -> (summe, anzahl, letzter, text): was im Archiv stehen muss
+        self.archiv_offen = list(self.welt["archiv"])
+
+    async def archiv_importe(self, jetzt: datetime) -> None:
+        """Fällige Altdaten-Importe einspielen und mitschreiben, was der Server davon annehmen muss."""
+        anteil = (jetzt - self.t0) / (self.t1 - self.t0)
+        while self.archiv_offen and self.archiv_offen[0][0] <= anteil:
+            _, zeilen = self.archiv_offen.pop(0)
+            soll = 0
+            for name, z, su, n, lz, tx in zeilen:
+                eid = self.ids.get(name) if name else None
+                if (eid is None or z.minute or z.second or z.microsecond or z + timedelta(hours=1) > self.start_neu
+                        or (su is None and lz is None and tx is None) or (eid, z) in self.archiv):
+                    continue
+                self.archiv[(eid, z)] = (su, n or 0, lz, tx)
+                soll += 1
+            ist = await self.con.fetchval(
+                "SELECT archiv_importieren($1::int[], $2::timestamptz[], $3::float8[], $4::bigint[], $5::float8[], $6::text[], 'zufall')",
+                [self.ids.get(x[0], 999999) if x[0] else 999999 for x in zeilen], [x[1] for x in zeilen],
+                [x[2] for x in zeilen], [x[3] for x in zeilen], [x[4] for x in zeilen], [x[5] for x in zeilen])
+            self.zaehler["archiv"] = self.zaehler.get("archiv", 0) + soll
+            if ist != soll:
+                self.befund("archiv_anzahl", f"archiv_importieren nahm {ist} Zeilen an, erwartet {soll} (von {len(zeilen)})")
+
+    def _in(self, t, fs):
+        return any(a <= t < b for a, b in fs)
+
+    async def liefern(self, jetzt: datetime) -> None:
+        """Was HA bis jetzt erfasst hat, geht an den Server – außer der db-server ist gerade weg (dann Stau)."""
+        ev = self.welt["ereignisse"]
+        neu = []
+        while self.zeiger < len(ev) and ev[self.zeiger][0] < jetzt:
+            neu.append(ev[self.zeiger])
+            self.zeiger += 1
+        self.stau.extend(neu)
+        if self._in(jetzt, self.welt["db_aus"]):
+            return
+        await self.archiv_importe(jetzt)
+        ha_laeuft = not self._in(jetzt, self.welt["ha_aus"])
+        if self.stau:
+            zeilen = [(t, self.ids[n], z, tx, None) for t, n, z, tx in self.stau]
+            async with self.con.transaction():
+                await self.con.execute(
+                    "INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, zeilen_ist, summe_ist, quelle) VALUES ($1,$2,$3,$4,$5,$4,$5,'zufall')",
+                    uuid.UUID(int=self.rng.getrandbits(128)), min(z[0] for z in zeilen), max(z[0] for z in zeilen), len(zeilen),
+                    float(sum(z[2] or 0 for z in zeilen)))
+                await self.con.copy_records_to_table("messung", schema_name=SCHEMA, records=zeilen,
+                                                     columns=["zeit", "entitaet_id", "wert_num", "wert_text", "attribut_id"])
+            self.geliefert.extend(self.stau)
+            self.zaehler["zeilen"] += len(zeilen)
+            self.zaehler["lieferungen"] += 1
+            self.stau = []
+        if ha_laeuft:
+            # Lebenszeichen: HA lief seit dem letzten bis jetzt. Nach einer Zeit ohne HA beginnt es beim Start von HA.
+            von = self.lebend_bis
+            for a, b in self.welt["ha_aus"]:
+                if von <= a < jetzt or a <= von < b:
+                    von = max(von, b)
+            if von < jetzt:
+                await self.con.execute(
+                    "INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, zeilen_ist, summe_ist, quelle) VALUES ($1,$2,$3,0,0,0,0,'zufall')",
+                    uuid.UUID(int=self.rng.getrandbits(128)), von, jetzt)
+                self.lebend.append((von, jetzt))
+                self.lebend_bis = jetzt
+
+    async def jobs_laufen(self, jetzt: datetime, n: int) -> None:
+        """Die Jobs dieses Schritts in zufälliger Reihenfolge – wie beim Planer, der keine feste Reihenfolge kennt."""
+        faellig = ["refresh_stufe_15", "lzs_zeitmittel"]
+        je_h = max(1, round(3600 / self.schritt.total_seconds()))
+        if n % je_h == 0:
+            faellig += ["refresh_stufe_60", "lzs_archiv_tag"]
+        if n % (je_h * 12) == 3:
+            faellig += [k for k in self.jobs if k.startswith("kompr_")]
+        if n % (je_h * 24) == 5:
+            faellig += ["refresh_stufe_tag", "lzs_aufraeumen", "lieferung_aufraeumen"]
+        self.rng.shuffle(faellig)
+        for j in faellig:
+            await self.job(j)
+
+    async def einschwingen(self) -> None:
+        """Vor einem Prüfpunkt: verdichten und Zeitmittel nachziehen, bis nichts mehr aussteht."""
+        for j in ("refresh_stufe_15", "refresh_stufe_60", "refresh_stufe_tag"):
+            await self.job(j)
+        for _ in range(40):
+            vor = await self.con.fetch("SELECT name, wert FROM einstellung WHERE name LIKE 'zm\\_%' ORDER BY 1")
+            await self.job("lzs_zeitmittel")
+            if vor == await self.con.fetch("SELECT name, wert FROM einstellung WHERE name LIKE 'zm\\_%' ORDER BY 1"):
+                break
+        else:
+            self.befund("zeitmittel_holt_nicht_auf", "lzs_zeitmittel kommt nach 40 Läufen nicht zur Ruhe")
+        for _ in range(40):                  # Tageswerte des Archivs (Etappen von 31 Tagen)
+            if not await self.con.fetchval("SELECT count(*) FROM einstellung WHERE name LIKE 'archiv\\_tag\\_%'"):
+                break
+            await self.job("lzs_archiv_tag")
+        else:
+            self.befund("archiv_tag_holt_nicht_auf", "lzs_archiv_tag kommt nach 40 Läufen nicht zur Ruhe")
+
+    async def lauf(self) -> None:
+        await self.start()
+        je_tag = int(86400 / self.schritt.total_seconds())
+        naechster = self.rng.randint(je_tag, 4 * je_tag)
+        jetzt, n = self.t0, 0
+        t_real = time.time()
+        while jetzt < self.t1:
+            jetzt += self.schritt
+            n += 1
+            self.uhr.setze(jetzt)
+            await self.liefern(jetzt)
+            await self.jobs_laufen(jetzt, n)
+            self.zaehler["schritte"] = n
+            if n >= naechster or jetzt >= self.t1:
+                naechster = n + self.rng.randint(je_tag, 6 * je_tag)
+                if not self._in(jetzt, self.welt["db_aus"]):
+                    await self.einschwingen()
+                    await pruefung.pruefpunkt(self, jetzt)
+                    self.zaehler["pruefpunkte"] += 1
+            if self.a.fortschritt and n % (je_tag * 5) == 0:
+                Path(self.a.aus + ".stand").write_text(
+                    f"Tag {n // je_tag}/{self.a.tage}, {self.zaehler}, {len(self.befunde)} Befunde, {int(time.time() - t_real)} s\n")
+        if self.nachher:
+            await self.nachher(self)
+        await self.con.close()
+        if not self.a.behalten and not self.befunde:
+            psql(self.a.port, "postgres", "-c", f"DROP DATABASE IF EXISTS {self.db}")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--start", default="2026-10-08T00:00:00", help="Beginn der simulierten Zeit (UTC)")
+    p.add_argument("--tage", type=int, default=45)
+    p.add_argument("--schritt", type=int, default=60, help="Minuten je Schritt (15 oder 60)")
+    p.add_argument("--port", type=int, default=5434)
+    p.add_argument("--uhr", default=None, help="Uhr-Datei des Clusters (FAKETIME_TIMESTAMP_FILE); ohne Angabe $LZS_ZUFALL_UHR_<port>")
+    p.add_argument("--zone", default="Europe/Berlin", help="Zeitzone des Servers (ALTER DATABASE SET timezone)")
+    p.add_argument("--abfragen", type=int, default=40, help="Zufallsabfragen an werte() je Prüfpunkt")
+    p.add_argument("--lang", action="store_true", help="auch Ausfälle des db-servers über 9 Tage (außerhalb der Auslegung)")
+    p.add_argument("--gleichstand", action="store_true",
+                   help="auch zwei verschiedene Texte in derselben Mikrosekunde (kann HA nicht liefern)")
+    p.add_argument("--sql-bis", type=int, default=999, dest="sql_bis",
+                   help="nur SQL-Skripte bis zu dieser Nummer einspielen (Gegenprobe gegen den Stand davor)")
+    p.add_argument("--aus", default="zufall.json")
+    p.add_argument("--behalten", action="store_true", help="Datenbank nach dem Lauf nicht löschen")
+    p.add_argument("--fortschritt", action="store_true")
+    a = p.parse_args()
+    a.uhr = a.uhr or os.environ.get(f"LZS_ZUFALL_UHR_{a.port}")
+    if not a.uhr:
+        p.error(f"--uhr fehlt (oder die Umgebungsvariable LZS_ZUFALL_UHR_{a.port})")
+    l = Lauf(a)
+    t = time.time()
+    try:
+        asyncio.run(l.lauf())
+        abbruch = None
+    except Exception as e:  # noqa: BLE001 - der Lauf selbst ist gescheitert: als Ergebnis festhalten
+        abbruch = f"{type(e).__name__}: {e}"
+    erg = {"seed": a.seed, "start": a.start, "tage": a.tage, "schritt": a.schritt, "zone": a.zone, "lang": a.lang,
+           "gleichstand": a.gleichstand, "sql_bis": a.sql_bis,
+           "zaehler": l.zaehler, "abbruch": abbruch, "dauer_s": int(time.time() - t), "befunde": l.befunde}
+    Path(a.aus).write_text(json.dumps(erg, indent=1, ensure_ascii=False, default=str))
+    arten = {}
+    for b in l.befunde:
+        arten[b["art"]] = arten.get(b["art"], 0) + 1
+    print(json.dumps({"seed": a.seed, "zaehler": l.zaehler, "abbruch": abbruch, "befunde": arten, "dauer_s": erg["dauer_s"]}, ensure_ascii=False))
+    sys.exit(1 if (abbruch or l.befunde) else 0)
+
+
+if __name__ == "__main__":
+    main()

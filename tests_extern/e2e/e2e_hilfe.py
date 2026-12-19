@@ -1,4 +1,4 @@
-"""Hilfen für die Ende-zu-Ende-Tests: volles Schema 001–016 auf PostgreSQL + TimescaleDB."""
+"""Hilfen für die Ende-zu-Ende-Tests: volles Schema 001–017 auf PostgreSQL + TimescaleDB."""
 from __future__ import annotations
 
 import os
@@ -10,7 +10,8 @@ PORT = int(os.environ.get("LZS_PG_PORT", "5432"))
 SQL = pathlib.Path(__file__).resolve().parent.parent.parent / "sql"
 SKRIPTE = ["001_grundschema", "002_stufen", "003_abfrage", "004_rechte", "005_ausfall", "006_aufraeumen_sicher",
            "007_meldung_sicher", "008_text_und_grenzen", "009_zeitmittel", "010_roh_behalten", "011_kuerzen_utc",
-           "012_erstellt", "013_fehler_entitaeten", "014_werte_luecken", "015_luecken_schnell", "016_import"]
+           "012_erstellt", "013_fehler_entitaeten", "014_werte_luecken", "015_luecken_schnell", "016_import",
+           "017_korrekturen"]
 WPW, RPW = "e2e_writer_pw", "e2e_reader_pw"
 
 

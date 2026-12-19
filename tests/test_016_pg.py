@@ -154,16 +154,24 @@ async def test_016_zweimal_einspielen(datenbank) -> None:
 
 
 async def test_997_alle_skripte(datenbank) -> None:
-    """997 kennt für jede Funktion aus 001–016 genau die zuletzt eingespielte Fassung (beide Listen)."""
+    """997 kennt für jede Funktion aus 001–016 genau die zuletzt eingespielte Fassung (beide Listen).
+
+    0.1.49: Drei Funktionen stehen in 997 mit ihrer Fassung aus 017; in diesem Schema (ohne 017) gilt für
+    sie noch die ältere. Mit 017 prüft sie test_017_pg.py::test_997_alle_skripte_mit_017."""
     import re
     text = (SQL / "997_abgleich_skripte.sql").read_text(encoding="utf-8")
-    liste1 = dict(re.findall(r"\('([a-z_0-9]+)',\s*'([0-9a-f]{32})',\s*'0[0-9]{2}_[a-z_]+\.sql'\)", text))
+    voll = {n: (m, s) for n, m, s in
+            re.findall(r"\('([a-z_0-9]+)',\s*'([0-9a-f]{32})',\s*'(0[0-9]{2}_[a-z_]+\.sql)'\)", text)}
+    liste1 = {n: m for n, (m, s) in voll.items()}
     liste2 = dict(re.findall(r"\('([a-z_0-9]+)','([0-9a-f]{32})'\)", text))
     ist = dict(r.split("|") for r in _psql(
         "SELECT proname || '|' || md5(prosrc) FROM pg_proc WHERE pronamespace = 'lzs16'::regnamespace").splitlines())
     assert liste1, "keine Einträge für 0xx-Skripte gefunden"
-    falsch = {n: (m, ist.get(n)) for n, m in liste1.items() if ist.get(n) != m}
+    aus_017 = {n for n, (m, s) in voll.items() if s.startswith("017_")}
+    assert aus_017 == {"werte", "_luecken", "_zeitmittel_rechnen"}
+    falsch = {n: (m, ist.get(n)) for n, m in liste1.items() if n not in aus_017 and ist.get(n) != m}
     assert not falsch, falsch
+    assert all(ist.get(n) and ist[n] != liste1[n] for n in aus_017), "ohne 017 müssen die drei Funktionen abweichen"
     assert {n: liste2.get(n) for n in liste1} == liste1, "Zusammenfassung in 997 weicht von der Liste ab"
 
 

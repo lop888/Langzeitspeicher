@@ -109,7 +109,7 @@ custom_components/lzs/    die Integration
   einlesen_logik.py       Import: Zonen, Filter und Nachbildung des Betriebs (ohne HA, einzeln getestet)
   config_flow.py          Einrichtung und Optionen
   sensor.py               Diagnose-Sensoren
-sql/                      Skripte für den Server (001–016 in Reihenfolge, Rest Werkzeuge)
+sql/                      Skripte für den Server (001–017 in Reihenfolge, Rest Werkzeuge)
 tests/                    pytest (mit und ohne PostgreSQL)
 tools/build_beta.py       baut einen parallelen Beta-Kanal (Domain lzs_beta) aus demselben Code
 docs/BETRIEB.md           Speicherstufen, Fehlerverhalten, Altdaten im Detail
@@ -136,7 +136,7 @@ psql -d homeassistant -v schema=lzs -f 001_grundschema.sql
 psql -d homeassistant -v schema=lzs -f 002_stufen.sql
 psql -d homeassistant -v schema=lzs -f 003_abfrage.sql
 psql -d homeassistant -v schema=lzs -v writer_pw='…' -v reader_pw='…' -f 004_rechte.sql
-for n in 005 006 007 008 009 010 011 012 013 014 015 016; do
+for n in 005 006 007 008 009 010 011 012 013 014 015 016 017; do
   psql -d homeassistant -v schema=lzs -v ON_ERROR_STOP=1 -f ${n}_*.sql || break
 done
 ```
@@ -232,7 +232,7 @@ dann: **erst die Integration**, danach das SQL – die Integration kennt die neu
 Schema-Version schon, umgekehrt würde sie wegen der Schema-Prüfung das Schreiben anhalten.
 
 Die Integration nimmt jeden Schema-Stand vom Grundaufbau (nach `004`) bis zur höchsten Version an,
-die sie kennt (aktuell 16). Wer mehrere Versionen überspringt, spielt die fehlenden Skripte einfach
+die sie kennt (aktuell 17). Wer mehrere Versionen überspringt, spielt die fehlenden Skripte einfach
 der Reihe nach ein: jeder Stand dazwischen ist gültig, es wird durchgehend weitergeschrieben. Passt
 es doch einmal nicht – Server neuer als die Integration oder ein Skript nur halb eingespielt –, wird
 nichts geschrieben, die Werte bleiben im Puffer, der Sensor **Schema-Status** und eine
@@ -432,7 +432,7 @@ Details: [docs/BETRIEB.md](docs/BETRIEB.md).
 
 | Skript | Zweck |
 | --- | --- |
-| `980_selbsttest_probe.sh` + `990`/`998`/`999`/`996` | alle Skripte in ein Wegwerf-Schema, automatische Prüfung, aufräumen (`978`) |
+| `980_selbsttest_probe.sh` + `990`/`998`/`999`/`996`/`994` | alle Skripte in ein Wegwerf-Schema, automatische Prüfung, aufräumen (`978`) |
 | `997_abgleich_skripte.sql` | stimmen die Funktionen auf dem Server mit den Skripten überein? (nur lesen) |
 | `995_pruefung_roh_behalten.sql` | Nachweis, dass behaltene Rohdaten vollständig sind |
 | `842`–`845` | Ausfall-Liste mit Ausnahmen, Board-Funktion `fehler_board()` (alle 5 min vorausgerechnet) |
@@ -463,7 +463,11 @@ Voraussetzungen (echter HA-Stopp, eigener PostgreSQL-Cluster) liegen in `tests_e
 Die DB-Tests legen eigene Schemas an und löschen sie wieder – **nie gegen einen produktiven
 Server laufen lassen**. TimescaleDB-Funktionen werden lokal nachgebildet; das Echte prüft
 der Selbsttest `980` auf dem Server. Hat der Wegwerf-Cluster TimescaleDB, laufen zusätzlich die
-Tests zu `016` und `800` gegen das Echte (sonst werden sie übersprungen).
+Tests zu `016`, `017` und `800` gegen das Echte (sonst werden sie übersprungen).
+
+Die Server-Funktionen selbst (Verdichten, Zeitmittel, Aufräumen, `werte()`, Ausfall-Liste, Archiv) prüft ein
+Zufallstest in `tests_extern/zufall/`: Ein eigener Cluster läuft mit gestellter Uhr durch simulierte Wochen, und
+eine zweite, unabhängige Rechnung vergleicht an Prüfpunkten alles, was der Server liefert.
 
 Arbeitsweise im Projekt: jede Änderung mit Test **und Gegenprobe** (die Änderung wird
 testweise zurückgenommen, der Test muss dann fehlschlagen).
@@ -481,6 +485,18 @@ Version und Beta parallel in derselben HA-Instanz.
   `unveraendert`, wo eigentlich ein Ausfall war. Wo Ausfälle zählen: Modus „NULL“ oder „markieren“.
 - Während eines Offline-Starts entstehen keine Fehler-Entitäten (die Schema-Version ist noch unbekannt).
 - Daten älter als die Rohdatengrenze (10 Tage) lassen sich nicht mehr gefahrlos nachliefern.
+- Ausfall-Markierungen im Sensor selbst (Lücken-Modus „NULL“ oder „markieren“) kennt der Server nur, solange die
+  Rohdaten da sind (10 Tage). Dauert ein Ausfall länger und lag in der Stunde der Markierung noch ein gültiger Wert,
+  zählt das Zeitmittel im Raster der Rückkehr (15 min, Stunde, Tag) diesen alten Wert bis zur Rückkehr mit – wie im
+  Modus „verwerfen“ bei jedem Ausfall. Mit Fehler-Entität bleibt der Ausfall in `werte()` für immer als `ausfall`
+  sichtbar; ohne sie kommt die Zeit nach der Markierung als `keine_daten` oder mit dem alten Wert als `unveraendert`,
+  je nachdem, ob die Abfrage vor oder nach der Markierung beginnt.
+- Rohdaten und die 15-Minuten-Stufe gibt es erst ab dem Start der eigenen Aufzeichnung (`start_neu`). Ohne Angabe
+  wählt `werte()` für einen Zeitraum, der davor beginnt, die Stundenstufe; wer ausdrücklich `'15'` oder `'roh'`
+  verlangt, bekommt dort keine Altdaten. Der Tageswert für den Tag von `start_neu` enthält nur die neuen Daten.
+- Zwei verschiedene Texte derselben Entität in derselben Mikrosekunde kann Home Assistant nicht liefern. Kämen sie
+  doch (etwa durch einen eigenen Import), bräche `lzs_aufraeumen` für diesen Tag jeden Tag ab, und Nachrechnen hülfe
+  nicht – der Löschwächter hält im Zweifel an.
 - Import: Daten zwischen dem Start der eigenen Aufzeichnung (`start_neu`) und den letzten 7 Tagen
   (gesperrte Zone) lassen sich nicht importieren. Was für eine Zeit als Lücke festgehalten ist
   (`keine_daten`), bleibt eine Lücke – importierte Werte darin werden angezeigt, die Zeit zwischen
@@ -522,7 +538,7 @@ entity states in **PostgreSQL + TimescaleDB** on a separate server, as a replace
 - Import from the HA recorder (since 0.1.45): backfills what the recorder has and lzs lacks, with a
   preview, in the background, without duplicates.
 
-Setup: run `sql/001`–`016` with `-v schema=<name>` (see above), add `custom_components/lzs`
+Setup: run `sql/001`–`017` with `-v schema=<name>` (see above), add `custom_components/lzs`
 (HACS custom repository or manually), then add the integration *Langzeitspeicher* in the UI.
 The UI is translated to English; documentation and SQL comments are German.
 

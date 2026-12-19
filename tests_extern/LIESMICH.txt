@@ -22,3 +22,44 @@ e2e/ – Ende-zu-Ende-Dauerlauf (Prüfung 19.12.2026, 0.1.48): echte HA-Testinst
     Einstellungen: E2E_SEEDS (z. B. 1,2,3), E2E_SCHRITTE (1500), E2E_ARTEN (abweisen,schliessen,haengen),
     E2E_DB/E2E_SCHEMA (für parallele Läufe), E2E_ERGEBNIS, E2E_DETAIL, E2E_HAENGER (Dateien für Auswertung).
     Etwa 20 s je Lauf. 0.1.47: Variante offline=True schlägt fehl (fehlende Werte, laufender Ausfall fehlt).
+
+zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49): das volle Schema 001–017 auf einem eigenen
+    PostgreSQL-16-Cluster mit TimescaleDB, der mit GESTELLTER UHR läuft (libfaketime). Kein Home Assistant.
+    sim.py      geht Schritt für Schritt durch simulierte Wochen: Zufallsdaten (Messwerte, Zähler, Texte; dicht und
+                selten, auf Rastergrenzen, doppelte Zeitstempel), Ausfälle (Fehler-Entität, Markierung, beides),
+                Zeiten ohne HA (keine Lebenszeichen), Zeiten ohne db-server (alles kommt später in einem Stück, auch in
+                komprimierte Chunks), Altdaten-Importe ins Archiv. Die Jobs laufen zu ihren Zeiten von Hand
+                (Verdichten 15/60/Tag, lzs_zeitmittel, lzs_aufraeumen, lzs_archiv_tag, lieferung_aufraeumen, Kompression).
+    pruefung.py die zweite Rechnung: aus der Liste aller je gelieferten Werte, was der Server liefern muss. Vergleich an
+                Prüfpunkten: Stufen 15/60/Tag, Zeitmittel, werte() (alle Stufen, ohne Stufe, mit max_punkte, andere
+                Zeitzone der Sitzung, früherer Beginn), ausfaelle(), ausfall_rangliste(), ltss_kompat, archiv_stunde,
+                archiv_tag, und dass von den Rohdaten der letzten 10 Tage und den Fehler-Entitäten nichts fehlt.
+    gezielt.py  sechs feste Fälle zu den Befunden vom 19.12.2026 (jeder trifft genau eine Stelle).
+    Cluster einrichten (einmal, als root; Port und Pfade frei wählbar):
+        apt install faketime
+        pg_createcluster 16 zeit -p 5434
+        # /etc/postgresql/16/zeit/postgresql.conf: shared_preload_libraries = 'timescaledb', timezone = 'Europe/Berlin',
+        #   fsync = off, autovacuum = off, max_locks_per_transaction = 256, timescaledb.telemetry_level = off
+        # /etc/postgresql/16/zeit/pg_hba.conf: host all all 127.0.0.1/32 trust
+        # /etc/postgresql/16/zeit/environment:
+        #   LD_PRELOAD = '/usr/lib/x86_64-linux-gnu/faketime/libfaketimeMT.so.1'
+        #   FAKETIME_TIMESTAMP_FILE = '/pfad/uhr'      (Datei mit "2026-10-08 00:00:00", UTC, für postgres lesbar)
+        #   FAKETIME_NO_CACHE = '1'
+        #   DONT_FAKE_MONOTONIC = '1'
+        #   TZ = 'UTC'
+        pg_ctlcluster 16 zeit start
+    Lauf (aus tests_extern/zufall; die Datenbank z_<seed> wird angelegt und ohne Befund wieder gelöscht):
+        export LZS_ZUFALL_UHR_5434=/pfad/uhr
+        python3 sim.py --seed 101 --start 2026-10-08T00:00:00 --tage 45 --schritt 60 --aus /tmp/zufall_101.json
+        python3 gezielt.py
+    Optionen: --zone UTC (Zeitzone der Datenbank), --schritt 15, --lang (db-server bis 12 Tage weg – außerhalb der
+    Auslegung), --gleichstand (zwei verschiedene Texte in derselben Mikrosekunde), --sql-bis 16 (Gegenprobe gegen den
+    Stand vor 017), --behalten. Ein Lauf über 45 simulierte Tage dauert 1 bis 2 Minuten.
+    Nur gegen den Wegwerf-Cluster: sim.py löscht dort alle Datenbanken z_* und die Rollen lzs_z_writer/_reader.
+    0.1.49 (Schema 17): 44 Läufe über 1.874 simulierte Tage ohne Abweichung (15.372.470 Einzelvergleiche,
+    68.535 Abfragen); gezielt.py 6 von 6. 0.1.48 (Schema 16, --sql-bis 16): Abweichungen in 12 von 12 Läufen
+    (Automatik vor dem Start in allen, 15-Minuten-Mittel im ersten Raster einer Entität bei Start neben dem Raster,
+    doppelte Lückenzeile); gezielt.py 0 von 6.
+    Gezählt, aber kein Befund (bekannte Grenzen, siehe README): "ausfall_vergessen" (Ausfall-Markierung älter als die
+    Rohdaten), "grenztag" (Tag von start_neu), "alt15" (15-Minuten-Stufe vor start_neu), "gleichstand" (zwei Werte in
+    derselben Mikrosekunde vor einem Rasterbeginn).
