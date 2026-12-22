@@ -1,0 +1,54 @@
+lzs Notfall-API (ab lzs 0.1.54)
+================================
+
+Eine Seite im Browser, die Werte direkt aus dem Langzeitspeicher liest – gedacht für die Zeit, in der
+Home Assistant nicht läuft. Entität suchen, aktueller Wert, auf Knopfdruck Verlauf (Stunde, Tag, Woche,
+Monat, Jahr, von–bis) als Graph. Lücken bleiben Lücken (rot = Ausfall, grau = keine Daten).
+
+Sicherheit
+- Standard ist GESPERRT. Freigeben in Home Assistant: Langzeitspeicher › Konfigurieren › Notfall-API.
+  Jede Integration gibt nur ihre eigene Datenbank frei (Beta: homeassistant/lzs_test, stabil: lzs/lzs).
+- Die Sperre steht in der Datenbank (Tabelle notfall_sperre). Fehlt sie, gilt gesperrt.
+- Jede Abfrage prüft zuerst die Sperre – in der Datenbank selbst, nicht im Programm.
+- Die Rolle lzs_notfall_api darf nur die vier Notfall-Funktionen ausführen, sieht das lzs-Schema nicht,
+  hat kein Passwort (Anmeldung nur lokal über den Socket) und arbeitet nur lesend.
+- Nur aus den Netzen unter "erlaubt"; HTTPS mit einem Zertifikat aus deiner eigenen CA.
+- Beim Beenden von Home Assistant bleibt der Wert stehen – die API ist gerade für die Zeit ohne HA da.
+
+Last
+- Ohne Aufruf: keine Verbindung, keine Abfrage. Je Abruf eine kurze Verbindung, eine Funktion.
+- Suche erst ab 3 Zeichen, mit kurzer Pause nach dem Tippen. Höchstens 400 Punkte je Graph.
+
+Einrichten (Reihenfolge; Beispiel mit stabiler Fassung und Beta – ohne Beta deren Zeilen und den
+Abschnitt [quelle beta] in notfall.ini weglassen)
+1. SQL 880 einspielen (als postgres):
+     sudo -u postgres psql -d homeassistant -P pager=off -v schema=lzs_test -f 880_notfall_api.sql
+     sudo -u postgres psql -d lzs           -P pager=off -v schema=lzs      -f 880_notfall_api.sql
+   Letzte Zeile jeweils: frei = f (gesperrt).
+2. Den Ordner notfall_api auf den db-server kopieren und dort:
+     sudo API_SAN="DNS:db-server,IP:192.168.1.10" bash einrichten.sh
+   API_SAN: Namen und Adressen, unter denen der Browser die Seite aufruft. Dein Netz unter "erlaubt" in
+   notfall.ini eintragen.
+   Legt Benutzer, Programm (/opt/lzs-notfall-api), Einstellungen (/etc/lzs-notfall-api/notfall.ini),
+   HTTPS-Zertifikat aus /root/pg-ca und den Dienst lzs-notfall-api an. Prüft am Ende die Anmeldung.
+3. lzs ab 0.1.54 in Home Assistant einspielen, HA neu starten.
+4. Seite öffnen: https://<db-server>:8765/ – zeigt "Abfrage gesperrt".
+5. Zum Freigeben: Langzeitspeicher › Konfigurieren › Notfall-API › "Notfall-API freigeben".
+
+Damit der Browser nicht warnt: /root/pg-ca/ca.crt einmal in Windows importieren
+(Doppelklick › Zertifikat installieren › Lokaler Computer › "Vertrauenswürdige Stammzertifizierungsstellen").
+Das Zertifikat der API gilt 825 Tage; erneuern: /etc/lzs-notfall-api/tls/api.crt löschen, einrichten.sh erneut.
+
+Notweg, wenn HA aus ist und die API gesperrt bleibt (HA setzt beim nächsten Start seinen Wert wieder):
+  sudo -u postgres psql -d homeassistant -P pager=off -c "SELECT lzs_test_notfall.notfall_sperre_setzen(true, 'von Hand')"
+  sudo -u postgres psql -d lzs           -P pager=off -c "SELECT lzs_notfall.notfall_sperre_setzen(true, 'von Hand')"
+Wieder sperren: dasselbe mit false.
+
+Dienst
+  sudo systemctl status lzs-notfall-api
+  sudo journalctl -u lzs-notfall-api -n 50
+  sudo systemctl restart lzs-notfall-api      (nach Änderungen an notfall.ini)
+  Abschalten: sudo systemctl disable --now lzs-notfall-api
+
+Hinweis Firewall: Ist auf dem db-server ufw aktiv, Port 8765 fürs Heimnetz öffnen:
+  sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp

@@ -23,6 +23,35 @@ e2e/ – Ende-zu-Ende-Dauerlauf (Prüfung 19.12.2026, 0.1.48): echte HA-Testinst
     E2E_DB/E2E_SCHEMA (für parallele Läufe), E2E_ERGEBNIS, E2E_DETAIL, E2E_HAENGER (Dateien für Auswertung).
     Etwa 20 s je Lauf. 0.1.47: Variante offline=True schlägt fehl (fehlende Werte, laufender Ausfall fehlt).
 
+e2e/test_e2e_ungewoehnlich.py – (Prüfung 21.12.2026, 0.1.57) echte HA-Testinstanz gegen echtes PostgreSQL + TimescaleDB:
+    36 ungewöhnliche Live-Zustände (Einheit als Zahl/Liste/Wörterbuch, Null-Zeichen, halbe Unicode-Zeichen, sehr lange
+    Texte), 31 von Hand veränderte Paketdateien (gültiges JSON, falscher Inhalt in einer Zeile; vier davon so, wie
+    0.1.56 sie selbst schreiben konnte) und eine Entität, die der db-server über eine CHECK-Regel ablehnt (samt
+    Neuladen und Erholung). Geprüft wird jeweils: Saubere Werte davor und dahinter kommen an, neue Werte laufen
+    weiter, kein unbrauchbarer Wert in der DB. Läuft mit dem Aufruf für e2e/ mit (Datenbank lzs_test_e2e_u).
+    0.1.57: 68 von 68. 0.1.56 (als Sonde ohne diese Datei gemessen): 6 der 36 Live-Zustände halten die ganze
+    Lieferung an (auch über ein Neuladen hinweg), 3 brechen nur das eine Ereignis ab; von 27 Paketdateien halten 11
+    die Lieferung an, 12 werden geliefert (darunter inf und Jahr 9999), 4 gehen in die Quarantäne.
+    e2e_hilfe.stoerungen_dulden duldet seit 0.1.57 auch die asyncpg-Meldung „Resetting connection with an active
+    transaction“ (Zufallswert 24, ebenso mit 0.1.56): Die Verbindung hängt mitten in einer Lieferung, das eigene
+    Zeitlimit bricht ab, asyncpg rollt beim Zurückgeben selbst zurück. Für die Daten folgenlos.
+    0.1.57: Dauerlauf mit den Zufallswerten 21–30, beide Varianten: 20 von 20.
+
+gleichzeitig/archiv_gleichzeitig.py – (Prüfung 21.12.2026) Import ins Archiv, Job lzs_archiv_tag und Leser gleichzeitig
+    auf drei Verbindungen. Am Ende: jede bestätigte Stunde genau einmal mit den zuerst gesendeten Werten, Tageswerte
+    gleich einer frischen Rechnung, alle Blöcke komprimiert, keine Merker übrig; Deadlocks werden eigens gezählt.
+        python3 tests_extern/gleichzeitig/archiv_gleichzeitig.py --port 55433 --sql sql --seed 3 --schub
+    --schub: Importe in Schüben genau dann, wenn der Job neu packt (der ungünstige Fall). Datenbank lzs_test_gleich.
+    Meldet der Cluster „failed to start job“, hat er zu wenige Hintergrundprozesse (timescaledb.max_background_workers).
+    Mit dem 016 aus 0.1.55b/0.1.56: 140 Deadlocks in 318 Schüben (Zufallswerte 3 und 4; 129-mal brach der Job ab,
+    11-mal das Paket des Imports), Daten jedes Mal vollständig. Mit dem 016 aus 0.1.57: 0 Deadlocks in 713 Schüben (Zufallswerte 3–8),
+    längste Wartezeit eines Import-Pakets 1,2 s. „job_errors“ im Ergebnis zählt auch TimescaleDB-eigene Regeln, die der
+    Testcluster nicht starten konnte (11 je Lauf bei max_worker_processes = 8) – kein Befund.
+
+umstieg/umstieg_gross.sh – (Prüfung 21.12.2026) Umstieg einer großen Datenbank im Stand der stabilen Version (Schema 12)
+    auf 18: füllt 11 Mio. Rohzeilen und 2,9 Mio. Archivstunden, spielt 013–018 nach, misst jedes Skript und vergleicht
+    Prüfsummen der Datentabellen vorher/nachher. Ergebnis 0.1.56: längstes Skript 2,4 s (013), 15 Tabellen unverändert.
+
 zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 bis 0.1.51): das volle Schema 001–018 auf einem eigenen
     PostgreSQL-16-Cluster mit TimescaleDB, der mit GESTELLTER UHR läuft (libfaketime). Kein Home Assistant.
     sim.py      geht Schritt für Schritt durch simulierte Wochen: Zufallsdaten (Messwerte, Zähler, Texte; dicht und
@@ -69,7 +98,16 @@ zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 bis 0
     einem älteren Stand, z. B. dem sql-Ordner von 0.1.50; mit --umstieg wird an dem Tag das 018 des Projekts erneut
     eingespielt – der Weg von 0.1.50 auf 0.1.51; gezielt.py kennt --sql-aus ebenfalls). Ein Lauf über 45 simulierte
     Tage dauert 1 bis 3 Minuten.
+    Seit 0.1.57: --stabil (zusammen mit --sql-bis < 16 und --umstieg): Vor dem Umstieg verhält sich der Lauf wie die
+    stabile Integration 0.1.22 auf Schema 12 – keine Fehler-Entitäten, keine Lebenszeichen, keine Markierungen; der
+    erste Archiv-Import wird direkt eingefügt und archiv_tag ganz nachgerechnet, spätere Importe warten bis nach dem
+    Umstieg. Die fehlenden Skripte werden am Umstiegstag eingespielt (Dauer und Warnungen je Skript stehen im Ergebnis
+    unter "umstieg_skripte"), danach wird geprüft wie sonst. Das ist der Weg, den die stabile Datenbank lzs einmal geht.
     Nur gegen den Wegwerf-Cluster: sim.py löscht dort alle Datenbanken z_* und die Rollen lzs_z_writer/_reader.
+    0.1.57 (016 mit der Sperre in archiv_importieren): 4 Läufe (2 mit --stabil und Umstieg 12 → 18, 1 mit Nachzüglern),
+    46 Prüfpunkte, 2.114.057 Einzelvergleiche ohne Abweichung; gezielt.py 13 von 13.
+    0.1.56 (Prüfung 21.12.2026): 7 Läufe mit --stabil (1.406.632 Einzelvergleiche) und 5 Standardläufe über beide
+    Zeitumstellungen 2027 und den Jahreswechsel (1.693.369 Einzelvergleiche) ohne Abweichung.
     0.1.51 (Schema 18, 018 korrigiert): 37 Läufe über 1.542 simulierte Tage ohne Abweichung
     (12.267.920 Einzelvergleiche, 52.458 Abfragen), darunter 12 mit Nachzüglern (212 verspätete
     Einträge), 8 mit „Rohdaten behalten“ und 5 mit Umstieg mitten im Lauf (davon 2 vom 018 aus

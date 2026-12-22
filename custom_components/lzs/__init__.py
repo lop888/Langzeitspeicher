@@ -181,7 +181,7 @@ async def _logbuch_starten(hass: HomeAssistant, entry: LzsConfigEntry) -> None:
     if not opt.get(OPT_LOGBUCH):
         return
     lb = Logbuch(hass, verbindungsdaten(dict(entry.data)), str(opt.get(OPT_LOGBUCH_DB) or DEFAULT_LOGBUCH_DB),
-                 entry.entry_id, lambda: lz.schreiber.index_entitaeten())
+                 entry.entry_id, lambda: lz.schreiber.index_entitaeten(), lambda: lz.schreiber.passiv)
     lz.logbuch = lb
     lz.schreiber.logbuch = lb
     await lb.starten()
@@ -348,7 +348,7 @@ def _regeldienste_registrieren(hass: HomeAssistant) -> None:
             raise ServiceValidationError(f"Kein Profil mit id {pid}")
         if alt is None:
             pid = profil_id_aus_name(str(neu.get("name") or ""), {p.get("id") for p in liste})
-        profil = {"id": pid, "name": "", "prio": None, "art": "sperre", "was": "fehler",
+        profil = {"name": "", "prio": None, "art": "sperre", "was": "fehler",
                   "wann": {"typ": "immer"}, "mindestdauer": 0, "ziele": [], **(alt or {}), **neu, "id": pid}
         profil["name"] = str(profil.get("name") or "").strip()
         try:

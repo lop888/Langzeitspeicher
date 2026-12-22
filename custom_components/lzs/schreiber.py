@@ -7,6 +7,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import json
+import math
 import logging
 import time
 import uuid
@@ -40,6 +41,8 @@ from .const import (
     OPT_WARTESCHLANGE_MB,
     VERSIEGELN_S,
     VERSIEGELN_ZEILEN,
+    ZURUECK_MAX_ZEILEN,
+    ZURUECK_VERSUCH_S,
     OPT_ART_LETZTER,
     OPT_ART_MITTEL,
     OPT_BETA_ACTIVE,
@@ -49,6 +52,8 @@ from .const import (
     OPT_BETA_WINDOW_START,
     OPT_BUFFER_MAX,
     OPT_FEHLER_AUSNAHMEN,
+    OPT_NOTFALL_FREI,
+    NOTFALL_WIEDERHOLEN_S,
     OPT_FEHLER_ENTITAETEN,
     FEHLER_AUSNAHMEN_WIEDERHOLEN_S,
     OPT_IGNORE_ATTR_ONLY,
@@ -62,7 +67,7 @@ from .const import (
     STARTBESTAND_MAX_ALTER_TAGE,
     SIGNAL_STATS,
 )
-from .db import Datenbank, Lieferung, SchemaFehler, ist_datenfehler
+from .db import Datenbank, Lieferung, SchemaFehler, ist_datenfehler, ist_eingabefehler
 from .warteschlange import Paket, Warteschlange
 
 # 0.1.39: feste ID für beim Beenden gerettete lose Zeilen. Aus dem Inhalt abgeleitet, damit
@@ -89,10 +94,12 @@ from .logik import (
     Entscheid,
     Profil,
     fenster_aktiv,
+    merkmal_text,
     profil_entscheiden,
     profil_hinweise,
     profil_kurztext,
     profile_laden,
+    text_bereinigen,
     ziel_gueltig,
     ziel_pruefen,
     ziel_trifft,
@@ -153,8 +160,50 @@ class Zeile:
 
     @classmethod
     def aus_json(cls, d: list) -> Zeile:
-        return cls(datetime.fromisoformat(d[0]), d[1], d[2], d[3],
-                   bytes.fromhex(d[4]) if d[4] else None, d[5], d[6], d[7], d[8])
+        # 0.1.57: Textwert und Einheit so bereinigen wie beim Erfassen. Eine Sicherung oder ein Paket aus
+        # einer älteren Version kann eine Zahl als Einheit oder ein halbes Unicode-Zeichen enthalten (damit
+        # stand die Lieferung dort still) – diese Zeilen sollen nach dem Update ankommen, nicht liegen bleiben.
+        return cls(datetime.fromisoformat(d[0]), d[1], d[2],
+                   text_bereinigen(d[3]) if isinstance(d[3], str) else d[3],
+                   bytes.fromhex(d[4]) if d[4] else None, d[5], d[6],
+                   d[7] if isinstance(d[7], (list, dict)) else merkmal_text(d[7]), d[8])
+
+    @classmethod
+    def aus_json_geprueft(cls, d: list) -> Zeile:
+        """Wie aus_json, aber jeder Wert muss die Form haben, in der diese Integration ihn schreibt (0.1.57).
+
+        Für Paketdateien der Warteschlange: Eine von Hand veränderte Datei mit gültigem JSON, aber
+        z. B. einer Liste als Messwert oder einer Zahl als Name wurde vorher geladen und hielt dann
+        die Lieferung an (jeder Versuch scheiterte an derselben Zeile). Jetzt gilt so eine Datei als
+        unlesbar: Sie bleibt liegen und wird gemeldet.
+        """
+        if not isinstance(d, list) or len(d) < 9:
+            raise ValueError("Zeile hat nicht die erwarteten 9 Felder")
+        zeit, eid, num, text, ahash, ajson, art, einheit, zaehler = d[:9]
+        if not isinstance(zeit, str):
+            raise ValueError("Zeit ist kein Text")
+        if not isinstance(eid, str) or not eid or "\x00" in eid:
+            raise ValueError("Name der Entität fehlt oder ist kein Text")
+        if num is not None and (isinstance(num, bool) or not isinstance(num, (int, float)) or not math.isfinite(num)):
+            raise ValueError(f"Messwert von {eid} ist keine endliche Zahl")
+        if text is not None and not isinstance(text, str):
+            raise ValueError(f"Textwert von {eid} ist kein Text")
+        if (ahash is None) != (ajson is None) or (ahash is not None and not (isinstance(ahash, str) and isinstance(ajson, str))):
+            raise ValueError(f"Attributsatz von {eid} unvollständig oder kein Text")
+        if ajson is not None and not isinstance(json.loads(ajson), dict):
+            raise ValueError(f"Attributsatz von {eid} ist kein JSON-Objekt")
+        if art not in (ART_MITTEL, ART_LETZTER):
+            raise ValueError(f"Art von {eid} unbekannt")
+        if einheit is not None and not isinstance(einheit, (str, bool, int, float)):
+            # Zahl oder wahr/falsch als Einheit konnte eine ältere Version selbst schreiben: wird zu Text
+            raise ValueError(f"Einheit von {eid} ist weder Text noch Zahl")
+        if not isinstance(zaehler, bool):
+            raise ValueError(f"Zähler-Angabe von {eid} ist weder true noch false")
+        z = cls.aus_json(d)           # bereinigt Textwert und Einheit
+        for s in (z.entity_id, z.attr_json):
+            if s is not None:
+                s.encode("utf-8")     # halbe Unicode-Zeichen: UnicodeEncodeError ist ein ValueError
+        return z
 
 
 class _IndexSicht:
@@ -200,6 +249,17 @@ class Schreiber:
         self._ausnahmen_offen = True
         self._ausnahmen_naechster: datetime | None = None
         self._ausnahmen_gemeldet = False
+        # Notfall-API (0.1.54): Sperre in die DB spiegeln – nach dem Verbinden, bei jeder Änderung der
+        # Option und sobald SQL 880 auftaucht. HA ist führend.
+        self._notfall_offen = True
+        self._notfall_naechster: datetime | None = None
+        self._notfall_gemeldet = False
+        self._notfall_mit_vorher = False
+        # 0.1.58: Einstellungen, die der Nutzer in diesem Eintrag geändert hat (gehen auch ohne Aufzeichnung in
+        # die DB, siehe passiv)
+        self._ausnahmen_gewollt = False
+        self._ausnahmen_aus_db: list[str] | None = None
+        self._notfall_gewollt = False
         # Profile (0.1.29): Treffer je Entität (ohne Zeitbezug, darum zwischenspeicherbar),
         # Sonnenzeiten je Tag, Fehler in Wartezeit (Mindestdauer), im Fenster unterdrückte
         # Fehler und gesperrte Werte (beides wird zum Fensterende nachgeholt)
@@ -244,8 +304,16 @@ class Schreiber:
         self._store: Store = Store(hass, 1, f"{DOMAIN}_{entry_id}_quarantaene")
         # Warteschlange auf der HA-Platte (0.1.31): versiegelte Pakete bei DB-Ausfall
         self.warteschlange = Warteschlange(
-            hass, hass.config.path(".storage", f"{DOMAIN}_{entry_id}_warteschlange"), Zeile.aus_json)
+            hass, hass.config.path(".storage", f"{DOMAIN}_{entry_id}_warteschlange"), Zeile.aus_json_geprueft)
         self._offen_paket: Paket | None = None   # Paket, aus dem self.offen gebildet ist
+        # 0.1.57: Zeilen von Entitäten, die der db-server nicht registriert (Datenfehler an genau dieser
+        # Entität). Sie warten hier, alles andere läuft weiter; alle ZURUECK_VERSUCH_S ein neuer Versuch.
+        # Vorher hielt eine einzige solche Entität die ganze Lieferung an.
+        self._zurueck: list[Zeile] = []
+        self._zurueck_grund: dict[str, str] = {}      # Entität -> Meldung des db-servers
+        self._zurueck_gemeldet: dict[str, str] = {}   # schon gemeldet (nicht bei jedem Versuch erneut)
+        self._zurueck_probe: set[str] = set()         # gerade wieder eingereiht: klappt es diesmal?
+        self._zurueck_versuch: datetime | None = None
         self._zuletzt_versiegelt: datetime | None = None
         self._versiegeln_pause_bis: datetime | None = None
         # 0.1.39: eine Sicherung (Quarantäne/Nachlieferungen) ist gescheitert und steht noch aus
@@ -298,6 +366,7 @@ class Schreiber:
             "ausfall_nach_startsperre": 0,
             "fehler_nachgetragen": 0,
             "fehler_ausnahmen_db": None,
+            "notfall_api": None,   # 0.1.54: gesperrt / freigegeben / SQL 880 fehlt / Fehler
             "fehler_verzoegert": 0,
             "fehler_kurz_verworfen": 0,
             "fehler_im_fenster": 0,
@@ -314,6 +383,9 @@ class Schreiber:
             "nach_regeln": 0,
             "entitaeten_gesamt": 0,
             "einheit_abweichend": [],
+            "nicht_registrierbar": [],   # 0.1.57: Entitäten, deren Werte zurückgestellt sind
+            "zurueckgestellt": 0,
+            "verworfen_zurueck": 0,
             "db_zustand": {},
         }
         self.fehler_log: deque[str] = deque(maxlen=20)
@@ -323,9 +395,29 @@ class Schreiber:
 
     def optionen_setzen(self, optionen: dict) -> None:
         """Regeln neu aufbauen. Wirkt sofort, ohne Neustart."""
+        if self.opt and BETA and self.passiv and optionen.get(OPT_BETA_ACTIVE):
+            # 0.1.58: Aufzeichnung eingeschaltet – ab jetzt ist dieser Eintrag für das Gemeinsame zuständig
+            self._ausnahmen_offen = self._notfall_offen = True
+            self._ausnahmen_naechster = self._notfall_naechster = None
+            jetzt = dt_util.utcnow()
+            if self._lebend_bis is not None:
+                self._lebend_bis = max(jetzt, self._lebend_bis)   # davor wurde nichts aufgezeichnet
+            if self._gestartet:
+                # wie beim HA-Start: heutigen Stand abgleichen, offene Ausfälle aus der DB übernehmen (und
+                # schließen, was wieder gültig ist), laufende Ausfälle ab jetzt nachtragen
+                self._startbestand_offen = self._fehler_verpasst = True
+                if self._sperre_vorbei is not None:
+                    self._sperre_vorbei = jetzt
         if self.opt and optionen.get(OPT_FEHLER_AUSNAHMEN) != self.opt.get(OPT_FEHLER_AUSNAHMEN):
             self._ausnahmen_offen = True
+            # nur Geändertes, nicht das eben aus der DB Übernommene (_ausnahmen_abgleichen)
+            self._ausnahmen_gewollt = optionen.get(OPT_FEHLER_AUSNAHMEN) != self._ausnahmen_aus_db
             self._ausnahmen_naechster = None
+        if self.opt and bool(optionen.get(OPT_NOTFALL_FREI)) != bool(self.opt.get(OPT_NOTFALL_FREI)):
+            self._notfall_offen = True
+            self._notfall_gewollt = True
+            self._notfall_naechster = None
+            self._notfall_gemeldet = False
         self.opt = optionen
         self.regeln = Regeln.aus_optionen(optionen)
         self.modus = ModusRegeln.aus_optionen(optionen)
@@ -348,6 +440,20 @@ class Schreiber:
             self._timer = async_track_time_interval(
                 self.hass, self._takt, timedelta(seconds=int(self.opt[OPT_INTERVAL]))
             )
+
+    @property
+    def passiv(self) -> bool:
+        """0.1.58: Beta-Kanal mit ausgeschalteter Aufzeichnung („Beta aktiv“ aus).
+
+        So ein Eintrag schreibt keine Messwerte – er teilt sich das Schema aber womöglich mit einem anderen, der
+        aufzeichnet (z. B. eine Test-HA, die nur exportiert). Was für das ganze Schema gilt, gehört dann dem
+        anderen: Vorher setzte jeder Start des passiven Eintrags die Sperre der Notfall-API und die Ausnahmen der
+        Ausfall-Liste auf seine eigenen Werte, meldete dort Lebenszeichen (ein Ausfall des anderen sah dann nicht
+        wie eine Lücke aus), führte das gemeinsame Logbuch mit seinen Entitäten weiter und konnte offene Ausfälle
+        des anderen schließen. Jetzt geht von ihm nur in die DB, was der Nutzer in ihm ausdrücklich ändert oder
+        startet.
+        """
+        return BETA and not bool(self.opt.get(OPT_BETA_ACTIVE))
 
     async def starten(self, offline_grund: str | None = None) -> None:
         """Register laden und an den Event-Bus hängen. Fehler gehen an den Aufrufer.
@@ -427,7 +533,7 @@ class Schreiber:
             self.schema_stand = {"status": "offline", "fehlt": [], "geprueft": None,
                                  "meldung": "db-server beim Start nicht erreichbar – Werte werden gepuffert"}
             self._fehlschlag(f"db-server beim Start nicht erreichbar: {offline_grund}")
-        else:
+        elif not self.passiv:
             await self._art_uebernehmen()
         self._abmelden.append(self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._ereignis))
         self._abmelden.append(
@@ -624,7 +730,10 @@ class Schreiber:
         letzte = await self.db.letzte_werte_laden()
         # Fehler-Entitäten: offenen Stand aus der DB übernehmen (bekannte Stände gehen vor)
         fehler_zeit: dict[str, datetime] = {}
-        if self.fehler_aktiv:
+        # 0.1.58: nicht, solange dieser Eintrag nicht aufzeichnet (passiv) – die offenen Ausfälle gehören dem, der
+        # aufzeichnet. Vorher schloss sie der passive Eintrag mit 0: alle bei jeder Änderung seiner Einstellungen,
+        # einzelne, sobald eine gleichnamige Entität auf seiner HA einen gültigen Wert meldete oder verschwand.
+        if self.fehler_aktiv and not self.passiv:
             for name, (f_zeit, f_num, _t, _a) in letzte.items():
                 if ist_fehler_entitaet(name):
                     basis = name[: -len(fehler_entitaet(""))]
@@ -632,7 +741,9 @@ class Schreiber:
                     fehler_zeit[basis] = f_zeit
         geschlossen = 0
         im_puffer: dict[str, datetime] = {}
-        for z in self.puffer:
+        # 0.1.57: auch zurückgestellte Zeilen (Entität noch nicht registrierbar) – sonst käme ihr letzter
+        # Wert nach einem Neustart ein zweites Mal dazu
+        for z in (*self.puffer, *self._zurueck):
             if z.zeit > im_puffer.get(z.entity_id, z.zeit - timedelta(1)):
                 im_puffer[z.entity_id] = z.zeit
         if self.offen is not None:
@@ -720,7 +831,10 @@ class Schreiber:
 
     async def optionen_anwenden(self, optionen: dict) -> None:
         art_vorher = [self.opt.get(k) for k in (OPT_ART_LETZTER, OPT_ART_MITTEL)]
+        war_passiv = self.passiv
         self.optionen_setzen(optionen)
+        if war_passiv and not self.passiv:
+            art_vorher = None    # 0.1.58: beim Start ausgelassen, jetzt nachholen
         # Arten nur an die DB geben, wenn sie sich geändert haben (nicht bei jeder Board-Änderung)
         if [self.opt.get(k) for k in (OPT_ART_LETZTER, OPT_ART_MITTEL)] != art_vorher:
             await self._art_uebernehmen()
@@ -883,9 +997,9 @@ class Schreiber:
             "attribute": attr,
             "attribute_grund": attr_grund,
             "art": self._art_fuer(entity_id, f.domain,
-                                  st.attributes.get("state_class") if st else None,
-                                  st.attributes.get("unit_of_measurement") if st else None,
-                                  st.attributes.get("device_class") if st else None),
+                                  merkmal_text(st.attributes.get("state_class")) if st else None,
+                                  merkmal_text(st.attributes.get("unit_of_measurement")) if st else None,
+                                  merkmal_text(st.attributes.get("device_class")) if st else None),
             "fehler_code": self.fehler.code(entity_id),
             "labels": sorted(f.labels),
             "geraet": f.device_id,
@@ -965,7 +1079,7 @@ class Schreiber:
                 # der Pause (Sperr-Profil, Ausschluss, „Nie senden“) offen, obwohl der Sensor längst
                 # wieder da war – bei einem Ausschluss für immer. Ein Ausfall in der Mindestdauer,
                 # der in der Pause endet, fällt weg, statt danach noch geschrieben zu werden.
-                self._fehler_melden(neu, FEHLER_OK)
+                self._fehler_melden(neu, FEHLER_OK, pause=True)
             self._werte_im_fenster(eid)
             return
 
@@ -1007,7 +1121,7 @@ class Schreiber:
         """Fehler-Entitäten schreiben: Option an UND der db-server behält sie (SQL 013)."""
         return bool(self.opt.get(OPT_FEHLER_ENTITAETEN)) and bool(getattr(self.db, "mit_fehler", False))
 
-    def _fehler_melden(self, st: State, code: int, zeit: datetime | None = None) -> bool:
+    def _fehler_melden(self, st: State, code: int, zeit: datetime | None = None, pause: bool = False) -> bool:
         """Fehlercode in die Fehler-Entität, nur bei einem Wechsel (siehe FehlerVerfolger).
 
         Profile (0.1.29) für den Bereich Fehler:
@@ -1037,8 +1151,17 @@ class Schreiber:
             return self._fehler_zeile(eid, FEHLER_OK, zeit or st.last_updated)
         if code == FEHLER_OK:
             wartend = self._fehler_wartet.pop(eid, None)
-            if wartend is not None:
+            if wartend is not None and not pause and (zeit or st.last_updated) >= wartend[2]:
+                # 0.1.53: Mindestdauer erreicht, nur der Takt (Standard: alle 5 s) hatte den Ausfall noch
+                # nicht geschrieben. Vorher fiel er hier als „zu kurz“ weg. Jetzt wie im Takt: mit dem
+                # ursprünglichen Beginn schreiben, die 0 schließt ihn gleich danach (wie beim Import).
+                c = self.fehler.uebergang(eid, wartend[0])
+                if c is not None and self._fehler_zeile(eid, c, wartend[1]):
+                    self.stats["fehler_verzoegert"] += 1
+                    self._zaehlen(wartend[3], "fehler_lang")
+            elif wartend is not None:
                 # kürzer als die Mindestdauer: fällt weg, es war nie etwas geschrieben
+                # (pause: endet er, während die Entität nicht geschrieben wird, fällt er immer weg)
                 self.stats["fehler_kurz_verworfen"] += 1
                 self._zaehlen(wartend[3], "fehler_kurz")
             self._fehler_unterdrueckt.pop(eid, None)
@@ -1217,9 +1340,10 @@ class Schreiber:
     def import_art(self, entity_id: str, attribute: dict) -> tuple[str, str | None, bool]:
         """(Art, Einheit, Zähler) einer Entität aus ihren Attributen, wie im Live-Betrieb."""
         f = self.fakten(entity_id)
-        sc = attribute.get("state_class")
-        einheit = attribute.get("unit_of_measurement")
-        return self._art_fuer(entity_id, f.domain, sc, einheit, attribute.get("device_class")), einheit, ist_zaehler(sc)
+        sc = merkmal_text(attribute.get("state_class"))
+        einheit = merkmal_text(attribute.get("unit_of_measurement"))
+        return (self._art_fuer(entity_id, f.domain, sc, einheit, merkmal_text(attribute.get("device_class"))),
+                einheit, ist_zaehler(sc))
 
     def ausstehend(self, eids: set[str], von: datetime, bis: datetime) -> dict[str, set[datetime]]:
         """Zeitpunkte in [von, bis) noch nicht in der DB angekommener Zeilen dieser Entitäten (Puffer,
@@ -1232,6 +1356,8 @@ class Schreiber:
                     aus.setdefault(z.entity_id, set()).add(z.zeit)
 
         zeilen(self.puffer)
+        zeilen(self._in_arbeit)   # 0.1.58: aus dem Puffer genommen, die Lieferung wird gerade gebildet
+        zeilen(self._zurueck)
         for p in self.warteschlange.pakete:
             if p.aeltester is not None and p.aeltester < bis:
                 zeilen(p.zeilen)
@@ -1369,6 +1495,10 @@ class Schreiber:
         neu versuchen, gemeldet wird das nur einmal.
         """
         liste = self.opt.get(OPT_FEHLER_AUSNAHMEN)
+        if self.passiv and liste is not None and not self._ausnahmen_gewollt:
+            self._ausnahmen_offen = False
+            self.stats["fehler_ausnahmen_db"] = "nicht gesetzt (dieser Eintrag zeichnet nicht auf)"
+            return
         if getattr(self.db, "mit_ausnahmen", None) is False:
             # 0.1.30: Die Schema-Prüfung weiß, dass SQL 843 fehlt – nicht alle 10 min
             # gegen eine fehlende Funktion laufen; nach dem Einspielen erkennt das der
@@ -1383,6 +1513,7 @@ class Schreiber:
             if liste is None:
                 aus_db = await self.db.fehler_ausnahmen_lesen()
                 self._ausnahmen_offen = False
+                self._ausnahmen_aus_db = aus_db
                 self.stats["fehler_ausnahmen_db"] = f"aus DB übernommen ({len(aus_db)})"
                 eintrag = self.hass.config_entries.async_get_entry(self.entry_id)
                 if eintrag is not None:
@@ -1402,9 +1533,46 @@ class Schreiber:
                          laut=not self._ausnahmen_gemeldet)
             self._ausnahmen_gemeldet = True
             return
-        self._ausnahmen_offen = False
+        self._ausnahmen_offen = self._ausnahmen_gewollt = False
         self._ausnahmen_gemeldet = False
         self.stats["fehler_ausnahmen_db"] = f"ok ({len(gueltig)})"
+
+    async def _notfall_abgleichen(self) -> None:
+        """Notfall-API (0.1.54): die Option „freigeben“ in die DB spiegeln (SQL 880), HA ist führend.
+
+        Standard und jeder Zweifel: gesperrt. Fehlt SQL 880, ist die API ohnehin gesperrt – das ist kein
+        Fehler (die API ist ein Zusatz); gemeldet wird nur, wenn sie freigegeben werden soll und es nicht
+        geht. Beim Beenden von HA bleibt der Wert stehen: Die API ist gerade für die Zeit ohne HA da.
+        """
+        if self.passiv and not self._notfall_gewollt:
+            self._notfall_offen = False
+            self.stats["notfall_api"] = "nicht gesetzt (dieser Eintrag zeichnet nicht auf)"
+            return
+        frei = bool(self.opt.get(OPT_NOTFALL_FREI, False))
+        mit = getattr(self.db, "mit_notfall", None)
+        if mit is None:
+            return  # Schema noch nicht geprüft – beim nächsten Takt
+        if mit is False:
+            self._notfall_offen = False   # kommt wieder, sobald die Schema-Prüfung SQL 880 findet
+            self._notfall_mit_vorher = False
+            self.stats["notfall_api"] = "SQL 880 fehlt – gesperrt"
+            if frei and not self._notfall_gemeldet:
+                self._fehler("Notfall-API freigegeben, aber SQL 880 ist nicht eingespielt – sie bleibt gesperrt")
+                self._notfall_gemeldet = True
+            return
+        self._notfall_mit_vorher = True   # SQL 880 ist da – ein Fehler beim Setzen ist etwas anderes
+        try:
+            await self.db.notfall_setzen(frei)
+        except Exception as err:  # noqa: BLE001 – Betrieb geht vor, später erneut
+            self._notfall_naechster = dt_util.utcnow() + timedelta(seconds=NOTFALL_WIEDERHOLEN_S)
+            self.stats["notfall_api"] = f"Fehler: {err}"
+            self._fehler(f"Sperre der Notfall-API nicht gesetzt: {err}", laut=not self._notfall_gemeldet)
+            self._notfall_gemeldet = True
+            return
+        self._notfall_offen = self._notfall_gewollt = False
+        self._notfall_gemeldet = False
+        self._notfall_mit_vorher = True
+        self.stats["notfall_api"] = "freigegeben" if frei else "gesperrt"
 
     def _neuer_attributsatz(self, st: State, f: Fakten) -> bool:
         """Trägt der Zustand einen Attributsatz, der gespeichert würde und neu ist?
@@ -1439,9 +1607,10 @@ class Schreiber:
                 else:
                     self._letzter_attr[eid] = (attr_hash, tag)
 
-        state_class = st.attributes.get("state_class")
-        einheit = st.attributes.get("unit_of_measurement")
-        art = self._art_fuer(eid, f.domain, state_class, einheit, st.attributes.get("device_class"))
+        # 0.1.57: Einheit und Klassen nur als bereinigter Text (siehe merkmal_text)
+        state_class = merkmal_text(st.attributes.get("state_class"))
+        einheit = merkmal_text(st.attributes.get("unit_of_measurement"))
+        art = self._art_fuer(eid, f.domain, state_class, einheit, merkmal_text(st.attributes.get("device_class")))
         self._einheit_pruefen(eid, einheit)
         self.puffer.append(Zeile(
             zeit=zeit,
@@ -1608,11 +1777,14 @@ class Schreiber:
                             break
                     if not await self._senden():
                         break
-                if self._art_hoch and self._fehler_in_folge == 0:
+                if self._art_hoch and self._fehler_in_folge == 0 and not self.passiv:
                     await self._art_hoch_senden()
                 if (self._ausnahmen_offen and self._fehler_in_folge == 0 and self.fehler_aktiv
                         and (self._ausnahmen_naechster is None or jetzt >= self._ausnahmen_naechster)):
                     await self._ausnahmen_abgleichen()
+                if (self._notfall_offen and self._fehler_in_folge == 0
+                        and (self._notfall_naechster is None or jetzt >= self._notfall_naechster)):
+                    await self._notfall_abgleichen()
                 if (self._startbestand_offen and self._gestartet and self._fehler_in_folge == 0
                         and not self.nachliefern and not self.warteschlange.pakete):
                     await self._startbestand_versuchen()
@@ -1642,6 +1814,10 @@ class Schreiber:
         if (self._lebend_bis is None or self._fehler_in_folge or self.offen is not None
                 or self.nachliefern or self.warteschlange.pakete or jetzt <= self._lebend_bis):
             return
+        if self.passiv:
+            # 0.1.58: Er zeichnet nichts auf, also ist auch nichts „lückenlos da“
+            self._lebend_bis = jetzt
+            return
         if (not letzter and self._lebenszeichen_zuletzt is not None
                 and (jetzt - self._lebenszeichen_zuletzt).total_seconds() < LEBENSZEICHEN_S):
             return
@@ -1667,6 +1843,7 @@ class Schreiber:
             # Satz. Das Nachschlagen hält den Satz auf dem Server frisch (010).
             self._attr_ids.clear()
             self._attr_ids_seit = dt_util.utcnow()
+        self._zurueck_einreihen()
         rid = None
         rz = self._rest_vorn()
         if rz is not None:
@@ -1675,9 +1852,30 @@ class Schreiber:
             zeilen, self.puffer = self.puffer[:len(rz)], self.puffer[len(rz):]
         else:
             zeilen, self.puffer = self.puffer, []
+
+        def rest_anpassen() -> None:
+            # 0.1.57: Ist der gerettete Rest um zurückgestellte Zeilen kleiner geworden, gilt der kleinere als
+            # der Rest – er bleibt so vorn im Puffer erkennbar und behält seine feste ID (kein zweites Mal
+            # nach einem Absturz). Ein leerer Rest ist erledigt.
+            if rid is not None and self._rest is not None and len(self._rest[1]) != len(zeilen):
+                self._rest = (rid, zeilen) if zeilen else None
+
+        zeilen = self._bekannte_zurueckstellen(zeilen)
+        rest_anpassen()
         self._in_arbeit = zeilen   # 0.1.48: für eine Sicherung beim Beenden sichtbar, solange gewartet wird
         try:
-            datensaetze = await self._datensaetze(zeilen)
+            try:
+                datensaetze = await self._datensaetze(zeilen)
+            except Exception as err:  # noqa: BLE001
+                if not ist_eingabefehler(err):
+                    raise
+                # 0.1.57: liegt es an einzelnen Entitäten oder Attributsätzen, nur diese herausnehmen
+                zeilen, weg = await self._aussondern(zeilen)
+                self._zurueckstellen(weg)
+                rest_anpassen()
+                self._in_arbeit = zeilen
+                datensaetze = await self._datensaetze(zeilen)
+            self._zurueck_erholt()
             # Zu alte Zeilen (wie _zu_alt) getrennt halten: Sonst ginge die ganze Lieferung
             # samt aller frischen Zeilen in die Quarantäne.
             grenze = self._alter_grenze()
@@ -1754,7 +1952,29 @@ class Schreiber:
         abgeleiteten, festen ID in die Quarantäne (auch nach Absturz nur einmal).
         """
         try:
-            datensaetze = await self._datensaetze(p.zeilen)
+            zeilen = p.zeilen
+            if self._zurueck_grund and any(z.entity_id in self._zurueck_grund for z in zeilen):
+                # 0.1.57: Zeilen schon bekannter, nicht registrierbarer Entitäten ohne neuen Versuch herausnehmen.
+                # Erst die Platte, dann der Speicher: Scheitert das Schreiben, bleibt das Paket ganz (nichts doppelt).
+                weg = [z for z in zeilen if z.entity_id in self._zurueck_grund]
+                zeilen = [z for z in zeilen if z.entity_id not in self._zurueck_grund]
+                await self.warteschlange.ersetzen(p, zeilen)
+                self._zurueckstellen(weg)
+                if not zeilen:
+                    return True   # das ganze Paket bestand aus zurückgestellten Zeilen: Datei ist weg
+            try:
+                datensaetze = await self._datensaetze(zeilen)
+            except Exception as err:  # noqa: BLE001
+                if not ist_eingabefehler(err):
+                    raise
+                zeilen, weg = await self._aussondern(zeilen)
+                if weg:
+                    await self.warteschlange.ersetzen(p, zeilen)
+                    self._zurueckstellen(weg)
+                    if not zeilen:
+                        return True
+                datensaetze = await self._datensaetze(zeilen)
+            self._zurueck_erholt()
         except Exception as err:  # noqa: BLE001 – DB weg: Paket bleibt einfach liegen
             self._fehlschlag(f"Register nicht erreichbar: {err}")
             return False
@@ -1789,6 +2009,116 @@ class Schreiber:
                     self._fehler(f"Sicherung vor dem Löschen des Pakets fehlgeschlagen ({err}), Paket bleibt")
                     return
             await self.warteschlange.entfernen(p)
+
+    # ------------------------------------------------------------ nicht registrierbare Entitäten (0.1.57)
+
+    def _zurueckstellen(self, zeilen: list[Zeile]) -> None:
+        """Zeilen beiseitelegen, deren Entität der db-server nicht registriert. Sie bleiben im Speicher
+        (und in jeder Sicherung beim Beenden), bis das Registrieren gelingt oder sie zu alt sind."""
+        if not zeilen:
+            return
+        self._zurueck.extend(zeilen)
+        self._zurueck, weg = puffer_kuerzen(self._zurueck, ZURUECK_MAX_ZEILEN, lambda z: z.wichtig)
+        if weg:
+            self.stats["verworfen_zurueck"] += len(weg)
+            self._fehler(f"Mehr als {ZURUECK_MAX_ZEILEN} zurückgestellte Zeilen: {len(weg)} älteste verworfen "
+                         f"(Momentanwerte zuerst; seit Start {self.stats['verworfen_zurueck']})")
+        self.stats["zurueckgestellt"] = len(self._zurueck)
+
+    def _bekannte_zurueckstellen(self, zeilen: list[Zeile]) -> list[Zeile]:
+        """Zeilen schon bekannter, nicht registrierbarer Entitäten gleich beiseitelegen – ohne bei jedem
+        Takt erneut am db-server zu scheitern."""
+        if not self._zurueck_grund:
+            return zeilen
+        gut = [z for z in zeilen if z.entity_id not in self._zurueck_grund]
+        if len(gut) != len(zeilen):
+            self._zurueckstellen([z for z in zeilen if z.entity_id in self._zurueck_grund])
+        return gut
+
+    def _zurueck_einreihen(self) -> None:
+        """Alle ZURUECK_VERSUCH_S: zurückgestellte Zeilen wieder in den Puffer, das Registrieren wird neu
+        versucht. Was inzwischen älter ist als die Liefergrenze, wird verworfen und gemeldet."""
+        if (not self._zurueck_grund or self._beendet or self._zurueck_versuch is None
+                or dt_util.utcnow() < self._zurueck_versuch):
+            return
+        grenze = self._alter_grenze()
+        alt = [z for z in self._zurueck if z.zeit < grenze]
+        if alt:
+            self.stats["verworfen_zurueck"] += len(alt)
+            self._fehler(f"{len(alt)} zurückgestellte Zeilen sind älter als {LIEFERUNG_MAX_ALTER_TAGE} Tage und wurden "
+                         f"verworfen ({', '.join(sorted({z.entity_id for z in alt})[:5])})")
+        self.puffer.extend(z for z in self._zurueck if z.zeit >= grenze)
+        self._zurueck = []
+        self._zurueck_probe = set(self._zurueck_grund)
+        self._zurueck_grund = {}
+        self._zurueck_versuch = None
+        self.stats["zurueckgestellt"] = 0
+
+    def _zurueck_erholt(self) -> None:
+        """Nach gelungenem Registrieren: Was eben noch zurückgestellt war und jetzt im Register steht, melden."""
+        if not self._zurueck_probe and len(self.stats["nicht_registrierbar"]) == len(self._zurueck_grund):
+            return
+        wieder = sorted(e for e in self._zurueck_probe if e in self._register)
+        if wieder:
+            for e in wieder:
+                self._zurueck_gemeldet.pop(e, None)
+            _LOGGER.warning("Wieder registrierbar: %s – zurückgestellte Werte werden geliefert", ", ".join(wieder[:10]))
+        self._zurueck_probe = set()
+        self.stats["nicht_registrierbar"] = sorted(self._zurueck_grund)
+
+    async def _aussondern(self, zeilen: list[Zeile]) -> tuple[list[Zeile], list[Zeile]]:
+        """Nach einem Datenfehler beim Registrieren: jede neue Entität und jeden neuen Attributsatz einzeln
+        versuchen. Rückgabe (Zeilen, die weiterlaufen; Zeilen nicht registrierbarer Entitäten).
+
+        Ein Attributsatz, den der db-server nicht annimmt, wird weggelassen – der Messwert selbst wird
+        geliefert. Fällt dabei die Verbindung aus, geht der Fehler an den Aufrufer (alles bleibt, wie es war).
+        Ließ sich einzeln alles registrieren, kommt alles zurück und der Aufrufer versucht es noch einmal.
+        """
+        neue_ent: dict[str, tuple[str, str | None, str]] = {}
+        for z in zeilen:
+            if z.entity_id not in self._register and z.entity_id not in neue_ent:
+                neue_ent[z.entity_id] = (z.entity_id, z.einheit, z.art)
+        schlecht: dict[str, str] = {}
+        for eid, eintrag in neue_ent.items():
+            try:
+                await self._registrieren({eid: eintrag})
+            except Exception as err:  # noqa: BLE001
+                if not ist_eingabefehler(err):
+                    raise
+                schlecht[eid] = " ".join(str(err).split())[:200]
+        neue_attr: dict[bytes, tuple[bytes, str]] = {}
+        for z in zeilen:
+            if z.attr_hash is not None and z.attr_hash not in self._attr_ids and z.entity_id not in schlecht:
+                neue_attr[z.attr_hash] = (z.attr_hash, z.attr_json)
+        attr_schlecht: dict[bytes, str] = {}
+        for h, eintrag in neue_attr.items():
+            try:
+                self._attr_ids.update(await self.db.attribute_registrieren([eintrag]))
+            except Exception as err:  # noqa: BLE001
+                if not ist_eingabefehler(err):
+                    raise
+                attr_schlecht[h] = " ".join(str(err).split())[:200]
+        if attr_schlecht:
+            betroffen = set()
+            for z in zeilen:
+                if z.attr_hash in attr_schlecht:
+                    z.attr_hash = z.attr_json = None
+                    betroffen.add(z.entity_id)
+            self._fehler(f"Attribute von {', '.join(sorted(betroffen)[:5])} nimmt der db-server nicht an "
+                         f"({next(iter(attr_schlecht.values()))}) – die Werte werden ohne Attribute geliefert")
+        if not schlecht:
+            return zeilen, []
+        for eid, grund in schlecht.items():
+            if self._zurueck_gemeldet.get(eid) != grund:
+                self._zurueck_gemeldet[eid] = grund
+                self._fehler(f"{eid} lässt sich am db-server nicht registrieren ({grund}) – die Werte dieser Entität "
+                             f"werden zurückgestellt, alle anderen laufen weiter. Neuer Versuch alle "
+                             f"{ZURUECK_VERSUCH_S // 60} min")
+        self._zurueck_grund.update(schlecht)
+        if self._zurueck_versuch is None:
+            self._zurueck_versuch = dt_util.utcnow() + timedelta(seconds=ZURUECK_VERSUCH_S)
+        self.stats["nicht_registrierbar"] = sorted(self._zurueck_grund)
+        return ([z for z in zeilen if z.entity_id not in schlecht], [z for z in zeilen if z.entity_id in schlecht])
 
     async def _datensaetze(self, zeilen: list[Zeile]) -> list[tuple]:
         """Zeilen in DB-Datensätze umsetzen (Entitäten/Attributsätze bei Bedarf registrieren)."""
@@ -1867,7 +2197,10 @@ class Schreiber:
         """
         grenze = int(self.opt.get(OPT_WARTESCHLANGE_MB, 100) or 100) * 1024 * 1024
         ws = self.warteschlange
-        if ws.groesse <= grenze:
+        # 0.1.56: einmal zusammenzählen und nach jedem Kürzen um den Unterschied fortschreiben. Vorher wurde
+        # je Paket über alle Pakete summiert (zweimal quadratisch: 5.000 Pakete = über 1 s in der Hauptschleife).
+        belegt = ws.groesse
+        if belegt <= grenze:
             self._warteschlange_voll_gemeldet = False
             return
         weg_gesamt = 0
@@ -1878,17 +2211,19 @@ class Schreiber:
         )
         for stufe in stufen:
             for p in list(ws.pakete):
-                if ws.groesse <= grenze:
+                if belegt <= grenze:
                     break
                 if p is self._offen_paket:
                     continue
                 behalten, weg = stufe(p.zeilen)
                 if not weg:
                     continue
-                await ws.ersetzen(p, behalten)
+                vorher = p.groesse
+                await ws.ersetzen(p, behalten)       # scheitert das Schreiben, geht der Fehler an den Aufrufer
+                belegt += (p.groesse if behalten else 0) - vorher
                 weg_gesamt += len(weg)
                 self._attr_merker_vergessen(weg)
-            if ws.groesse <= grenze:
+            if belegt <= grenze:
                 break
         if weg_gesamt:
             self.stats["verworfen_warteschlange"] += weg_gesamt
@@ -2173,7 +2508,8 @@ class Schreiber:
                 offen = None   # liegt schon als Paket auf der Platte
             daten["offen"] = offen.als_json() if offen is not None else None
             # 0.1.48: samt der Zeilen, aus denen ein noch laufender Takt gerade eine Lieferung bildet
-            daten["puffer"] = [z.als_json() for z in (*self._in_arbeit, *self.puffer)]
+            # 0.1.57: und der zurückgestellten (kommen nach dem Start mit dem Puffer wieder)
+            daten["puffer"] = [z.als_json() for z in (*self._in_arbeit, *self.puffer, *self._zurueck)]
             if offen is not None and self._rest is not None and offen.id == self._rest[0]:
                 rz = None   # steckt als "offen" mit seiner ID in der Sicherung
         elif rz is not None:
@@ -2312,7 +2648,8 @@ class Schreiber:
         # Startbestand und Lebenszeichen gesperrt, bis die erste Lieferung kam)
         self._erfolg()
         self.schema_freigeben()
-        await self._art_uebernehmen()
+        if not self.passiv:
+            await self._art_uebernehmen()
         _LOGGER.warning("db-server wieder erreichbar, Register geladen (%d Entitäten) – "
                         "Gepuffertes wird nachgeliefert", len(self._register))
         return True
@@ -2343,6 +2680,12 @@ class Schreiber:
                                      meldung="Register noch nicht geladen – Werte werden gepuffert")
         if getattr(self.db, "mit_ausnahmen", None) is False:
             self.schema_stand["hinweis"] = "SQL 843 fehlt: Ausfall-Ausnahmen werden nicht in die DB übernommen"
+        # 0.1.54: SQL 880 neu eingespielt – die Sperre der Notfall-API jetzt setzen
+        mit_notfall = getattr(self.db, "mit_notfall", None) is True
+        if mit_notfall and not self._notfall_mit_vorher:
+            self._notfall_offen = True
+            self._notfall_naechster = None
+        self._notfall_mit_vorher = mit_notfall
         self._melden()
 
     async def zustand_abfragen(self) -> None:
@@ -2381,8 +2724,8 @@ class Schreiber:
     def puffer_laenge(self) -> int:
         offen = (self.offen.zeilen if self.offen is not None and not self._ist_nachlieferung(self.offen)
                  and self._offen_paket is None else 0)
-        return (len(self.puffer) + len(self._in_arbeit) + offen + sum(l.zeilen for l in self.nachliefern)
-                + self.warteschlange.zeilen)
+        return (len(self.puffer) + len(self._in_arbeit) + len(self._zurueck) + offen
+                + sum(l.zeilen for l in self.nachliefern) + self.warteschlange.zeilen)
 
     @property
     def quarantaene_zeilen(self) -> int:

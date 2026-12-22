@@ -2,6 +2,295 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.58 – 2026-12-22 (nur Integration – kein neues SQL; Notfall-API-Dienst wahlweise neu kopieren)
+
+Befunde aus einer gründlichen Prüfung des gesamten Codes, während eine zweite HA-Instanz (Testinstanz, Beta-Kanal, „Beta aktiv“ aus)
+am selben Schema hing. Jeder mit Test und Gegenprobe (`tests/test_passiv_0158.py`, dazu Ergänzungen in
+`tests/test_profile_logik.py` und `tests/test_notfall_seite.py`).
+
+- **Ein Eintrag ohne Aufzeichnung („Beta aktiv“ aus) fasst nichts Gemeinsames mehr an (schreiber, logbuch).** So ein
+  Eintrag schreibt keine Messwerte, änderte im geteilten Schema aber trotzdem:
+  - die Sperre der **Notfall-API**: jeder Start setzte sie auf den eigenen Wert (Standard gesperrt) und hob damit die
+    Freigabe des anderen Eintrags auf,
+  - die **Ausnahmen der Ausfall-Liste**: ebenso bei jedem Start,
+  - **offene Ausfälle**: Er lud alle aus der DB und schloss sie mit 0 – alle zusammen bei jeder Änderung seiner
+    Einstellungen, einzelne, sobald eine gleichnamige Entität auf seiner HA einen gültigen Wert meldete oder verschwand,
+  - **Lebenszeichen**: jede Minute eines; ein Ausfall des anderen war dann nicht als Lücke zu sehen,
+  - das **Index-Logbuch**: Entfernen, Umbenennen und Merkmale seiner Entitäten kamen in den gemeinsamen Stand,
+  - die **Arten** (Mittel/Endwert) aus seinen Einstellungen.
+  Jetzt geht von ihm nur noch in die DB, was der Nutzer in ihm ausdrücklich ändert oder startet (Freigabe umschalten,
+  Ausnahme eintragen, Import). Die Sensor-Attribute sagen „nicht gesetzt (dieser Eintrag zeichnet nicht auf)“, das
+  Logbuch „nur lesen“. Die stabile Fassung hat den Schalter nicht und ist nie betroffen.
+- **„Beta aktiv“ einschalten wirkt wie ein HA-Start (schreiber):** Der heutige Stand wird abgeglichen, offene Ausfälle
+  wieder gültiger Sensoren werden geschlossen, laufende ab jetzt erfasst. Vorher fehlte beides bis zur nächsten
+  Änderung des Sensors, und das erste Lebenszeichen konnte die Zeit davor als lückenlos melden.
+- **Import: doppelte Zeile im ungünstigen Moment (einlesen, schreiber).** Der Abgleich fragte erst die DB und dann, was
+  noch aussteht. Wurde eine Lieferung genau dazwischen bestätigt, stand ihre Zeile in keinem von beiden und kam ein
+  zweites Mal in die DB. Jetzt umgekehrt; dazu zählen Zeilen mit, aus denen gerade eine Lieferung gebildet wird.
+- **Import: Ortszeit an der Zeitumstellung (einlesen).** Eine Zeit ohne Offset, die es zweimal oder gar nicht gibt
+  (25.10. 02:30, 29.3. 02:30), wird abgelehnt statt still als die erste genommen.
+- **Zeitfenster von Profilen in der doppelten Stunde (logik):** „22:00 bis 02:30“ lief am Ende der Sommerzeit nach dem
+  ersten 02:30 noch einmal eine halbe Stunde. Verglichen wird jetzt in UTC.
+- **Muster und Namen mit Zeilenumbruch am Ende (logik)** galten als gültig, trafen aber nie. Jetzt abgelehnt.
+- **Notfall-Seite (server/notfall_api):** Wer schnell nacheinander zwei Entitäten wählte, sah Wert oder Verlauf der
+  ersten unter dem Namen der zweiten, wenn deren Antwort später kam. Späte Antworten werden jetzt verworfen.
+- **Log:** Das Warten des Index-Logbuchs nach jedem HA-Start ist keine Warnung mehr.
+- **Grenze:** Ein Eintrag mit eingeschaltetem „Beta aktiv“ gilt als aufzeichnend, auch wenn sein Test-Label auf keine
+  Entität passt. Auf einer zweiten HA am selben Schema den Schalter also ganz aus lassen.
+
+## 0.1.57 – 2026-12-21 (Integration + SQL 016 ERNEUT EINSPIELEN, danach 997; Schema-Version bleibt 18)
+
+Drei Befunde aus der eigenen Prüfung von 0.1.56. In keinem der
+Prüfläufe ging ein Messwert verloren oder kam falsch an; alle drei sind Fälle, in denen die Lieferung stehen
+bleibt oder ein Lauf abbricht. Jeder mit Test und Gegenprobe (`tests/test_pruefung_0157.py`,
+`tests/test_016_sperren_pg.py`, `tests_extern/e2e/test_e2e_ungewoehnlich.py`).
+
+- **Ein einzelner Sensor konnte die ganze Lieferung anhalten (schreiber, logik, logbuch, db).** Home Assistant
+  prüft Attribute nicht. Eine Einheit, die kein Text ist (`unit_of_measurement: 5`, `2.5`, `true`), ein
+  Null-Zeichen oder ein halbes Unicode-Zeichen in Einheit oder Zustand reichten: Das Registrieren der Entität
+  scheiterte bei jedem Takt, alle anderen Werte warteten dahinter, auch über einen Neustart hinweg. Eine Liste
+  als Einheit brach nur das eine Ereignis ab.
+  - Bereinigen an der Quelle: Einheit, `state_class` und `device_class` werden zu Text (Zahlen als Text, Null-
+    und halbe Zeichen entfernt bzw. als „?“, alles andere gilt als nicht angegeben), Textzustände ebenso. Das
+    Index-Logbuch nimmt die Merkmale auf demselben Weg.
+  - Zweite Sicherung: Lehnt der db-server das Registrieren trotzdem ab (Datenfehler an genau dieser Entität),
+    werden nur ihre Werte zurückgestellt; alles andere läuft weiter. Alle 10 Minuten ein neuer Versuch. Gemeldet
+    einmal je Entität und Grund, dazu `nicht_registrierbar` und `zurueckgestellt` am Sensor „Schreibfehler“.
+    Zurückgestellte Werte stehen in jeder Sicherung beim Beenden. Obergrenze 100.000 Zeilen (Momentanwerte
+    zuerst), älter als die Liefergrenze wird verworfen – beides mit Meldung. Ein Attributsatz, den der db-server
+    nicht annimmt, wird weggelassen, der Messwert kommt an.
+  - Fällt beim Eingrenzen die Verbindung aus, bleibt alles, wie es war (wie bei jedem Ausfall).
+- **Import und neu packender Job brachen sich gegenseitig ab (SQL 016, seit 0.1.55b).** Schrieb ein Import in
+  das Archiv, während `lzs_archiv_tag` gerade einen Block öffnete und neu packte, meldete PostgreSQL „deadlock
+  detected“ und brach einen von beiden ab: meist den Lauf des Jobs (Job-Fehler am Board, neuer Versuch eine
+  Stunde später), seltener das Paket des Imports (die Integration wiederholt das Fenster). Daten gingen dabei
+  nicht verloren. `archiv_importieren` nimmt die Sperre für das Einfügen jetzt von Anfang an und wartet, bis der
+  Block gepackt ist. `lzs_archiv_tag` ist unverändert.
+  016 meldet beim Einspielen jetzt „archiv_importieren auf dem Stand 0.1.57“ (nach „lzs_archiv_tag auf dem
+  Stand 0.1.55b“). Der Wortlaut zum Archiv ist genauer: „… komprimiert, es wird aber noch nachgerechnet – der
+  Job lzs_archiv_tag packt danach von selbst neu“, wenn noch ein Nachrechnen ansteht (vorher „nichts offen“).
+  **997 neu einspielen** (neuer Fingerabdruck von `archiv_importieren`).
+- **Von Hand veränderte Paketdatei hielt die Lieferung an (schreiber, warteschlange).** Gültiges JSON mit
+  falschem Inhalt in einer Zeile (Liste als Messwert, Zahl als Name, `inf`, unbekannte Art, Zeit im Jahr 9999)
+  wurde geladen; je nach Fall scheiterte dann jeder Lieferversuch an derselben Zeile oder der unbrauchbare Wert
+  landete in der Datenbank. Die Integration schreibt solche Dateien nie selbst. Jetzt wird jede Zeile beim
+  Laden geprüft; ein Paket mit einer solchen Zeile bleibt liegen, wird nicht geliefert und steht unter
+  „unlesbare Dateien“. Gelöscht wird nichts.
+  Was eine ältere Version selbst in ein Paket oder eine Sicherung schreiben konnte (Zahl als Einheit, halbes
+  Zeichen in Einheit oder Textwert – genau die Zeilen, an denen die Lieferung dort stand), wird beim Laden
+  bereinigt und geliefert, nicht abgelehnt.
+- **Grenzen:** Zurückgestellte Werte liegen bis zum Beenden nur im Speicher (wie der Puffer); nach einem harten
+  Absturz fehlen sie für diese eine Entität. Die Sicherung in `.storage` wird nicht streng geprüft (nur
+  bereinigt). Beides steht im README unter „Bekannte Grenzen“.
+- **Tests:** `tests_extern/zufall/sim.py --stabil` (Umstieg einer Datenbank im Stand der stabilen Version 12 → 18
+  mit Daten), `tests_extern/gleichzeitig/` (Import, Job und Leser gleichzeitig), `tests_extern/umstieg/`
+  (Umstieg einer großen Datenbank mit Zeiten und Prüfsummen), `psycopg2-binary` in der Liste der Testpakete
+  (ohne lief `tests/test_notfall_api_pg.py` nie mit).
+
+## 0.1.56 – 2026-12-21 (nur Integration – kein neues SQL, auf dem db-server ist nichts zu tun)
+
+Acht Punkte aus einer Fremdprüfung von 0.1.55b. Alle hier nachgestellt (gleiche Ausgabe wie im Bericht), jeder
+mit Test und Gegenprobe (`tests/test_pruefung_0156.py`: mit dem Code von 0.1.55 scheitern 57 der 80 Tests, zu
+jedem Punkt mindestens einer).
+
+- **Zeitfenster von Profilen (logik):** Fällt der Beginn durch den Versatz auf den Vortag (Sonnenaufgang − 8 h =
+  22 Uhr am Abend davor), war das Fenster bis Mitternacht nicht aktiv; lag er auf dem Folgetag (Sonnenuntergang
+  + 12 h), fehlte der Morgen danach. Außerdem konnte ein Fenster über sein erstes Ende hinaus offen bleiben
+  (Beginn 22 Uhr am Vortag, Ende 23:30: offen bis 23:30 des Folgetags). Jetzt zählen die Beginne von vorgestern
+  bis morgen, jeweils mit dem ersten Ende danach. Fenster ohne solchen Versatz (Untergang − 30 min bis Aufgang
+  + 60 min, feste Uhrzeiten) verhalten sich wie bisher – ein Jahr lang im 10-Minuten-Raster verglichen.
+- **Versatz nur in ganzen Minuten (logik):** 1,9 wurde angenommen und beim Rechnen auf 1 gekürzt, die Karte
+  rundet auf 2. Jetzt Eingabefehler.
+- **`wann` in falscher Form (logik):** `wann: immer` als Text brach den Dienst `profil_setzen` mit einem internen
+  Fehler ab. Jetzt die Meldung „Wann: als Angabe mit typ, z. B. {typ: immer}“.
+- **Warteschlange, kopierte oder umbenannte Paketdatei:** Sie wurde geladen und geliefert, gelöscht wurde aber
+  über den Namen, der sich aus dem Inhalt ergibt – die Datei blieb liegen und kam bei jedem Start wieder. Jetzt
+  bleibt sie liegen, wird nicht geliefert und wie eine unlesbare Datei gemeldet (zurückbenannt wird sie normal
+  geliefert).
+- **Warteschlange, Zeit ohne Zeitzone:** Ein von Hand geändertes oder beschädigtes Paket galt als lesbar und
+  brach später beim Vergleichen ab. Jetzt bleibt es liegen und wird gemeldet; eine Zeitzone wird nicht geraten.
+- **Warteschlange begrenzen (schreiber):** Bei jedem Paket wurde über alle Pakete summiert (800 Pakete:
+  1,28 Mio. Lesezugriffe, 5.000 Pakete: über 1 s in der Hauptschleife). Jetzt einmal summiert und nach jedem
+  Kürzen fortgeschrieben. Gleiches Ergebnis wie vorher (echte Dateien, sechs Zufallsfälle).
+- **Import, Abgleich in der Rohzone (einlesen):** Ein einzelner Nachtrag (Beginn eines Ausfalls mit
+  Mindestdauer, bis zu 7 Tage vor dem Fenster) weitete die Abfrage der vorhandenen Zeilen für alle 50 Entitäten
+  der Gruppe auf seine ganze Spanne aus. Jetzt wird der Nachtrag nur für seine eigene Entität nachgesehen.
+  Gleiches Ergebnis wie vorher (40 Zufallsfälle).
+- **Tests:** `tests/test_notfall_seite.py` liest die Ausgabe von node als UTF-8 statt in der Kodierung des
+  Systems (scheiterte unter Windows mit cp1252). `tests/test_tempo_pg.py`: Ein Grenztest rechnete seine Zeitgrenzen
+  in jeder Abfrage neu aus `now()` und scheiterte gelegentlich ohne Fehler im Code – Grenzen jetzt einmal festgehalten.
+- Nicht geändert: Der Wortlaut „nichts offen“ beim Einspielen von 016 (wird beim nächsten Anfassen von 016
+  genauer) und der eine Tag Überlappung zwischen den Etappen des Nachrechnens (Absicht).
+- Die Karte im Board ist unverändert (sie rundet den Versatz schon vor dem Senden).
+
+## 0.1.55b – 2026-12-21 (nur SQL: 016 ERNEUT EINSPIELEN + neues Board-Skript SQL 846; Integration und Beta-Zip bleiben 0.1.55)
+
+**Das Archiv wurde nicht komprimiert.** Nach dem Import der HA-Statistik vom 20.12. (2,36 Mio. Stundenwerte) zeigte
+das Board 880 MB statt rund 600 MB. `archiv_stunde` hat Blöcke von einem Jahr und wurde nur nach der Regel
+„30 Tage nach dem Ende des Blocks“ komprimiert – der Block des laufenden Jahres also erst im April 2027 (286 MB
+statt 25 MB). `archiv_tag` hatte gar keine Regel.
+
+- **SQL 016 erneut einspielen** (Schema-Version bleibt 16): Der Job `lzs_archiv_tag` komprimiert jetzt das Archiv,
+  sobald nichts mehr nachzurechnen ist – nach jedem Import, ohne Zutun. Vor dem Nachrechnen öffnet er die
+  komprimierten Tageswerte im Zeitraum; danach packt er jeden Block von `archiv_stunde` und `archiv_tag`, der
+  nicht (ganz) komprimiert ist. Ein komprimierter Block, in den ein späterer Import geschrieben hat, wird ganz
+  geöffnet und neu gepackt (bloßes Nachpacken lässt die Indizes der neuen Zeilen in voller Größe liegen).
+  Läuft noch ein Nachrechnen, wartet die Kompression. Ein Lauf ohne Arbeit fasst nichts an. An den Werten
+  ändert sich nichts. Die Regel „30 Tage“ aus 002 bleibt daneben bestehen.
+  016 komprimiert beim Einspielen gleich und zeigt die Blöcke; es meldet „Archiv: n von n Blöcken komprimiert –
+  nichts offen“ und „lzs_archiv_tag auf dem Stand 0.1.55b“. `archiv_importieren` ist unverändert.
+- **SQL 846 `846_archiv_groessen.sql`** (Board-Skript, kein Schema-Stand, setzt 840 voraus): `groessen_mb()` liefert
+  vier Spalten mehr – `intern_mb` (alles außer dem Archiv), `archiv_stunde_mb`, `archiv_tag_mb`, `archiv_offen_mb`
+  (was vom Archiv nicht komprimiert auf der Platte liegt; normal 0,0). Der YAML-Sensor „LZS (Beta) Größe“ bekommt
+  sie von selbst als Attribute. Die bisherigen Spalten bleiben; die Funktion aus 840 heißt danach
+  `groessen_mb_basis()`. Wird 840 später noch einmal eingespielt, danach 846 noch einmal.
+- 997 kennt die neue Fassung von `lzs_archiv_tag`.
+- Reihenfolge: 016, 846, 997. Integration: unverändert.
+- Tests: `tests/test_016_kompression_pg.py` (5, gegen echtes TimescaleDB), `tests/test_846_pg.py` (6),
+  `groessen_mb` im Tempo-Test; `tests/840_nachbau.sql` als Ersatz für das Original von 840 (nur für Tests).
+  Gegenproben: mit dem 016 aus 0.1.55 scheitern alle fünf Kompressions-Tests; jede der fünf Regeln des Jobs
+  einzeln entfernt lässt mindestens zwei scheitern.
+
+## 0.1.55 – 2026-12-20 (nur Integration: Übersetzungen – kein neues SQL, auf dem db-server ist nichts zu tun)
+
+- **Neue Sprachen:** Französisch (fr), Spanisch (es), Italienisch (it), Niederländisch (nl), Polnisch (pl), Hebräisch (he,
+  Anzeige von rechts nach links) und Latein (la) – Einrichtung, Optionen, Dienste, Auswahllisten und Reparatur-Hinweise. Feste Werte, die man in
+  Dienstaufrufe tippt (`hinzufuegen`, `von_bis`, `regeln` …), bleiben unübersetzt. Latein bietet Home Assistant
+  in der Sprachauswahl derzeit nicht an; die Datei liegt dann ungenutzt bei und stört nicht.
+- Tests: `tests/test_uebersetzungen_0155.py` – jede Sprachdatei hat genau die Schlüssel von en.json und dieselben
+  Platzhalter (`{schema}`, `**…**`, Zeilenumbrüche); strings.json bleibt gleich de.json.
+- Integration: nur `translations/*.json`, Versionsnummer.
+
+## 0.1.54 – 2026-12-20 (Integration + SQL 018 ERNEUT EINSPIELEN + neues Zusatz-Skript SQL 880 + Dienst am db-server)
+
+**0.1.54b (am selben Tag): Tempo-Tests mit großer Datenmenge – und was ihr erster Lauf fand. SQL 018 NOCH
+EINMAL einspielen (nur SQL, Integration und Beta-Zip unverändert).**
+Neu ist `tests/test_tempo_pg.py`: eine Datenbank wie der db-server im Kleinen (2,5 Mio. Rohzeilen von gut
+300 Sensoren, alte Tage komprimiert, Stufen, Lieferprotokoll, `roh_behalten` mit 540.000 Zeilen, Board-Skripte,
+Notfall-API). Jede Lese-Funktion wird für die ungünstigen Fälle aufgerufen; gezählt wird, wie viele Zeilen
+die Datenbank dafür anfasst (Grenze 100.000), dazu eine Zeitgrenze. Der Test läuft mit jeder Testrunde mit
+Datenbank mit. Sein erster Lauf fand drei Stellen:
+- **`_luecken()`, Suche im Zeitraum:** Die erste Korrektur (LATERAL) löste die Datenbank wieder in einen Join
+  auf und las je Aufruf alle noch nicht komprimierten Rohzeilen aller Entitäten. Jetzt mit `OFFSET 0`.
+- **`_luecken()`, Zustand davor in `roh_behalten`:** lief rückwärts durch die ganze Tabelle, wenn die Entität
+  dort keinen Eintrag hat (auch bei Entitäten ganz ohne Fehler-Entität). Jetzt eine Zeile über den Index.
+- **`werte()`, Automatik mit `max_punkte`:** zählte alle Rohzeilen der Entität im Zeitraum, um zu erfahren, dass
+  es zu viele sind. Jetzt nur bis `max_punkte + 1`.
+Alle drei ändern kein Ergebnis. Im Test: `werte()` für eine Stunde 4.700 statt 2 Mio. angefasste
+Zeilen; mit dem am db-server eingespielten Stand scheitern 192 von 252 Lese-Aufrufen am Wächter.
+- **018 erneut einspielen** (Schema-Version bleibt 18): vorletzte Zeile der Ausgabe
+  „2 von 2 Funktionen auf dem Stand 0.1.54b“. 997 kennt die neuen Fassungen.
+- **Bekannte Grenze, nicht geändert:** „letzter Wert“ über die Sicht `ltss_kompat` ohne Zeitgrenze
+  (`ORDER BY time DESC LIMIT 1`) liest alle nicht komprimierten Rohzeilen. Dafür `aktuell` nehmen oder eine
+  Zeitgrenze mitgeben. Der Test führt die drei Aufrufe als erwartetes Scheitern.
+- Tests: 269 im Tempo-Test (252 Lese-Aufrufe, Vergleich neu gegen die Fassungen aus 0.1.53 und 0.1.54 für 320
+  Kombinationen, Grenztest der Automatik, Gegenproben), frühere Fassungen in `tests/018_luecken_0153.sql` und
+  `tests/018_luecken_0154.sql`.
+
+**`werte()` war am db-server langsam – 21 s für einen Tag, 46 s für eine Stunde (`_luecken()` in 018).**
+Für den letzten Zustand vor dem Zeitraum suchte `_luecken()` den jüngsten Eintrag der Fehler-Entität über
+einen Join. Die Datenbank las dafür alle Rohzeilen aller Entitäten der letzten 10 Tage (am db-server
+16,3 Mio.), sortierte sie auf der Platte und fand nichts, wenn der Sensor nie ausgefallen war – 31 s je
+Aufruf, unabhängig von der Länge des Zeitraums. Dasselbe galt im Kleinen für die Ereignisse im Zeitraum.
+Jetzt je Fehler-Entität über den Index (LATERAL). Ergebnis unverändert. Gefunden beim ersten Test der
+Notfall-API (Zeitlimit 15 s). Betrifft alles, was `werte()` aufruft.
+- 018 erneut einspielen (Schema-Version bleibt 18) – die Ausgabe dazu steht jetzt oben bei 0.1.54b.
+- Tests: `tests/test_luecken_tempo_pg.py` (2,3 Mio. Zeilen komprimiert: alt rund 1 s, neu rund 35 ms;
+  20 Vergleiche alt/neu gleich), alte Fassung zum Vergleich in `tests/018_luecken_0153.sql`.
+
+
+**Notfall-API:** eine Seite am db-server, die Werte direkt aus dem Langzeitspeicher liest – für die Zeit,
+in der Home Assistant nicht läuft. Entität suchen, aktueller Wert, auf Knopfdruck Verlauf (Stunde, Tag,
+Woche, Monat, Jahr, von–bis) als Graph; Lücken bleiben Lücken. Standard: **gesperrt**.
+
+- **Integration:** neuer Punkt Konfigurieren › **Notfall-API** mit „Notfall-API freigeben“ (Standard aus).
+  Die Integration spiegelt den Wert in ihre eigene Datenbank – nach dem Verbinden, bei jeder Änderung und
+  sobald SQL 880 auftaucht; HA ist führend. Beim Beenden von HA bleibt der Wert stehen. Fehlt SQL 880, ist
+  die API gesperrt; gemeldet wird das nur, wenn sie freigegeben werden soll. Stand im Sensor „Zeilen“
+  (Attribut `notfall_api`). Setzen gescheitert: nach 60 s erneut. Kein neuer Schema-Stand.
+- **SQL 880 (`880_notfall_api.sql`):** eigenes Schema `<schema>_notfall` mit Tabelle `notfall_sperre`
+  (fehlt die Zeile: gesperrt), `notfall_sperre_setzen()` nur für den Writer, und vier Funktionen für die
+  API (`notfall_status`, `notfall_suche`, `notfall_wert`, `notfall_verlauf`), die zuerst die Sperre prüfen
+  und sonst mit „Abfrage gesperrt“ (Fehlercode LZ001) abbrechen. Rolle `lzs_notfall_api` ohne Passwort,
+  nur lesend, ohne Zugriff auf das lzs-Schema. `notfall_verlauf` liefert höchstens 400 Punkte; über lange
+  Zeiträume werden Tageswerte zusammengefasst, teilweise leere Blöcke heißen „teilweise“.
+- **Dienst (`server/notfall_api`):** Python 3.11+ mit psycopg2, systemd-Dienst `lzs-notfall-api`,
+  `einrichten.sh` (Benutzer, Programm, HTTPS-Zertifikat aus /root/pg-ca, Dienst, Prüfung). Je Abruf eine
+  kurze Verbindung über den lokalen Socket; ohne Aufruf keine Last. Nur aus den Netzen unter „erlaubt“.
+- Nebenbei gefunden: `werte()` (5 Parameter, aus 014) ist für PUBLIC ausführbar. Deshalb liegen die
+  Notfall-Funktionen in einem eigenen Schema, die API-Rolle sieht das lzs-Schema gar nicht. An `werte()`
+  selbst ist nichts geändert.
+- Seite nach dem ersten Lauf am db-server: Achse mit runden Marken und Nachkommastellen nach der Spanne
+  (vorher dreimal „9.240,8“ bei einem Zähler mit 0,2 kWh in der Woche), Vorwahl einer erreichbaren Quelle,
+  „SQL 880 fehlt“ statt „nicht erreichbar“.
+- Tests: `tests/test_notfall_0154.py` (9), `tests/test_880_pg.py` (17), `tests/test_notfall_api_pg.py` (11),
+  `tests/test_notfall_seite.py` (13, mit node);
+  `test_pruefung_0148` prüft auch das Zeitlimit von `notfall_setzen`.
+
+## 0.1.53 – 2026-12-19 (nur Integration – kein neues SQL, auf dem db-server ist nichts zu tun)
+
+**Sieben Korrekturen aus einer Fremdprüfung von 0.1.52** (Befunde F01–F07; von Claude am 19.12.2026 einzeln
+nachgestellt, alle sieben bestätigt). Sechs betreffen den Import aus dem Recorder, eine den laufenden Betrieb
+(Mindestdauer der Fehler-Entitäten). Was schon in der Datenbank steht, wird nicht angefasst.
+
+- **Import verwarf gültige Zeilen neben fehlerhaften (F01, `einlesen.py`):** Lehnt der db-server eine
+  Lieferung wegen eines Datenfehlers ab, wird sie halbiert, bis die fehlerhaften Zeilen feststehen. Der Import
+  nutzte dafür die Halbierung des Betriebs mit höchstens 32 Aufrufen. Im Betrieb wandert der Rest in die Quarantäne;
+  der Import hat keine und zählte ihn als „Datenfehler“. Bei 5.000 Zeilen und zwei fehlerhaften (Position 0 und
+  2500) fehlten 2.499 gültige Zeilen. Jetzt kreist der Import mit bis zu 400 Aufrufen je Lieferung ein (im Beispiel
+  reichen rund 50) und unterscheidet einzeln abgelehnte von ungeprüften Zeilen. Bleibt beim Limit etwas ungeprüft
+  (etwa wenn der Server alles ablehnt), steht ein Hinweis im Import-Stand; ein erneuter Import holt die gültigen
+  Zeilen nach. Die Quelldaten im Recorder waren nie betroffen.
+- **Zwei Starts gleichzeitig (F02, `einlesen.py`):** „Es läuft schon ein Import“ galt erst, wenn der Lauf angelegt
+  war. Davor wartet der Start auf das Planen und Speichern – ein zweiter Aufruf in dieser Zeit kam durch, ersetzte
+  den Plan des ersten, und beide Läufe arbeiteten mit demselben Plan. Jetzt ist schon die Startphase belegt; der
+  zweite Aufruf wird abgelehnt. Ein Beenden oder Abbrechen während der Startphase legt keinen Lauf mehr an.
+- **Ausfall-Beginn doppelt nach erneutem Import (F03, `einlesen.py`):** Bei einer Mindestdauer steht der Beginn
+  eines Ausfalls erst fest, wenn der Sensor zurück ist. Lag dazwischen eine Fenstergrenze des Imports (alle zwei
+  Stunden), wurde der Beginn im nächsten Fenster nachgetragen – der Abgleich „schon vorhanden?“ sah aber nur in
+  dieses Fenster. Ein zweiter Import über denselben Zeitraum (oder ein Beginn, den der Betrieb schon geschrieben
+  hatte) ergab dieselbe Zeile zweimal. Jetzt reicht der Abgleich so weit zurück wie die Zeilen selbst.
+- **Ausfall trotz erreichter Mindestdauer verworfen (F04, Betrieb, `schreiber.py`):** Wartende Ausfälle schreibt
+  der Takt (Standard alle 5 s). Kam der Sensor nach Ablauf der Mindestdauer, aber vor dem nächsten Takt zurück,
+  fiel der Ausfall als „zu kurz“ weg. Jetzt wird er in dem Fall mit seinem Beginn geschrieben und gleich
+  geschlossen, wie es der Import schon tat. Kürzere fallen weiter weg, ebenso Ausfälle, die enden, während die
+  Entität nicht geschrieben wird.
+- **Vorgeschichte eines unterbrochenen Imports (F05, `einlesen.py`):** Nach einem Neustart steht die Vorgeschichte
+  (letzter Zustand, wartende Ausfälle, Sperren) zunächst nur im geladenen Plan; der Lauf übernimmt sie erst, wenn
+  HA und der Recorder bereit sind. Wurde davor noch einmal beendet, schrieb die Sicherung eine leere darüber.
+  Jetzt bleibt sie bis zur Übernahme unverändert erhalten.
+- **Zähler nach Art (F06, `einlesen.py`):** Abgelehnte Zeilen wurden pauschal von den Messwerten abgezogen.
+  Scheiterten Zeilen einer Fehler-Entität, stimmte nur die Summe (Beispiel: 85/10 statt 90/5). Jetzt wird nach
+  den Zeilen gezählt, die wirklich nicht ankamen.
+- **Zeitabgleich genau ±1 ms (F07, `einlesen_logik.py`):** Der Abgleich verglich Millisekunden-Fächer samt
+  Nachbarn; bis zu 1,999 ms Abstand galten als derselbe Zeitpunkt. Jetzt zählt der tatsächliche Abstand.
+- **Nicht umgesetzt:** die drei Vorschläge zur Beschleunigung (O01–O03: doppelte Zählung in der Vorschau,
+  Einzelabfragen beim Abschließen offener Ausfälle, Kopie des Plans beim Sichern) – keine Fehler, ohne Messung
+  kein Anlass.
+
+## 0.1.52 – 2026-12-19 (nur Integration – kein neues SQL, auf dem db-server ist nichts zu tun)
+
+**Eine Korrektur in der Import-Vorschau und ein fest gemachter Test, beides aus einer Fremdprüfung von 0.1.51**
+(von Claude am 19.12.2026 nachgestellt). Gespeicherte Daten sind nicht betroffen: Der Fehler stand nur in der
+Vorschau, der Import selbst lief richtig.
+
+- **Falsche Warnung „zeichnet der Recorder nicht auf“ (Integration, `einlesen.py`):** Die Vorschau meldete jede
+  Entität, für die lzs im Zeitraum Werte hat, der Recorder aber keine Zeile. Der Recorder schreibt jedoch nur
+  Änderungen: Ein Sensor, der seit vor dem Zeitraum unverändert steht (Zählerstand über Nacht, Schalter, Sollwert),
+  hat dort keine Zeile, obwohl er ganz normal aufgezeichnet wird – lzs hat für ihn trotzdem Werte, etwa den
+  Startbestand nach einem HA-Neustart. Solche Sensoren standen in der Liste und zählten bei „ohne Recorder“ mit.
+  Jetzt zählt, ob der Recorder bis zum Ende des Zeitraums überhaupt einen Zustand der Entität hat.
+- **Vorsichtigerer Text:** „zeichnet der Recorder nicht auf“ steht nur noch da, wenn alle genannten Entitäten im
+  Ausschluss-Filter des Recorders stehen. Sonst heißt es „ohne Zustand im Recorder (dort ausgeschlossen oder nie
+  aufgezeichnet)“.
+- **Test `test_vorschau_warnt_ohne_recorder` fest gemacht:** Er hing davon ab, dass der Recorder einen frisch
+  gesetzten Zustand noch nicht geschrieben hatte (auf einem anderen Rechner schlug er deshalb fehl, auch mit
+  0.1.50). Jetzt werden die Zustände nach dem Schreiben aus dem Recorder entfernt, und das wird nachgeprüft.
+- **Geprüft und unverändert gelassen** : „wartender Ausfall bleibt in einer Sperre
+  stehen“, „doppeltes raise im Zeitlimit“, „`_fehler_verpasst` wird nie zurückgesetzt“ – alle drei treffen nicht zu
+  (`tests/test_pruefung_0152.py`, `tests/test_pruefung_0148.py`); die längere Laufzeit von `_marken_festschreiben`
+  bei vielen Ausfällen (296 statt 134 ms in einem Fremdtest) bleibt ohne zusätzlichen Index.
+
 ## 0.1.51 – 2026-12-19 (SQL 018 erneut einspielen, Schema-Version bleibt 18; Integration bis auf die Versionsnummer unverändert)
 
 **Drei Korrekturen in `018_markierungen.sql` aus einer Gegenprüfung von 0.1.50** (zweite Meinung einer anderen KI;

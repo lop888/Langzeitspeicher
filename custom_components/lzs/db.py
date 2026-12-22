@@ -20,6 +20,7 @@ from .const import (
     SCHEMA_VERSION_MAX,
     SCHEMA_VERSION_MIN,
     SCHEMA_VERSION_RUECKSTAND,
+    NOTFALL_SCHEMA_ZUSATZ,
 )
 from .logik import schema_gueltig, summe_stimmt
 
@@ -96,6 +97,22 @@ AUSNAHMEN_OBJEKTE: tuple[str, ...] = (
 
 class LieferFehler(Exception):
     """Die Datenbank hat andere Kontrollwerte bestätigt als gesendet."""
+
+
+class RegisterFehler(RuntimeError):
+    """0.1.57: Das Register lieferte für einen Eintrag keine Nummer – liegt an diesem Eintrag, nicht an der Verbindung."""
+
+
+def ist_eingabefehler(err: BaseException) -> bool:
+    """Fehler, die an einzelnen Werten liegen – auch solche, die schon beim Verpacken für den Versand
+    entstehen (falscher Typ, nicht als UTF-8 darstellbar).
+
+    0.1.57: Beim Registrieren von Entitäten und Attributsätzen galt jeder Fehler als „db-server nicht
+    erreichbar“. Eine einzige Entität, die der db-server nicht annimmt, hielt so die ganze Lieferung an.
+    """
+    if isinstance(err, (OSError, ConnectionError, TimeoutError)):
+        return False
+    return ist_datenfehler(err) or isinstance(err, (TypeError, ValueError, RegisterFehler))
 
 
 def ist_datenfehler(err: BaseException) -> bool:
@@ -335,6 +352,8 @@ class Datenbank:
         self.schema_info: dict = {}
         # 843 vorhanden (Ausnahmen-Abgleich möglich); None = noch nicht geprüft
         self.mit_ausnahmen: bool | None = None
+        # 0.1.54: SQL 880 vorhanden (Sperre der Notfall-API setzbar); None = noch nicht geprüft
+        self.mit_notfall: bool | None = None
         self.verschluesselt: bool | None = None
         # 0.1.35: True nur in den Prüf-Modi nach erfolgreichem TLS-Handshake
         self.zertifikat_geprueft: bool | None = None
@@ -549,6 +568,7 @@ class Datenbank:
                 art="unvollstaendig", fehlt=fehlt,
             )
         self.mit_ausnahmen = not await self._objekte_fehlend([f"funktion:{n}" for n in AUSNAHMEN_OBJEKTE])
+        self.mit_notfall = await self._notfall_vorhanden()
         self.version = version
         # Seit 0.1.22: Angaben zum zuletzt eingespielten SQL-Skript fürs Board. Die Spalte
         # "erstellt" gibt es erst ab Skript 012 - to_jsonb liefert sonst einfach null.
@@ -673,7 +693,7 @@ class Datenbank:
         ergebnis = {r["entity_id"]: (r["e_id"], r["e_art"], r["einheit"]) for r in rows}
         fehlt = [n[0] for n in neue if ergebnis.get(n[0], (None,))[0] is None]
         if fehlt:
-            raise RuntimeError(f"Register lieferte keine Nummer für {fehlt[:5]}")
+            raise RegisterFehler(f"Register lieferte keine Nummer für {fehlt[:5]}")
         return ergebnis
 
     @_begrenzt
@@ -688,8 +708,29 @@ class Datenbank:
         )
         ergebnis = {bytes(r["h"]): r["id"] for r in rows}
         if any(ergebnis.get(n[0]) is None for n in neue):
-            raise RuntimeError("Register lieferte keine Nummer für einen Attributsatz")
+            raise RegisterFehler("Register lieferte keine Nummer für einen Attributsatz")
         return ergebnis
+
+    @property
+    def notfall_schema(self) -> str:
+        return self._d.schema + NOTFALL_SCHEMA_ZUSATZ
+
+    async def _notfall_vorhanden(self) -> bool:
+        """0.1.54: SQL 880 eingespielt und für diese Rolle aufrufbar? Fehlt es, bleibt die API gesperrt."""
+        try:
+            return bool(await self.pool.fetchval(
+                "SELECT to_regprocedure($1) IS NOT NULL "
+                "AND has_function_privilege(to_regprocedure($1), 'EXECUTE')",
+                f'"{self.notfall_schema}".notfall_sperre_setzen(boolean,text)'))
+        except asyncpg.PostgresError as err:   # z. B. keine Rechte auf das Schema: wie fehlend
+            _LOGGER.debug("Notfall-API nicht prüfbar: %s", err)
+            return False
+
+    @_begrenzt
+    async def notfall_setzen(self, frei: bool) -> bool:
+        """Sperre der Notfall-API in der DB setzen (SQL 880). True = freigegeben."""
+        return bool(await self.pool.fetchval(
+            f'SELECT "{self.notfall_schema}".notfall_sperre_setzen($1, $2)', bool(frei), "Home Assistant"))
 
     @_begrenzt
     async def fehler_ausnahmen_lesen(self) -> list[str]:

@@ -8,8 +8,8 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.51"
-VERSION_ERSTELLT = "2026-12-19"
+VERSION = "0.1.58"
+VERSION_ERSTELLT = "2026-12-22"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
 # diese Version arbeiten kann. Ab 5 wird zusätzlich "ausfall_seit" gepflegt.
@@ -29,6 +29,8 @@ SCHEMA_VERSION_IMPORT = 16
 # derselben Mikrosekunde zurecht – auch hier muss die Integration nur die Nummer kennen.
 # 0.1.51: drei Korrekturen in 018 selbst (018 erneut einspielen, die Schema-Version bleibt 18) – die
 # Integration ist bis auf die Versionsnummer unverändert.
+# 0.1.52: nur Integration (Import-Vorschau), kein neues SQL.
+# 0.1.53: nur Integration (Import und Mindestdauer der Fehler-Entitäten), kein neues SQL.
 
 # Verbindung (Config Entry data)
 CONF_HOST = "host"
@@ -112,6 +114,13 @@ BETA_MODE_WINDOW = "zeitfenster"
 BETA_MODE_ALWAYS = "durchgehend"
 BETA_MODES = (BETA_MODE_LABEL, BETA_MODE_WINDOW, BETA_MODE_ALWAYS)
 
+# Notfall-API (ab 0.1.54, SQL 880): Abfrage-Seite am db-server, die ohne Home Assistant liest.
+# Gesperrt, bis sie hier ausdrücklich freigegeben wird. Die Integration spiegelt den Wert in die
+# Tabelle notfall_sperre im Schema "<schema>_notfall"; fehlt dort die Zeile, gilt gesperrt.
+OPT_NOTFALL_FREI = "notfall_api_frei"
+NOTFALL_SCHEMA_ZUSATZ = "_notfall"
+NOTFALL_WIEDERHOLEN_S = 60    # Setzen gescheitert (z. B. db-server kurz weg): so lange warten, dann erneut
+
 # Index-Gedächtnis (Logbuch, ab 0.1.23): eigene DB, nie verdichtet (siehe logbuch.py)
 OPT_LOGBUCH = "logbuch_aktiv"
 OPT_LOGBUCH_DB = "logbuch_db"
@@ -173,6 +182,7 @@ DEFAULT_OPTIONS: dict = {
     OPT_PROFILE: [],
     OPT_IMMER: [],
     OPT_NIE: [],
+    OPT_NOTFALL_FREI: False,   # 0.1.54: Notfall-API gesperrt, bis sie freigegeben wird
 }
 
 # Domains, deren Zustand on/off als 1/0 gespeichert wird
@@ -243,8 +253,17 @@ IMPORT_ARCHIV_FENSTER_H = 6     # Archivzone aus Zuständen (ganze Stunden; Spei
 IMPORT_STATISTIK_FENSTER_TAGE = 31
 IMPORT_GRUPPE = 50              # Entitäten je Recorder-Abfrage
 IMPORT_LIEFERUNG_MAX = 5000     # Zeilen je Lieferung / Archiv-Aufruf
+# 0.1.53: Import-Lieferung mit Datenfehlern einkreisen – höchstens so viele DB-Aufrufe je Lieferung. Das
+# Limit des Betriebs (HALBIEREN_MAX_AUFRUFE = 32) reicht bei 5.000 Zeilen schon für zwei fehlerhafte nicht;
+# dort wandert der Rest in die Quarantäne, der Import hat keine und verwarf ihn. 400 Aufrufe kreisen rund
+# 15 verstreute fehlerhafte Zeilen vollständig ein. Lehnt die DB alles ab, ist danach Schluss.
+IMPORT_HALBIEREN_MAX_AUFRUFE = 400
 IMPORT_PAUSE_S = 0.05           # Pause nach jeder Gruppe (Betrieb hat Vorrang)
 IMPORT_SPEICHERN_S = 30         # Stand höchstens so oft auf die Platte (beim Beenden immer)
+# 0.1.57: Entität, die der db-server nicht registriert – ihre Zeilen warten im Speicher (und in der Sicherung
+# beim Beenden), alles andere läuft weiter. So oft ein neuer Versuch, so viele Zeilen höchstens.
+ZURUECK_VERSUCH_S = 600
+ZURUECK_MAX_ZEILEN = 100_000
 IMPORT_WARTEN_S = 30            # db-server weg / Schema gesperrt: so lange warten, dann erneut
 IMPORT_QUELLE = "ha_import"
 

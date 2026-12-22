@@ -1,0 +1,474 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Configura l'archiviazione a lungo termine",
+        "description": "Connessione al server del database. Gli script SQL per questo schema devono essere già applicati (001–014, ordine vedi README). Collegarsi direttamente alla porta 5432, non tramite PgBouncer.",
+        "data": {
+          "host": "Server",
+          "port": "Porta",
+          "database": "Database",
+          "schema": "Schema",
+          "username": "Utente (scrittura)",
+          "password": "Password",
+          "ssl": "Crittografia (SSL)",
+          "ssl_ca": "Certificato CA (file PEM, solo per «Verifica»)"
+        },
+        "data_description": {
+          "ssl": "«Preferita» e «Obbligatoria» cifrano, ma non controllano a quale server si è connessi. Solo «Verifica (CA + nome)» garantisce che sia davvero il server del database.",
+          "ssl_ca": "Percorso del file PEM della CA che ha firmato il certificato del server, assoluto o relativo alla cartella di configurazione di HA (es. lzs_ca.pem). Vuoto = certificati radice di sistema."
+        }
+      },
+      "reconfigure": {
+        "title": "Modifica connessione",
+        "data": {
+          "host": "Server",
+          "port": "Porta",
+          "username": "Utente (scrittura)",
+          "password": "Password",
+          "ssl": "Crittografia (SSL)",
+          "ssl_ca": "Certificato CA (file PEM, solo per «Verifica»)"
+        },
+        "data_description": {
+          "ssl": "«Preferita» e «Obbligatoria» cifrano, ma non controllano a quale server si è connessi. Solo «Verifica (CA + nome)» garantisce che sia davvero il server del database.",
+          "ssl_ca": "Percorso del file PEM della CA che ha firmato il certificato del server, assoluto o relativo alla cartella di configurazione di HA (es. lzs_ca.pem). Vuoto = certificati radice di sistema."
+        }
+      }
+    },
+    "error": {
+      "keine_verbindung": "Impossibile connettersi al server del database (controllare server, porta, utente e password).",
+      "schema": "Lo schema manca o ha una versione non supportata. Applicare gli script SQL (001–014, vedi README) sul server del database.",
+      "schema_name": "Nome schema non valido: solo lettere minuscole, cifre e trattino basso, es. lzs o lzs_test.",
+      "port": "Porta non valida (1–65535).",
+      "ssl_ca": "File CA non trovato o certificato PEM non valido.",
+      "ssl_zertifikat": "Certificato del server rifiutato: non firmato dalla CA, scaduto, oppure il nome del server non è nel certificato."
+    },
+    "abort": {
+      "already_configured": "Questa connessione è già configurata.",
+      "reconfigure_successful": "Connessione modificata."
+    }
+  },
+  "options": {
+    "error": {
+      "art_doppelt": "Un'entità non può essere sia «ultimo valore» sia «media».",
+      "ungueltig_doppelt": "Un'entità o un'etichetta può avere un solo trattamento dei valori non validi (marcare, NULL o scartare).",
+      "logbuch_db_ungueltig": "Nome database non valido (solo a–z, 0–9, _).",
+      "ausnahme_ungueltig": "Modello non valido: forma dominio.oggetto, solo lettere minuscole, cifre, _ e * (es. sensor.gw3000a_*)."
+    },
+    "step": {
+      "init": {
+        "title": "Archiviazione a lungo termine",
+        "menu_options": {
+          "einschliessen": "Includi",
+          "ausschliessen": "Escludi",
+          "ungueltig": "Valori non validi",
+          "art": "Aggregazione (media / ultimo valore)",
+          "allgemein": "Generale",
+          "notfall": "API di emergenza",
+          "vorschau": "Anteprima",
+          "beta": "Controllo beta"
+        }
+      },
+      "einschliessen": {
+        "title": "Includi",
+        "description": "Precedenza: singola entità prima di etichetta/dispositivo/area, prima di dominio/modello, prima del predefinito. A parità di livello vince l'esclusione.",
+        "data": {
+          "inc_entities": "Entità",
+          "inc_labels": "Etichette",
+          "inc_devices": "Dispositivi",
+          "inc_areas": "Aree",
+          "inc_domains": "Domini (es. sensor)",
+          "inc_globs": "Modelli (es. sensor.*_energy)",
+          "standard": "Predefinito per tutto ciò che non ha una regola corrispondente"
+        }
+      },
+      "ausschliessen": {
+        "title": "Escludi",
+        "description": "Precedenza: singola entità prima di etichetta/dispositivo/area, prima di dominio/modello, prima del predefinito. A parità di livello vince l'esclusione.",
+        "data": {
+          "exc_entities": "Entità",
+          "exc_labels": "Etichette",
+          "exc_devices": "Dispositivi",
+          "exc_areas": "Aree",
+          "exc_domains": "Domini (es. update)",
+          "exc_globs": "Modelli (es. sensor.*_rssi)"
+        }
+      },
+      "ungueltig": {
+        "title": "Valori non validi",
+        "description": "Scarta: non scritto. NULL: ogni valore non valido come lacuna. Marca transizione: solo il primo valore non valido dopo uno valido come lacuna. Le impostazioni per entità prevalgono sulle etichette, le etichette sul predefinito.",
+        "data": {
+          "ungueltige_werte": "Considerati non validi",
+          "ungueltig_modus": "Predefinito",
+          "markieren_entitaeten": "Marca transizione: entità",
+          "markieren_labels": "Marca transizione: etichette",
+          "null_entitaeten": "Scrivi NULL: entità",
+          "null_labels": "Scrivi NULL: etichette",
+          "verwerfen_entitaeten": "Scarta: entità",
+          "verwerfen_labels": "Scarta: etichette",
+          "fehler_ausnahmen": "Elenco guasti: nascondi (modelli)"
+        },
+        "data_description": {
+          "fehler_ausnahmen": "Per questi sensori non vengono scritte entità di errore (es. sensor.gw3000a_*), ad esempio perché diventano non validi solo brevemente a causa del loro intervallo di lettura o invio. Quelle già salvate restano nascoste nell'elenco guasti. Solo carattere jolly *."
+        }
+      },
+      "art": {
+        "title": "Aggregazione",
+        "description": "I contatori (state_class total/total_increasing) e gli interruttori usano automaticamente «ultimo valore», tutto il resto la media. Sovrascrivere qui per entità, es. direzione del vento.",
+        "data": {
+          "art_letzter": "Sempre ultimo valore",
+          "art_mittel": "Sempre media"
+        }
+      },
+      "allgemein": {
+        "title": "Generale",
+        "data": {
+          "nur_attribute_ignorieren": "Ignora modifiche ai soli attributi",
+          "attribute_speichern": "Salva attributi (solo per la selezione sotto, solo in caso di modifica)",
+          "intervall": "Intervallo di consegna",
+          "puffer_max": "Buffer massimo (righe)",
+          "warteschlange_mb": "Coda sul disco di HA durante un'interruzione del database (MB)",
+          "startsperre": "Periodo di tolleranza dopo l'avvio di HA",
+          "fehler_entitaeten": "Scrivi entità di errore",
+          "attribute_entitaeten": "Attributi per queste entità",
+          "attribute_labels": "Attributi per entità con queste etichette",
+          "attribute_muster": "Attributi per questi modelli (es. climate.*)",
+          "logbuch_aktiv": "Mantieni memoria dell'indice (registro modifiche)",
+          "logbuch_db": "Database per il registro modifiche"
+        },
+        "data_description": {
+          "startsperre": "Per questo tempo dopo l'avvio completo di Home Assistant, i valori non validi (unknown/unavailable) vengono scartati in silenzio e non marcati come lacune. I valori validi vengono sempre scritti. 0 = disattivato.",
+          "fehler_entitaeten": "Quando un sensore si guasta (unknown, unavailable …), accanto a esso viene salvato un codice di errore come <entity_id>#f1g (1 unknown, 2 unavailable, 3 altro valore non valido, 0 di nuovo valido). Il sensore stesso resta pulito. Attivo solo dallo schema 13 (SQL 013), che conserva queste righe grezze.",
+          "attribute_entitaeten": "Senza selezione non vengono salvati attributi, solo valori. Gli attributi esistono solo nelle righe grezze (circa 10 giorni).",
+          "logbuch_aktiv": "Registra le modifiche all'indice (unità, device_class, state_class, tipo, rinomina, rimozione, nuova aggiunta) in un database separato, mai ridotto. Il database delle misure non viene toccato.",
+          "logbuch_db": "Database separato sullo stesso server, stesso schema. Creare le tabelle una volta con logbuch_001_einrichten.sql."
+        }
+      },
+      "notfall": {
+        "title": "API di emergenza",
+        "description": "Pagina di consultazione sul server del database che mostra i valori anche senza Home Assistant (SQL 880 e servizio lzs-notfall-api). Predefinito: bloccata. Vale solo per il database di questa integrazione (schema {schema}).\n\nStato nel database: **{stand}**",
+        "data": {
+          "notfall_api_frei": "Consenti l'API di emergenza"
+        },
+        "data_description": {
+          "notfall_api_frei": "Disattivato = bloccata: la pagina segnala «consultazione bloccata» e non legge nulla. Il valore resta nel database mentre Home Assistant è spento – è proprio a questo che serve l'API."
+        }
+      },
+      "vorschau": {
+        "title": "Anteprima",
+        "description": "Con le regole di filtro attuali vengono salvate **{gespeichert} di {gesamt}** entità (mai le proprie entità di diagnostica).\n\n{beta}Non salvate (estratto):\n{nicht_liste}"
+      },
+      "beta": {
+        "title": "Controllo beta",
+        "data": {
+          "beta_aktiv": "Scrittura attiva",
+          "beta_modus": "Modalità",
+          "beta_label": "Etichetta di test",
+          "beta_fenster_start": "Inizio finestra (minuto dell'ora)",
+          "beta_fenster_laenge": "Durata finestra"
+        }
+      }
+    }
+  },
+  "selector": {
+    "standard": {
+      "options": {
+        "alles": "Salva tutto",
+        "nichts": "Non salvare nulla"
+      }
+    },
+    "modus": {
+      "options": {
+        "verwerfen": "Scarta",
+        "null": "Scrivi NULL",
+        "uebergang": "Marca transizione"
+      }
+    },
+    "beta_modus": {
+      "options": {
+        "nur_label": "Solo entità con etichetta di test",
+        "zeitfenster": "Tutto nella finestra temporale",
+        "durchgehend": "Tutto, in continuo"
+      }
+    },
+    "ssl": {
+      "options": {
+        "bevorzugt": "Preferita – cifrata se il server lo supporta; server non verificato",
+        "erzwungen": "Obbligatoria – sempre cifrata; server non verificato",
+        "pruefen_ca": "Verifica (CA) – cifrata, il certificato deve essere firmato dalla CA; nome non controllato",
+        "pruefen_voll": "Verifica (CA + nome) – come CA, e il server deve essere indicato nel certificato",
+        "aus": "Disattivata – non cifrata"
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "beta_modus": {
+        "name": "Modalità beta",
+        "state": {
+          "nur_label": "Solo entità con etichetta di test",
+          "zeitfenster": "Tutto nella finestra temporale",
+          "durchgehend": "Tutto, in continuo"
+        }
+      }
+    }
+  },
+  "services": {
+    "quarantaene_wiederholen": {
+      "name": "Riprova consegne in quarantena",
+      "description": "Reinvia le consegne messe da parte per errori nei dati. Le consegne già arrivate non vengono scritte due volte.",
+      "fields": {
+        "auch_alte": {
+          "name": "Includi consegne vecchie",
+          "description": "Invia anche consegne con dati più vecchi di 8 giorni. Poi i livelli di aggregazione di quel periodo vanno ricalcolati sul server del database (README, sezione quarantena)."
+        }
+      }
+    },
+    "regel_aendern": {
+      "name": "Modifica regola",
+      "description": "Aggiunge valori a un elenco di regole o li rimuove (solo amministratori).",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo con più voci."
+        },
+        "liste": {
+          "name": "Elenco",
+          "description": "Elenco di regole."
+        },
+        "aktion": {
+          "name": "Azione",
+          "description": "hinzufuegen o entfernen"
+        },
+        "werte": {
+          "name": "Valori",
+          "description": "Entità, ID etichetta, ID dispositivo, ID area, domini, modelli o valori non validi."
+        }
+      }
+    },
+    "regel_setzen": {
+      "name": "Imposta regola",
+      "description": "Imposta un singolo valore (solo amministratori).",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo con più voci."
+        },
+        "feld": {
+          "name": "Campo",
+          "description": "Quale valore."
+        },
+        "wert": {
+          "name": "Valore",
+          "description": "Nuovo valore."
+        }
+      }
+    },
+    "regel_erklaeren": {
+      "name": "Spiega regola",
+      "description": "Spiega per ogni entità se viene salvata e perché.",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo con più voci."
+        },
+        "entity_id": {
+          "name": "Entità",
+          "description": "Una o più entità."
+        }
+      }
+    },
+    "profil_setzen": {
+      "name": "Imposta profilo",
+      "description": "Crea o aggiorna un profilo (senza id: nuovo). La priorità 1 è la più alta, ogni priorità una sola volta.",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo con più voci."
+        },
+        "profil": {
+          "name": "Profilo",
+          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+        }
+      }
+    },
+    "profil_loeschen": {
+      "name": "Elimina profilo",
+      "description": "Elimina un profilo.",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo con più voci."
+        },
+        "id": {
+          "name": "ID profilo",
+          "description": "Id del profilo"
+        }
+      }
+    },
+    "profil_ziel": {
+      "name": "Profilo: modifica obiettivi",
+      "description": "Aggiunge o rimuove entità o modelli (solo *) di un profilo.",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo con più voci."
+        },
+        "id": {
+          "name": "ID profilo",
+          "description": "Id del profilo"
+        },
+        "aktion": {
+          "name": "Azione",
+          "description": "hinzufuegen o entfernen"
+        },
+        "werte": {
+          "name": "Obiettivi",
+          "description": "ID entità o modelli"
+        }
+      }
+    },
+    "profil_pruefen": {
+      "name": "Profilo: verifica obiettivo",
+      "description": "Prima di aggiungere: cosa comprende un obiettivo, dove si trova già, quali priorità sono libere.",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo con più voci."
+        },
+        "ziel": {
+          "name": "Obiettivo",
+          "description": "ID entità o modello"
+        },
+        "profil_id": {
+          "name": "ID profilo",
+          "description": "Profilo a cui aggiungere"
+        },
+        "liste": {
+          "name": "Elenco",
+          "description": "immer_senden o nie_senden"
+        }
+      }
+    },
+    "import_vorschau": {
+      "name": "Importazione: anteprima",
+      "description": "Pianifica un'importazione dal registratore di HA e conta cosa porterebbe – non scrive nulla.",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo se sono caricate più voci."
+        },
+        "zeitraum": {
+          "name": "Periodo",
+          "description": "von_bis, bis (tutto fino a un momento), seit (da un momento a ora) o alles (tutto)"
+        },
+        "von": {
+          "name": "Da",
+          "description": "Inizio (per von_bis e seit)"
+        },
+        "bis": {
+          "name": "A",
+          "description": "Fine (per von_bis e bis)"
+        },
+        "filter": {
+          "name": "Filtro",
+          "description": "regeln: ciò che lzs salva secondo regole e profili (più la selezione); alle: tutto ciò che il registratore conosce; nur_auswahl: solo la selezione"
+        },
+        "auswahl": {
+          "name": "Selezione",
+          "description": "Entità o modelli con * (es. sensor.gas*), aggiunti alle regole"
+        },
+        "ausschluss": {
+          "name": "Esclusione",
+          "description": "Entità o modelli mai importati"
+        },
+        "quelle": {
+          "name": "Origine",
+          "description": "auto: stati dove il registratore li ha ancora, prima statistiche a lungo termine; zustaende o statistik: solo quello"
+        },
+        "attribute": {
+          "name": "Attributi",
+          "description": "Includi attributi (solo per entità con selezione attributi, come nel funzionamento normale)"
+        },
+        "fehler": {
+          "name": "Entità di errore",
+          "description": "Aggiungi i guasti dallo storico come entità di errore (solo zona grezza)"
+        },
+        "nie_beachten": {
+          "name": "Rispetta «non inviare mai»",
+          "description": "Rispetta «non inviare mai» e i profili di blocco anche per le entità selezionate"
+        }
+      }
+    },
+    "import_starten": {
+      "name": "Importazione: avvia",
+      "description": "Importa stati e statistiche a lungo termine dal registratore di HA a piccoli passi durante il funzionamento. I dati esistenti vengono saltati.",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo se sono caricate più voci."
+        },
+        "zeitraum": {
+          "name": "Periodo",
+          "description": "von_bis, bis (tutto fino a un momento), seit (da un momento a ora) o alles (tutto)"
+        },
+        "von": {
+          "name": "Da",
+          "description": "Inizio (per von_bis e seit)"
+        },
+        "bis": {
+          "name": "A",
+          "description": "Fine (per von_bis e bis)"
+        },
+        "filter": {
+          "name": "Filtro",
+          "description": "regeln: ciò che lzs salva secondo regole e profili (più la selezione); alle: tutto ciò che il registratore conosce; nur_auswahl: solo la selezione"
+        },
+        "auswahl": {
+          "name": "Selezione",
+          "description": "Entità o modelli con * (es. sensor.gas*), aggiunti alle regole"
+        },
+        "ausschluss": {
+          "name": "Esclusione",
+          "description": "Entità o modelli mai importati"
+        },
+        "quelle": {
+          "name": "Origine",
+          "description": "auto: stati dove il registratore li ha ancora, prima statistiche a lungo termine; zustaende o statistik: solo quello"
+        },
+        "attribute": {
+          "name": "Attributi",
+          "description": "Includi attributi (solo per entità con selezione attributi, come nel funzionamento normale)"
+        },
+        "fehler": {
+          "name": "Entità di errore",
+          "description": "Aggiungi i guasti dallo storico come entità di errore (solo zona grezza)"
+        },
+        "nie_beachten": {
+          "name": "Rispetta «non inviare mai»",
+          "description": "Rispetta «non inviare mai» e i profili di blocco anche per le entità selezionate"
+        }
+      }
+    },
+    "import_abbrechen": {
+      "name": "Importazione: annulla",
+      "description": "Interrompe l'importazione in corso; ciò che è stato importato resta.",
+      "fields": {
+        "entry_id": {
+          "name": "Voce",
+          "description": "Necessario solo se sono caricate più voci."
+        }
+      }
+    }
+  },
+  "issues": {
+    "schema_start": {
+      "title": "{titel}: lo schema del database non corrisponde – non viene salvato nulla",
+      "description": "L'integrazione non è stata caricata perché lo schema **{schema}** sul server del database non corrisponde a questa versione.\n\n{meldung}\n\nQuesta versione supporta le versioni di schema {unterstuetzt}. Applicare gli script SQL mancanti o aggiornare l'integrazione, poi ricaricarla. Fino ad allora non viene salvato alcun valore."
+    },
+    "schema_angehalten": {
+      "title": "{titel}: lo schema del database non corrisponde più – scrittura sospesa",
+      "description": "Durante il funzionamento è emerso che lo schema **{schema}** non corrisponde più a questa versione. Nel database non viene scritto nulla; i nuovi valori restano nel buffer (sensore «Puffer»).\n\n{meldung}\n\nQuesta versione supporta le versioni di schema {unterstuetzt}. Non appena lo schema corrisponde di nuovo, la scrittura riprende automaticamente (controllo ogni 10 minuti) e questa segnalazione scompare."
+    }
+  }
+}

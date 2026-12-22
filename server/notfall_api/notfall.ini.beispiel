@@ -1,0 +1,29 @@
+# lzs Notfall-API – Einstellungen (/etc/lzs-notfall-api/notfall.ini)
+# Nach einer Änderung:  sudo systemctl restart lzs-notfall-api
+
+[server]
+# Auf welcher Adresse und welchem Port die Seite erreichbar ist
+adresse = 0.0.0.0
+port = 8765
+# Nur aus diesen Netzen (Komma-getrennt). Alles andere bekommt "Zugriff nicht erlaubt".
+erlaubt = 192.168.1.0/24, 127.0.0.0/8, ::1/128
+# HTTPS: Zertifikat und Schlüssel (legt einrichten.sh mit deiner eigenen CA aus /root/pg-ca an).
+# Leer = nur HTTP.
+zertifikat = /etc/lzs-notfall-api/tls/api.crt
+schluessel = /etc/lzs-notfall-api/tls/api.key
+# Anmeldung an PostgreSQL: lokal über den Socket, ohne Passwort (peer). Die Rolle legt SQL 880 an.
+db_host = /var/run/postgresql
+db_port = 5432
+db_rolle = lzs_notfall_api
+
+# Jede Quelle ist die Datenbank, in die die zugehörige Integration schreibt.
+# Freigegeben wird sie in der jeweiligen Integration (Konfigurieren › Notfall-API).
+[quelle stabil]
+name = Stabil
+datenbank = lzs
+schema = lzs
+
+[quelle beta]
+name = Beta
+datenbank = homeassistant
+schema = lzs_test

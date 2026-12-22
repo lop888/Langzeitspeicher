@@ -35,7 +35,7 @@ from .const import (
     ART_LETZTER,
     BOOL_DOMAINS,
     DOMAIN,
-    HALBIEREN_MAX_AUFRUFE,
+    IMPORT_HALBIEREN_MAX_AUFRUFE,
     IMPORT_ARCHIV_FENSTER_H,
     IMPORT_GRUPPE,
     IMPORT_LIEFERUNG_MAX,
@@ -66,7 +66,7 @@ from .einlesen_logik import (
     fehler_abschliessen,
     fenster,
     passt,
-    schluessel,
+    merken,
     schon_da,
     statistik_stunde,
     stunde_auf,
@@ -113,10 +113,14 @@ def _voruebergehend(err: BaseException) -> bool:
     return type(err).__name__ in ("OperationalError", "DisconnectionError")
 
 
-def _ohne_recorder_text(eids: list[str]) -> str:
+def _ohne_recorder_text(eids: list[str], belegt: bool = True) -> str:
+    """belegt: alle stehen im Ausschluss-Filter des Recorders. Sonst (0.1.52) nur, was sich zeigt: kein Zustand."""
     bsp = ", ".join(eids[:3]) + (" …" if len(eids) > 3 else "")
-    return (f"{len(eids)} Entität(en) zeichnet der Recorder nicht auf ({bsp}): Für sie kann der Import nichts "
-            "nachholen – lzs ist dort die einzige Quelle")
+    if belegt:
+        return (f"{len(eids)} Entität(en) zeichnet der Recorder nicht auf ({bsp}): Für sie kann der Import nichts "
+                "nachholen – lzs ist dort die einzige Quelle")
+    return (f"{len(eids)} Entität(en) ohne Zustand im Recorder ({bsp}; dort ausgeschlossen oder nie "
+            "aufgezeichnet): Für sie kann der Import nichts nachholen – lzs ist dort die einzige Quelle")
 
 
 def _us(t: datetime) -> int:
@@ -216,8 +220,13 @@ def _rec_zaehlen(hass: HomeAssistant, eids: list[str], von: datetime, bis: datet
     return int(zust), int(stat)
 
 
-def _rec_mit_zustaenden(hass: HomeAssistant, eids: list[str], von: datetime, bis: datetime) -> set[str]:
-    """Entitäten, für die der Recorder in [von, bis) mindestens einen Zustand hat."""
+def _rec_mit_zustaenden(hass: HomeAssistant, eids: list[str], bis: datetime) -> set[str]:
+    """Entitäten, für die der Recorder vor bis mindestens einen Zustand hat.
+
+    0.1.52: nicht nur im Zeitraum selbst. Der Recorder schreibt nur Änderungen – ein Sensor, der seit vor dem
+    Zeitraum unverändert steht, hat darin keine Zeile, sein letzter Zustand von davor gilt aber weiter (der
+    Import übernimmt ihn als Startzustand). Vorher galt so ein Sensor als „nicht aufgezeichnet“.
+    """
     from homeassistant.components.recorder.db_schema import States, StatesMeta  # noqa: PLC0415
     from homeassistant.components.recorder.util import session_scope  # noqa: PLC0415
     from sqlalchemy import select  # noqa: PLC0415
@@ -230,7 +239,7 @@ def _rec_mit_zustaenden(hass: HomeAssistant, eids: list[str], von: datetime, bis
             if not meta:
                 continue
             for (mid,) in s.execute(select(States.metadata_id).where(
-                    States.metadata_id.in_(list(meta)), States.last_updated_ts >= von.timestamp(),
+                    States.metadata_id.in_(list(meta)),
                     States.last_updated_ts < bis.timestamp()).group_by(States.metadata_id)):
                 aus.add(meta[mid])
     return aus
@@ -300,6 +309,8 @@ class Einleser:
         self.stand: dict = {"zustand": ZUSTAND_BEREIT}
         self._task: asyncio.Task | None = None
         self._abbruch = False
+        self._startet = False    # 0.1.53: ein Start-Aufruf plant oder speichert gerade (siehe starten)
+        self._gestoppt = False   # 0.1.53: stoppen() lief – kein neuer Lauf mehr in diesem Eintrag
         self._explizit_menge: set = set()
         self._explizit_fuer: str | None = None
         self._gemeldet: datetime | None = None
@@ -417,20 +428,20 @@ class Einleser:
                 _rec_zaehlen, self.hass, plan["entitaeten"], _dt(roh["von"]), _dt(roh["bis"]), None, None)
         nummern = [self.s._register[e][0] for e in plan["entitaeten"] if e in self.s._register]
         roh_n, arch_n = await self.db.import_bestand(nummern, von, bis)
-        # Rohzone: lzs hat Werte, der Recorder für dieselbe Zeit keinen einzigen Zustand -> nicht aufgezeichnet
+        # Rohzone: lzs hat Werte, der Recorder bis zu ihrem Ende keinen einzigen Zustand -> dort nichts zu holen
         ohne = set(plan["nicht_aufgezeichnet"])
         hinweise = list(plan["hinweise"])
         if roh is not None and p["quelle"] != QUELLE_STATISTIK and nummern:
             r_von, r_bis = _dt(roh["von"]), _dt(roh["bis"])
             nr_eid = {self.s._register[e][0]: e for e in plan["entitaeten"] if e in self.s._register}
             in_lzs = {nr_eid[n] for n in await self.db.roh_entitaeten(list(nr_eid), r_von, r_bis)}
-            im_rec = await inst.async_add_executor_job(_rec_mit_zustaenden, self.hass, sorted(in_lzs), r_von, r_bis)
+            im_rec = await inst.async_add_executor_job(_rec_mit_zustaenden, self.hass, sorted(in_lzs), r_bis)
             neu = (in_lzs - im_rec) - ohne
             if neu:
                 if ohne:
                     hinweise = [h for h in hinweise if h != _ohne_recorder_text(plan["nicht_aufgezeichnet"])]
                 ohne |= neu
-                hinweise.append(_ohne_recorder_text(sorted(ohne)))
+                hinweise.append(_ohne_recorder_text(sorted(ohne), belegt=False))
         return {
             "zeitraum": {"von": plan["von"], "bis": plan["bis"]},
             "zonen": plan["zonen"],
@@ -452,17 +463,31 @@ class Einleser:
     # ------------------------------------------------------------ Steuerung
 
     async def starten(self, p: dict) -> dict:
-        if self.laeuft:
+        # 0.1.53: „läuft“ galt erst ab dem angelegten Lauf. Davor wartet der Start auf das Planen (Recorder,
+        # db-server) und auf das Speichern – ein zweiter Aufruf in dieser Zeit kam durch, ersetzte den Plan
+        # des ersten, und es liefen zwei Läufe über denselben Plan. Jetzt ist die Startphase selbst belegt.
+        if self.laeuft or self._startet:
             raise ValueError("Es läuft schon ein Import – erst abbrechen oder abwarten")
-        plan = await self.planen(p)
-        plan["stand"] = {"zone": 0, "teil": 0, "ab": None, "gruppe": 0}
-        plan["zaehler"] = dict.fromkeys(ZAEHLER, 0)
-        plan["zustand"] = ZUSTAND_LAEUFT
-        plan["gestartet"] = _iso(dt_util.utcnow())
-        self.plan = plan
-        self._strom = {}
-        await self._sofort_speichern()
-        self._starten_task()
+        self._startet = True
+        try:
+            plan = await self.planen(p)
+            plan["stand"] = {"zone": 0, "teil": 0, "ab": None, "gruppe": 0}
+            plan["zaehler"] = dict.fromkeys(ZAEHLER, 0)
+            plan["zustand"] = ZUSTAND_LAEUFT
+            plan["gestartet"] = _iso(dt_util.utcnow())
+            if self._gestoppt:
+                raise ValueError("Die Integration wird gerade beendet – Import nicht gestartet")
+            self.plan = plan
+            self._strom = {}
+            await self._sofort_speichern()
+            if self._gestoppt:
+                # beim Speichern beendet: Der Stand liegt als „läuft“ auf der Platte, der nächste Start setzt fort
+                raise ValueError("Die Integration wird gerade beendet – der Import läuft nach dem Start an")
+            if plan.get("zustand") != ZUSTAND_LAEUFT:
+                raise ValueError("Import während des Starts abgebrochen")
+            self._starten_task()
+        finally:
+            self._startet = False
         return {"id": plan["id"], "von": plan["von"], "bis": plan["bis"], "entitaeten": len(plan["entitaeten"]),
                 "zonen": plan["zonen"], "hinweise": plan["hinweise"]}
 
@@ -506,6 +531,7 @@ class Einleser:
 
     async def stoppen(self) -> None:
         """Entladen/Beenden: Lauf anhalten, Stand speichern (nach dem Neustart geht es weiter)."""
+        self._gestoppt = True
         if self.laeuft:
             self._task.cancel()
             try:
@@ -591,7 +617,13 @@ class Einleser:
             # Teilzahlen statt der Summen – nach einem Absturz begann die Zählung fast bei null.
             d["zaehler"] = dict(self._zaehler_stand)
         st = dict(self.plan.get("stand") or {})
-        st["strom"] = {e: _strom_json(s) for e, s in self._strom.items()}
+        if "strom" in st:
+            # 0.1.53: geladener Plan, dessen Vorgeschichte der Lauf noch nicht übernommen hat (er wartet davor
+            # auf HA und den Recorder und nimmt sie dann aus dem Plan). Vorher schrieb ein Beenden in dieser
+            # Zeit den noch leeren Arbeitsstand darüber – letzter Zustand, wartende Ausfälle, Sperren weg.
+            st["strom"] = copy.deepcopy(st["strom"])
+        else:
+            st["strom"] = {e: _strom_json(s) for e, s in self._strom.items()}
         d["stand"] = st
         return d
 
@@ -932,8 +964,9 @@ class Einleser:
             # hat lzs seit dem letzten Code schon etwas in die Fehler-Entität geschrieben? dann nicht anfassen
             if fe in reg:
                 seit = s_e.fehler_zeit or z_bis
-                spaeter = [t for _n, t in await self.db.roh_zeiten([reg[fe][0]], seit + _US, jetzt + _RAND)]
-                if spaeter or self.s.ausstehend({fe}, seit + _US, jetzt + _RAND):
+                # 0.1.58: erst Ausstehendes, dann die DB (siehe _ohne_vorhandene)
+                if self.s.ausstehend({fe}, seit + _US, jetzt + _RAND) or await self.db.roh_zeiten(
+                        [reg[fe][0]], seit + _US, jetzt + _RAND):
                     continue
             zeilen.append(Zeile(zeit=rueckkehr, entity_id=fe, wert_num=0.0, wert_text=None, attr_hash=None,
                                 attr_json=None, art=ART_LETZTER, einheit=None, zaehler=True))
@@ -955,29 +988,92 @@ class Einleser:
             lid = uuid.uuid5(_NS, pl["id"] + "|" + hashlib.sha1(
                 repr([(d[0].isoformat(), d[1], d[2], d[3], d[4]) for d in datensaetze]).encode()).hexdigest())
             lief = Lieferung(datensaetze=datensaetze, id=lid, namen=namen, attr=attr)
-            rest = await self.s._halbierend_liefern(lief, [HALBIEREN_MAX_AUFRUFE])
-            schlecht = sum(r.zeilen for r in rest)
-            if schlecht:
-                zaehler["verworfen_datenfehler"] += schlecht
-                _LOGGER.warning("Import: %d Zeilen mit Datenfehler nicht übernommen (%s)", schlecht,
-                                rest[0].letzter_fehler)
-            fehler_n = sum(1 for z in teil if ist_fehler_entitaet(z.entity_id))
-            gut = len(teil) - schlecht
-            zaehler["fehler_zeilen"] += min(fehler_n, gut)
-            zaehler["roh_zeilen"] += max(0, gut - min(fehler_n, gut))
+            schlecht, ungeprueft, grund = await self._einkreisend_liefern(lief)
+            weg = schlecht + ungeprueft
+            if weg:
+                zaehler["verworfen_datenfehler"] += len(weg)
+                _LOGGER.warning("Import: %d Zeilen mit Datenfehler nicht übernommen (%s)", len(weg), grund)
+            if ungeprueft:
+                text = ("Datenfehler: Teile einer Lieferung blieben ungeprüft (Aufruflimit erreicht) und zählen bei "
+                        "„verworfen (Datenfehler)“ mit – ein erneuter Import holt die gültigen Zeilen davon nach")
+                if text not in pl.setdefault("hinweise", []):
+                    pl["hinweise"].append(text)
+                _LOGGER.warning("Import: davon %d Zeilen ungeprüft (nach %d DB-Aufrufen abgebrochen)",
+                                len(ungeprueft), IMPORT_HALBIEREN_MAX_AUFRUFE)
+            # 0.1.53: nach dem zählen, was wirklich nicht ankam. Vorher wurden die abgelehnten Zeilen pauschal
+            # von den Messwerten abgezogen – scheiterten Zeilen einer Fehler-Entität, stimmte nur die Summe.
+            reg = self.s._register
+            fehler_nr = {reg[z.entity_id][0] for z in teil if ist_fehler_entitaet(z.entity_id) and z.entity_id in reg}
+            fehler_n = sum(1 for d in datensaetze if d[1] in fehler_nr)
+            fehler_weg = sum(1 for d in weg if d[1] in fehler_nr)
+            zaehler["fehler_zeilen"] += fehler_n - fehler_weg
+            zaehler["roh_zeilen"] += (len(datensaetze) - fehler_n) - (len(weg) - fehler_weg)
+
+    async def _einkreisend_liefern(self, lief: Lieferung) -> tuple[list, list, str | None]:
+        """Liefern; bei Datenfehler halbieren, bis die fehlerhaften Datensätze einzeln feststehen.
+
+        Rückgabe: (einzeln abgelehnte Datensätze, ungeprüfte Datensätze, letzter Fehlertext). Ungeprüft bleibt
+        nur etwas, wenn IMPORT_HALBIEREN_MAX_AUFRUFE erreicht ist. Andere Fehler (Verbindung, Zeitlimit) gehen
+        an den Aufrufer: Das Fenster wird wiederholt, schon Geliefertes erkennt der Abgleich.
+
+        0.1.53: Vorher lief das über die Halbierung des Betriebs mit 32 Aufrufen. Dort wandert der Rest in die
+        Quarantäne und wird später weiter zerlegt; der Import verwarf ihn. Bei 5.000 Zeilen und zwei
+        fehlerhaften (Position 0 und 2500) fehlten so 2.499 gültige Zeilen.
+        """
+        schlecht: list = []
+        grund: str | None = None
+        offen = [lief]
+        aufrufe = 0
+        while offen and aufrufe < IMPORT_HALBIEREN_MAX_AUFRUFE:
+            teil = offen.pop()
+            aufrufe += 1
+            try:
+                await self.db.liefern(teil)
+                continue
+            except Exception as err:  # noqa: BLE001
+                if not ist_datenfehler(err):
+                    raise
+                grund = f"{type(err).__name__}: {err}"
+            if teil.zeilen <= 1:
+                schlecht += teil.datensaetze
+                continue
+            mitte = teil.zeilen // 2
+            # die vordere Hälfte zuerst (Stapel: zuletzt abgelegt, zuerst geholt)
+            for haelfte in (teil.datensaetze[mitte:], teil.datensaetze[:mitte]):
+                offen.append(Lieferung(datensaetze=haelfte, letzter_fehler=grund).mit_meta(teil))
+        return schlecht, [d for t in offen for d in t.datensaetze], grund
 
     async def _ohne_vorhandene(self, zeilen: list, a: datetime, b: datetime) -> list:
         """Zeilen weglassen, die lzs zu diesem Zeitpunkt schon hat oder noch liefern wird."""
         eids = {z.entity_id for z in zeilen}
         reg = self.s._register
         nummern = {reg[e][0]: e for e in eids if e in reg}
-        vorhanden: dict[str, set[int]] = {}
-        if nummern:
-            for nr, zeit in await self.db.roh_zeiten(list(nummern), a - _RAND, b + _RAND):
-                vorhanden.setdefault(nummern[nr], set()).add(schluessel(_us(zeit)))
-        for e, zeiten in self.s.ausstehend(eids, a - _RAND, b + _RAND).items():
-            vorhanden.setdefault(e, set()).update(schluessel(_us(t)) for t in zeiten)
-        aus = [z for z in zeilen if not schon_da(_us(z.zeit), vorhanden.get(z.entity_id, ()))]
+        # 0.1.53: Grenzen aus den Zeilen selbst. Der Beginn eines Ausfalls mit Mindestdauer steht erst fest,
+        # wenn der Sensor zurück ist – liegt dazwischen eine Fenstergrenze, wird er im nächsten Fenster mit
+        # seinem früheren Zeitpunkt nachgetragen. Der Abgleich sah nur ins aktuelle Fenster: Ein zweiter
+        # Import (oder der Beginn aus dem Betrieb) stand dann doppelt in der DB.
+        # 0.1.56: Nachträge außerhalb des Fensters nur für ihre eigene Entität nachsehen. Vorher weitete ein
+        # einziger Nachtrag (bis zu 7 Tage zurück) die Abfrage für alle Entitäten der Gruppe auf seine Spanne aus.
+        bereiche: list[tuple[set[str], datetime, datetime]] = [(eids, a, b)]
+        aussen: dict[str, list[datetime]] = {}
+        for z in zeilen:
+            if z.zeit < a or z.zeit >= b:
+                aussen.setdefault(z.entity_id, []).append(z.zeit)
+        bereiche += [({e}, min(zt), max(zt) + _US) for e, zt in aussen.items()]
+        vorhanden: dict[str, dict[int, list[int]]] = {}
+        # 0.1.58: erst das noch Ausstehende, dann die DB. Umgekehrt fiel eine Zeile durch, deren Lieferung genau
+        # zwischen den beiden Abfragen bestätigt wurde (noch nicht in der DB, nicht mehr ausstehend) – sie stand
+        # nach dem Import doppelt in der DB.
+        for wer, von, bis in bereiche:
+            for e, zeiten in self.s.ausstehend(wer, von - _RAND, bis + _RAND).items():
+                for t in zeiten:
+                    merken(vorhanden.setdefault(e, {}), _us(t))
+        for wer, von, bis in bereiche:
+            nr_wer = [nr for nr, e in nummern.items() if e in wer]
+            if nr_wer:
+                for nr, zeit in await self.db.roh_zeiten(nr_wer, von - _RAND, bis + _RAND):
+                    merken(vorhanden.setdefault(nummern[nr], {}), _us(zeit))
+        aus = [z for z in zeilen if not schon_da(_us(z.zeit), vorhanden.get(z.entity_id, {}))]
         self.plan["zaehler"]["schon_da"] += len(zeilen) - len(aus)
         return aus
 
@@ -1042,6 +1138,32 @@ class Einleser:
         await self._archiv_senden(eintraege, werte)
 
 
+def zeitpunkt(x) -> datetime | None:
+    """Zeitangabe eines Dienstes als UTC; ohne Zeitzone gilt die Ortszeit von HA.
+
+    0.1.58 (vorher nur im Export): Eine Ortszeit, die es an der Zeitumstellung zweimal oder gar nicht gibt, wird
+    abgelehnt statt still die erste zu nehmen.
+    """
+    if x is None or x == "":
+        return None
+    if isinstance(x, datetime):
+        t = x
+    else:
+        t = dt_util.parse_datetime(str(x))
+        if t is None:
+            raise ValueError(f"Zeitpunkt nicht lesbar: {x!r}")
+    if t.tzinfo is None:
+        tz = dt_util.get_default_time_zone()
+        a, b = t.replace(tzinfo=tz, fold=0), t.replace(tzinfo=tz, fold=1)
+        if a.utcoffset() != b.utcoffset():
+            gibt_es = dt_util.as_utc(a).astimezone(tz).replace(tzinfo=None) == t
+            raise ValueError(f"Zeitpunkt {t:%d.%m.%Y %H:%M} gibt es in {tz} "
+                             f"{'zweimal (Ende der Sommerzeit)' if gibt_es else 'nicht (Beginn der Sommerzeit)'} – "
+                             "bitte mit Zeitzone angeben, z. B. 2026-10-25T02:00:00+01:00")
+        t = a
+    return dt_util.as_utc(t)
+
+
 def angaben_pruefen(daten: dict) -> dict:
     """Dienst-Angaben vereinheitlichen (Listen, Zeiten in UTC, Vorgaben)."""
     def liste(x) -> list[str]:
@@ -1051,23 +1173,10 @@ def angaben_pruefen(daten: dict) -> dict:
             x = [x]
         return [str(e).strip().lower() for e in x if str(e).strip()]
 
-    def zeit(x) -> datetime | None:
-        if x is None or x == "":
-            return None
-        if isinstance(x, datetime):
-            t = x
-        else:
-            t = dt_util.parse_datetime(str(x))
-            if t is None:
-                raise ValueError(f"Zeitpunkt nicht lesbar: {x!r}")
-        if t.tzinfo is None:
-            t = t.replace(tzinfo=dt_util.get_default_time_zone())
-        return dt_util.as_utc(t)
-
     return {
         "modus": daten.get("zeitraum", "alles"),
-        "von": zeit(daten.get("von")),
-        "bis": zeit(daten.get("bis")),
+        "von": zeitpunkt(daten.get("von")),
+        "bis": zeitpunkt(daten.get("bis")),
         "filter": daten.get("filter", FILTER_REGELN),
         "auswahl": liste(daten.get("auswahl")),
         "ausschluss": liste(daten.get("ausschluss")),

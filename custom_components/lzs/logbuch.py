@@ -31,6 +31,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, LOGBUCH_FELDER, LOGBUCH_MAX_OFFEN, LOGBUCH_TAKT_S, SIGNAL_STATS
 from .db import Datenbank, Verbindungsdaten
+from .logik import merkmal_text
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,15 +44,17 @@ NEU_VERBINDEN_S = 600
 EINSCHWING_S = 180   # nach dem HA-Start warten, bis alle Integrationen ihre Attribute gesetzt haben
 STABIL_S = 60        # eine Änderung zählt erst, wenn sie so lange unverändert besteht
 WARTET = "verbunden, wartet auf vollständigen HA-Start"
+NUR_LESEN = "nur lesen (dieser Eintrag zeichnet nicht auf)"
 
 
 def _merkmale(state) -> dict[str, str | None]:
     """Die beobachteten Merkmale einer Entität aus ihrem aktuellen Zustand."""
     a = state.attributes if state is not None else {}
+    # 0.1.57: nur bereinigter Text (wie im Schreiber) – eine Liste oder ein Null-Zeichen nimmt die Datenbank nicht an
     return {
-        "einheit": a.get("unit_of_measurement"),
-        "device_class": a.get("device_class"),
-        "state_class": a.get("state_class"),
+        "einheit": merkmal_text(a.get("unit_of_measurement")),
+        "device_class": merkmal_text(a.get("device_class")),
+        "state_class": merkmal_text(a.get("state_class")),
     }
 
 
@@ -77,8 +80,15 @@ def _mit_id(e: dict) -> dict:
 
 class Logbuch:
     def __init__(self, hass: HomeAssistant, daten: Verbindungsdaten, logbuch_db: str,
-                 entry_id: str, im_index) -> None:
-        """im_index: () -> Menge/Dict der entity_ids im Index der Messdaten-DB (Register)."""
+                 entry_id: str, im_index, nur_lesen=None) -> None:
+        """im_index: () -> Menge/Dict der entity_ids im Index der Messdaten-DB (Register).
+
+        nur_lesen (0.1.58): () -> True, solange der Eintrag nicht aufzeichnet (Schreiber.passiv). Dann liest das
+        Logbuch nur den Stand (für den Export) und trägt nichts ein: Die Entitäten im gemeinsamen Index gehören
+        dem Eintrag, der aufzeichnet – sonst stünde eine auf einer Test-HA entfernte Entität gleichen Namens dort
+        als „entfernt“, und ihr Stand wäre gelöscht.
+        """
+        self._nur_lesen = nur_lesen
         self.hass = hass
         self.entry_id = entry_id
         self.datenbank_name = logbuch_db
@@ -107,7 +117,12 @@ class Logbuch:
         self._im_flug: set[str] = set()   # 0.1.40: IDs der gerade geschriebenen Einträge
         self._mit_ereignis = False        # Spalte ereignis (logbuch_002) vorhanden
         self._ungesichert = False         # offline gesammelt, noch nicht in .storage
+        self._lesend = False              # 0.1.58: zuletzt nur gelesen (siehe nur_lesen)
         self._stopp_task: asyncio.Task | None = None
+
+    @property
+    def nur_lesen(self) -> bool:
+        return bool(self._nur_lesen is not None and self._nur_lesen())
 
     # ------------------------------------------------------------------ Ablauf
 
@@ -176,7 +191,17 @@ class Logbuch:
             await self._sichern()
         if self._db is not None and self.gesamt_veraltet:
             await self._zaehlen()
-        if self._db is not None and not self._bereit and self._eingeschwungen():
+        if self.nur_lesen:
+            if self._bereit or not self._lesend:
+                # Aufzeichnung (inzwischen) aus: nichts mehr vergleichen; schon Erfasstes geht unten noch raus
+                self._bereit, self._lesend = False, True
+                self._kandidaten.clear()
+            if self._db is not None:
+                self._status(NUR_LESEN)
+        elif self._db is not None and not self._bereit and self._eingeschwungen():
+            if self._lesend:
+                await self.stand_auffrischen()   # der andere Eintrag kann ihn weitergeführt haben
+                self._lesend = False
             self._erstabgleich()
         if self._bereit:
             self._kandidaten_pruefen()
@@ -217,9 +242,7 @@ class Logbuch:
                     "AND table_name = 'index_logbuch' AND column_name = 'ereignis')", self._daten.schema))
             except Exception:  # noqa: BLE001
                 self._mit_ereignis = False
-            stand = {r["entity_id"]: {"einheit": r["einheit"], "device_class": r["device_class"],
-                                      "state_class": r["state_class"]}
-                     for r in await db.pool.fetch("SELECT entity_id, einheit, device_class, state_class FROM index_stand")}
+            stand = await self._stand_lesen(db)
             await self._kopf_laden(db)
         except asyncio.CancelledError:
             await db.schliessen()
@@ -247,7 +270,29 @@ class Logbuch:
             # Wiederverbindung: Was seit dem Start beobachtet wurde, gilt
             stand.update(self._stand)
         self._stand = stand
-        self._status("ok" if self._bereit else WARTET)
+        self._status(NUR_LESEN if self.nur_lesen else "ok" if self._bereit else WARTET)
+
+    async def stand_auffrischen(self) -> None:
+        """0.1.58: Beim bloßen Lesen den Stand neu holen – ein anderer Eintrag führt ihn weiter. Wirft nie."""
+        if self._db is None:
+            return
+        try:
+            stand = await self._stand_lesen(self._db)
+        except Exception as err:  # noqa: BLE001 – der bisherige Stand gilt weiter
+            _LOGGER.debug("Logbuch: Stand nicht aufgefrischt: %s", err)
+            return
+        for eid, s in self._stand_offen.items():
+            if s is None:
+                stand.pop(eid, None)
+            else:
+                stand[eid] = s
+        self._stand = stand
+
+    @staticmethod
+    async def _stand_lesen(db: Datenbank) -> dict[str, dict[str, str | None]]:
+        return {r["entity_id"]: {"einheit": r["einheit"], "device_class": r["device_class"],
+                                 "state_class": r["state_class"]}
+                for r in await db.pool.fetch("SELECT entity_id, einheit, device_class, state_class FROM index_stand")}
 
     async def _kopf_laden(self, db: Datenbank) -> None:
         zeile = await db.pool.fetchrow("SELECT count(*) AS n, max(zeit) AS zuletzt FROM index_logbuch")
@@ -344,6 +389,8 @@ class Logbuch:
 
     @callback
     def _registry(self, event: Event) -> None:
+        if self.nur_lesen:
+            return
         d = event.data
         aktion = d.get("action")
         eid = d.get("entity_id", "")
@@ -366,11 +413,27 @@ class Logbuch:
             self._kandidaten.pop(eid, None)
             self._stand_offen[eid] = None
 
+    # ------------------------------------------------------- Auskunft
+
+    @property
+    def stand_geladen(self) -> bool:
+        """Der letzte bekannte Stand je Entität (index_stand) ist aus der Logbuch-DB geladen."""
+        return self._db is not None or self._bereit
+
+    def merkmale(self, eid: str) -> dict[str, str | None] | None:
+        """Letzter bekannter Stand einer Entität (Einheit, device_class, state_class) – oder
+        None, wenn das Logbuch sie nicht kennt. Für den Export: Art einer Statistik, wenn HA die Entität
+        nicht (mehr) kennt. Nur lesen."""
+        m = self._stand.get(eid)
+        return dict(m) if m is not None else None
+
     # ------------------------------------------------------- Hooks Schreiber
 
     @callback
     def neu(self, entity_ids: list[str]) -> None:
         """Vom Schreiber: Entitäten wurden neu in den Index der Messdaten-DB aufgenommen."""
+        if self.nur_lesen:
+            return
         for eid in entity_ids:
             if eid in self._stand:
                 continue
@@ -383,6 +446,8 @@ class Logbuch:
     @callback
     def art(self, eid: str, alt: str, neu: str) -> None:
         """Vom Schreiber: Art (mittel/letzter) einer Index-Entität geändert."""
+        if self.nur_lesen:
+            return
         self._eintrag(eid, ART_ART, alt, neu)
 
     # ---------------------------------------------------------------- Schreiben
@@ -496,14 +561,15 @@ class Logbuch:
                 await self._zaehlen()
             else:
                 self.gesamt_veraltet = True
-            self._status("ok" if self._bereit else WARTET)
+            self._status(NUR_LESEN if self.nur_lesen else "ok" if self._bereit else WARTET)
             await self._sichern()
 
     # ---------------------------------------------------------------- Anzeige
 
     def _status(self, text: str) -> None:
         if text != self.status:
-            (_LOGGER.info if text == "ok" else _LOGGER.warning)("Logbuch: %s", text)
+            # 0.1.58: Das Warten nach jedem HA-Start ist kein Fehler (stand sonst bei jedem Start als Warnung im Log)
+            (_LOGGER.info if text in ("ok", WARTET, NUR_LESEN) else _LOGGER.warning)("Logbuch: %s", text)
         self.status = text
         self._melden()
 

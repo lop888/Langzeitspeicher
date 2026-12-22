@@ -82,12 +82,21 @@ def einrichten(port: int, db: str, zone: str, sql_bis: int = 999) -> None:
         psql(port, db, "-v", f"schema={SCHEMA}", "-v", "writer_pw=pw1", "-v", "reader_pw=pw2", "-f", str(f))
 
 
-def nachspielen(port: int, db: str, nach: int) -> list[str]:
-    """Umstieg auf einem laufenden Schema: alle SQL-Skripte mit einer Nummer über `nach`, der Reihe nach."""
+def nachspielen(port: int, db: str, nach: int, protokoll: dict | None = None) -> list[str]:
+    """Umstieg auf einem laufenden Schema: alle SQL-Skripte mit einer Nummer über `nach`, der Reihe nach.
+    protokoll (wenn angegeben): je Skript Dauer in Sekunden und die Warnungen des Servers."""
     da = []
     for f in sorted(SQL.glob("0*.sql")):
         if int(f.name[:3]) > nach:
-            psql(port, db, "-v", f"schema={SCHEMA}", "-v", "writer_pw=pw1", "-v", "reader_pw=pw2", "-f", str(f))
+            t = time.time()
+            r = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(port), "-U", "postgres",
+                                "-d", db, "-v", f"schema={SCHEMA}", "-v", "writer_pw=pw1", "-v", "reader_pw=pw2", "-f", str(f)],
+                               capture_output=True, text=True)
+            if r.returncode:
+                raise RuntimeError(f"Umstieg: {f.name} bricht ab: {r.stderr[-900:]}")
+            if protokoll is not None:
+                protokoll[f.name] = {"s": round(time.time() - t, 2),
+                                     "warnungen": [z for z in r.stderr.splitlines() if "WARNING" in z or "WARNUNG" in z][:20]}
             da.append(f.name)
     return da
 
@@ -363,7 +372,28 @@ class Lauf:
         jetzt = await self.con.fetchval("SELECT now()")
         if abs((jetzt - self.t0).total_seconds()) > 1:
             raise RuntimeError(f"Die Uhr des Clusters lässt sich nicht stellen: now() = {jetzt}, erwartet {self.t0}")
-        # Jobs nicht vom Planer starten lassen – sie laufen hier von Hand zu ihren Zeiten
+        self.stabil = bool(getattr(a, "stabil", False))
+        self.vor_umstieg = self.stabil       # bis zum Umstieg liefert die Simulation wie die stabile 0.1.22
+        self.f_offen: dict[str, float] = {}  # stabil: Ausfälle, die vor dem Umstieg begannen und noch laufen
+        await self.jobs_lesen()
+        fehlt = {"refresh_stufe_15", "refresh_stufe_60", "refresh_stufe_tag", "lzs_zeitmittel", "lzs_aufraeumen", "lzs_archiv_tag", "lieferung_aufraeumen"} - set(self.jobs)
+        if self.stabil:
+            fehlt.discard("lzs_archiv_tag")  # kommt erst mit 016
+        if fehlt or sum(k.startswith("kompr_") for k in self.jobs) < 5:
+            raise RuntimeError(f"Jobs nicht gefunden: {sorted(fehlt)} (vorhanden {sorted(self.jobs)})")
+        self.welt = self.welt_fest or erzeuge(self.rng, self.t0, self.t1, a.lang, a.gleichstand,
+                                              getattr(a, "ohne_marker", False) or self.stabil, getattr(a, "nachzuegler", False),
+                                              getattr(a, "roh_behalten", False))
+        self.ids = {}
+        for e in self.welt["ents"]:
+            self.ids[e["name"]] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, $2, $3)", e["name"], "W", e["art"]))["e_id"]
+            if e["fehler"] and not self.stabil:   # stabil: Fehler-Entitäten gibt es erst nach dem Umstieg
+                self.ids[e["name"] + "#f1g"] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, NULL, NULL)", e["name"] + "#f1g"))["e_id"]
+        await self._start_rest()
+
+    async def jobs_lesen(self) -> None:
+        """Jobs nicht vom Planer starten lassen – sie laufen hier von Hand zu ihren Zeiten.
+        Nach einem Umstieg noch einmal: neue Jobs (lzs_archiv_tag aus 016) kommen dazu."""
         self.jobs = {}
         for r in await self.con.fetch(
                 """SELECT j.id AS job_id, j.proc_name,
@@ -381,17 +411,8 @@ class Lauf:
                 self.jobs["kompr_" + r["ziel"]] = r["job_id"]
             else:
                 self.jobs[r["proc_name"]] = r["job_id"]
-        fehlt = {"refresh_stufe_15", "refresh_stufe_60", "refresh_stufe_tag", "lzs_zeitmittel", "lzs_aufraeumen", "lzs_archiv_tag", "lieferung_aufraeumen"} - set(self.jobs)
-        if fehlt or sum(k.startswith("kompr_") for k in self.jobs) < 5:
-            raise RuntimeError(f"Jobs nicht gefunden: {sorted(fehlt)} (vorhanden {sorted(self.jobs)})")
-        self.welt = self.welt_fest or erzeuge(self.rng, self.t0, self.t1, a.lang, a.gleichstand,
-                                              getattr(a, "ohne_marker", False), getattr(a, "nachzuegler", False),
-                                              getattr(a, "roh_behalten", False))
-        self.ids = {}
-        for e in self.welt["ents"]:
-            self.ids[e["name"]] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, $2, $3)", e["name"], "W", e["art"]))["e_id"]
-            if e["fehler"]:
-                self.ids[e["name"] + "#f1g"] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, NULL, NULL)", e["name"] + "#f1g"))["e_id"]
+
+    async def _start_rest(self) -> None:
         self.arten = {e["name"]: e["art"] for e in self.welt["ents"]}
         self.start_neu = await self.con.fetchval("SELECT start_neu()")
         self.zeiger = 0                      # nächstes noch nicht geliefertes Ereignis
@@ -413,6 +434,27 @@ class Lauf:
     async def archiv_importe(self, jetzt: datetime) -> None:
         """Fällige Altdaten-Importe einspielen und mitschreiben, was der Server davon annehmen muss."""
         anteil = (jetzt - self.t0) / (self.t1 - self.t0)
+        if self.vor_umstieg:
+            # stabil, Schema 12: archiv_importieren gibt es noch nicht. Der erste Import (Anteil 0) steht für die
+            # Übernahme der Altdaten beim Einrichten (800 schreibt direkt in archiv_stunde und rechnet die
+            # Tageswerte einmal ganz); alle späteren warten auf den Umstieg.
+            if self.archiv_offen and self.archiv_offen[0][0] == 0.0:
+                _, zeilen = self.archiv_offen.pop(0)
+                rein = []
+                for name, z, su, n, lz, tx in zeilen:
+                    eid = self.ids.get(name) if name else None
+                    if (eid is None or z.minute or z.second or z.microsecond or z + timedelta(hours=1) > self.start_neu
+                            or (su is None and lz is None and tx is None) or (eid, z) in self.archiv):
+                        continue
+                    self.archiv[(eid, z)] = (su, n or 0, lz, tx)
+                    rein.append((z, eid, su, n or 0, lz, tx, "ltss_60"))
+                if rein:
+                    await self.con.copy_records_to_table("archiv_stunde", schema_name=SCHEMA, records=rein,
+                                                         columns=["zeit", "entitaet_id", "summe", "anzahl", "letzter", "letzter_text", "quelle"])
+                    await self.con.execute("CALL refresh_continuous_aggregate('archiv_tag', NULL, NULL)")
+                self.zaehler["archiv"] = self.zaehler.get("archiv", 0) + len(rein)
+                self.zaehler["archiv_direkt"] = len(rein)
+            return
         while self.archiv_offen and self.archiv_offen[0][0] <= anteil:
             _, zeilen = self.archiv_offen.pop(0)
             soll = 0
@@ -439,8 +481,17 @@ class Lauf:
         ev = self.welt["ereignisse"]
         neu = []
         while self.zeiger < len(ev) and ev[self.zeiger][0] < jetzt:
-            neu.append(ev[self.zeiger])
+            x = ev[self.zeiger]
             self.zeiger += 1
+            if self.vor_umstieg and x[1].endswith("#f1g"):
+                # 0.1.22 schreibt keine Fehler-Entitäten; gemerkt wird nur, ob der Ausfall beim Umstieg noch läuft
+                if x[2] and x[2] > 0:
+                    self.f_offen[x[1]] = x[2]
+                else:
+                    self.f_offen.pop(x[1], None)
+                self.zaehler["f1g_vor_umstieg"] = self.zaehler.get("f1g_vor_umstieg", 0) + 1
+                continue
+            neu.append(x)
         while self.spaet and self.spaet[0][0] < jetzt:      # Nachzügler: erst jetzt fällig, Zeitstempel von früher
             neu.append(self.spaet.pop(0)[1])
             self.zaehler["nachzuegler"] += 1
@@ -462,7 +513,7 @@ class Lauf:
             self.zaehler["zeilen"] += len(zeilen)
             self.zaehler["lieferungen"] += 1
             self.stau = []
-        if ha_laeuft:
+        if ha_laeuft and not self.vor_umstieg:     # stabil: 0.1.22 sendet keine Lebenszeichen
             # Lebenszeichen: HA lief seit dem letzten bis jetzt. Nach einer Zeit ohne HA beginnt es beim Start von HA.
             von = self.lebend_bis
             for a, b in self.welt["ha_aus"]:
@@ -480,7 +531,7 @@ class Lauf:
         faellig = ["refresh_stufe_15", "lzs_zeitmittel"]
         je_h = max(1, round(3600 / self.schritt.total_seconds()))
         if n % je_h == 0:
-            faellig += ["refresh_stufe_60", "lzs_archiv_tag"]
+            faellig += ["refresh_stufe_60"] + ([] if self.vor_umstieg else ["lzs_archiv_tag"])
         if n % (je_h * 12) == 3:
             faellig += [k for k in self.jobs if k.startswith("kompr_")]
         if n % (je_h * 24) == 5:
@@ -517,11 +568,31 @@ class Lauf:
             global SQL
             SQL = PROJEKT_SQL
             nach = min(nach, 17)
-        da = nachspielen(self.a.port, self.db, nach)
+        protokoll: dict = {}
+        da = nachspielen(self.a.port, self.db, nach, protokoll)
+        self.zaehler["umstieg_skripte"] = protokoll
+        for name, pr in protokoll.items():
+            for wz in pr["warnungen"]:
+                self.befund("umstieg_warnung", f"{name}: {wz}")
         if not da:
             raise RuntimeError("Umstieg ohne nachzuspielende Skripte (--sql-bis fehlt?)")
         for r in await self.con.fetch("SELECT id FROM _timescaledb_config.bgw_job WHERE id >= 1000"):
             await self.con.execute("SELECT alter_job($1, scheduled => false)", r["id"])
+        if self.stabil:
+            await self.jobs_lesen()
+            if "lzs_archiv_tag" not in self.jobs:
+                raise RuntimeError("Umstieg: Job lzs_archiv_tag fehlt nach 016")
+            self.zaehler["umstieg_version"] = await self.con.fetchval("SELECT max(version) FROM schema_version")
+            # ab jetzt die neue Integration: Fehler-Entitäten, Lebenszeichen, Importe über archiv_importieren
+            for e in self.welt["ents"]:
+                if e["fehler"]:
+                    self.ids[e["name"] + "#f1g"] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, NULL, NULL)", e["name"] + "#f1g"))["e_id"]
+            for name, code in sorted(self.f_offen.items()):
+                self.stau.append((jetzt, name, code, None))      # beim Start steht der Sensor noch im Ausfall
+            self.zaehler["f1g_offen_beim_umstieg"] = len(self.f_offen)
+            self.f_offen = {}
+            self.lebend_bis = jetzt
+            self.vor_umstieg = False
         for r in await self.con.fetch("SELECT name, wert::timestamptz AS wert FROM einstellung WHERE name IN ('zm_15','zm_60','zm_tag')"):
             self.zm_alt[r["name"][3:]] = r["wert"]
         self.zaehler["umstieg"] = f"{jetzt.isoformat()}: {', '.join(da)}"
@@ -585,6 +656,10 @@ def main() -> None:
                    help="nur SQL-Skripte bis zu dieser Nummer einspielen (Gegenprobe gegen den Stand davor)")
     p.add_argument("--umstieg", type=float, default=None,
                    help="Tag (ab Start), an dem die Skripte nach --sql-bis auf dem laufenden Schema nachgespielt werden")
+    p.add_argument("--stabil", action="store_true",
+                   help="Umstieg der stabilen DB nachstellen (mit --sql-bis 12 --umstieg N): bis zum Umstieg wie die "
+                        "Integration 0.1.22 – keine Fehler-Entitäten, keine Lebenszeichen, keine Markierungen, "
+                        "Altdaten direkt ins Archiv (wie 800); danach der volle Stand")
     p.add_argument("--ohne-marker", action="store_true", dest="ohne_marker",
                    help="keine Ausfall-Markierungen im Sensor (Lücken-Modus „verwerfen“)")
     p.add_argument("--nachzuegler", action="store_true",
@@ -602,6 +677,8 @@ def main() -> None:
         SQL = Path(a.sql_aus).resolve()
         if not (SQL / "018_markierungen.sql").exists() and a.sql_bis >= 18:
             p.error(f"--sql-aus: in {SQL} fehlt 018_markierungen.sql")
+    if a.stabil and (a.umstieg is None or a.sql_bis >= 16 or a.nachzuegler or a.roh_behalten or a.gleichstand):
+        p.error("--stabil: nur zusammen mit --sql-bis (unter 16) und --umstieg, ohne --nachzuegler/--roh-behalten/--gleichstand")
     a.uhr = a.uhr or os.environ.get(f"LZS_ZUFALL_UHR_{a.port}")
     if not a.uhr:
         p.error(f"--uhr fehlt (oder die Umgebungsvariable LZS_ZUFALL_UHR_{a.port})")
@@ -613,7 +690,7 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001 - der Lauf selbst ist gescheitert: als Ergebnis festhalten
         abbruch = f"{type(e).__name__}: {e}"
     erg = {"seed": a.seed, "start": a.start, "tage": a.tage, "schritt": a.schritt, "zone": a.zone, "lang": a.lang,
-           "gleichstand": a.gleichstand, "sql_bis": a.sql_bis, "umstieg": a.umstieg, "ohne_marker": a.ohne_marker,
+           "gleichstand": a.gleichstand, "sql_bis": a.sql_bis, "umstieg": a.umstieg, "stabil": a.stabil, "ohne_marker": a.ohne_marker,
            "nachzuegler": a.nachzuegler, "roh_behalten": a.roh_behalten, "sql_aus": a.sql_aus,
            "zaehler": l.zaehler, "abbruch": abbruch, "dauer_s": int(time.time() - t), "befunde": l.befunde}
     Path(a.aus).write_text(json.dumps(erg, indent=1, ensure_ascii=False, default=str))

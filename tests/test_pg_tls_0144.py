@@ -16,7 +16,7 @@ import pytest
 
 from test_pg_tls_0141 import _bash, fp, status  # noqa: F401  (gleicher Aufbau, gleiche Stubs)
 
-IP = "192.168.178.174"
+IP = "192.168.1.10"
 NAMEN = f"DNS:db-server,IP:{IP},IP:127.0.0.1"
 
 

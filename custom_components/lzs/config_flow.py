@@ -49,6 +49,7 @@ from .const import (
     OPT_FEHLER_ENTITAETEN,
     OPT_LOGBUCH,
     OPT_LOGBUCH_DB,
+    OPT_NOTFALL_FREI,
     OPT_INVALID_STATES,
     OPT_MARK_ENTITIES,
     OPT_MARK_LABELS,
@@ -238,7 +239,7 @@ class LzsOptionsFlow(OptionsFlow):
         return self.async_create_entry(data=neu)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        menue = ["einschliessen", "ausschliessen", "ungueltig", "art", "allgemein", "vorschau"]
+        menue = ["einschliessen", "ausschliessen", "ungueltig", "art", "allgemein", "notfall", "vorschau"]
         if BETA:
             menue.append("beta")
         return self.async_show_menu(step_id="init", menu_options=menue)
@@ -371,6 +372,23 @@ class LzsOptionsFlow(OptionsFlow):
             vol.Required(OPT_LOGBUCH, default=bool(o.get(OPT_LOGBUCH))): selector.BooleanSelector(),
             vol.Required(OPT_LOGBUCH_DB, default=o.get(OPT_LOGBUCH_DB) or "lzs_logbuch"): selector.TextSelector(),
         })
+
+    async def async_step_notfall(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """0.1.54: Notfall-API am db-server freigeben oder sperren (Standard: gesperrt)."""
+        if user_input is not None:
+            user_input[OPT_NOTFALL_FREI] = bool(user_input.get(OPT_NOTFALL_FREI))
+            return self._speichern(user_input, (OPT_NOTFALL_FREI,))
+        rt = getattr(self.config_entry, "runtime_data", None)
+        schreiber = getattr(rt, "schreiber", None)
+        stand = (schreiber.stats.get("notfall_api") if schreiber is not None else None) or "noch nicht abgeglichen"
+        schema = self.config_entry.data.get(CONF_SCHEMA, "")
+        return self.async_show_form(
+            step_id="notfall",
+            data_schema=vol.Schema({
+                vol.Required(OPT_NOTFALL_FREI, default=bool(self._opt().get(OPT_NOTFALL_FREI))): selector.BooleanSelector(),
+            }),
+            description_placeholders={"stand": stand, "schema": f"{schema}_notfall"},
+        )
 
     async def async_step_vorschau(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:

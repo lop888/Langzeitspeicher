@@ -360,6 +360,7 @@ async def test_jeder_db_aufruf_endet_nach_der_obergrenze() -> None:
         ("art_setzen", (["sensor.a"], "letzter")), ("lebenszeichen", (t, t)), ("liefern", (lief,)), ("zustand", ()),
         ("groessen", ()), ("import_grenzen", ()), ("roh_zeiten", ([1], t, t)), ("roh_entitaeten", ([1], t, t)),
         ("archiv_importieren", ([(1, t, 1.0, 1, 1.0, None)], "test")), ("import_bestand", ([1], t, t)), ("tls_abfragen", ()),
+        ("notfall_setzen", (False,)),   # 0.1.54
     ]
     with patch("custom_components.lzs.db.DB_ZEITLIMIT_S", 0.05):
         for name, args in aufrufe:

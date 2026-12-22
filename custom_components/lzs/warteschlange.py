@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 import os
@@ -117,11 +117,38 @@ def _alle_laden(ordner: str, zeile_aus_json) -> list[tuple[str, Paket | Exceptio
             if isinstance(text, Exception):
                 raise text
             d = json.loads(text)
-            aus.append((name, Paket(zeilen=[zeile_aus_json(z) for z in d["zeilen"]], id=uuid.UUID(d["id"]),
-                                    erstellt=datetime.fromisoformat(d["erstellt"]), groesse=groesse), groesse))
+            p = Paket(zeilen=[zeile_aus_json(z) for z in d["zeilen"]], id=uuid.UUID(d["id"]),
+                      erstellt=datetime.fromisoformat(d["erstellt"]), groesse=groesse)
+            _paket_pruefen(p, name)
+            aus.append((name, p, groesse))
         except Exception as err:  # noqa: BLE001
             aus.append((name, err, groesse))
     return aus
+
+
+def _paket_pruefen(p: Paket, name: str) -> None:
+    """0.1.56: Was sich lesen lässt, aber nicht verarbeiten, bleibt liegen und wird gemeldet (wie unlesbar).
+
+    - Zeit ohne Zeitzone (Datei von Hand geändert oder beschädigt): Das Paket wurde angenommen und brach
+      später beim Vergleichen mit einer Zeit mit Zeitzone ab. Eine Zeitzone wird nicht geraten.
+    - Dateiname passt nicht zum Inhalt (kopiert oder umbenannt, z. B. „… - Kopie.json“): Gelöscht wird
+      über den Namen, der sich aus dem Inhalt ergibt – die Datei blieb nach der Lieferung liegen und
+      kam bei jedem Start wieder.
+    Die Form der einzelnen Zeilen (Typen) prüft seit 0.1.57 schon das Lesen (Zeile.aus_json_geprueft).
+    """
+    if p.erstellt.utcoffset() is None:
+        raise ValueError("Erstellzeit ohne Zeitzone")
+    spaet = p.erstellt + timedelta(days=1)
+    for z in p.zeilen:
+        zeit = getattr(z, "zeit", None)
+        if isinstance(zeit, datetime) and zeit.utcoffset() is None:
+            raise ValueError("Zeile mit Zeit ohne Zeitzone")
+        # 0.1.57: Ein Paket enthält nur, was vor dem Versiegeln erfasst wurde. Eine Zeile weit danach
+        # (z. B. Jahr 9999 nach einem Eingriff von Hand) legte am db-server einen Block in ferner Zukunft an.
+        if isinstance(zeit, datetime) and zeit > spaet:
+            raise ValueError(f"Zeile mit Zeit nach dem Erstellen des Pakets ({zeit.isoformat()})")
+    if name != p.dateiname:
+        raise ValueError(f"Dateiname passt nicht zum Inhalt (erwartet {p.dateiname}) – kopiert oder umbenannt?")
 
 
 def _alle_lesen(ordner: str) -> Iterator[tuple[str, str | Exception, int]]:

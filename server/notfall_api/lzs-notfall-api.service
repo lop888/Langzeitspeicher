@@ -1,0 +1,33 @@
+[Unit]
+Description=lzs Notfall-API (Werte aus dem Langzeitspeicher ohne Home Assistant)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lzs_notfall_api
+Group=lzs_notfall_api
+ExecStart=/usr/bin/python3 /opt/lzs-notfall-api/lzs_notfall_api.py /etc/lzs-notfall-api/notfall.ini
+Restart=on-failure
+RestartSec=10
+# Klein halten und abschotten
+MemoryMax=96M
+CPUQuota=25%
+TasksMax=32
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadOnlyPaths=/etc/lzs-notfall-api /opt/lzs-notfall-api
+
+[Install]
+WantedBy=multi-user.target

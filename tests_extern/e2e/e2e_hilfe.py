@@ -59,6 +59,12 @@ def stoerungen_dulden(hass) -> None:
         exc = context.get("exception")
         if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
             return
+        if exc is None and str(context.get("message", "")).startswith("Resetting connection with an active transaction"):
+            # 0.1.57 (Zufallswert 24, auch mit 0.1.56): Die Verbindung hängt mitten in einer Lieferung, das eigene
+            # Zeitlimit bricht ab, das ROLLBACK kommt nicht mehr durch – asyncpg meldet beim Zurückgeben der
+            # Verbindung, dass es die Transaktion selbst zurückrollt. Für die Daten folgenlos (die Lieferung wird
+            # mit derselben ID wiederholt); in HA steht dann eine Zeile "Error doing job: Resetting connection …".
+            return
         if alt is not None:
             alt(loop, context)
         else:

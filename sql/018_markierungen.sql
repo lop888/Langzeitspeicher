@@ -8,6 +8,16 @@
 -- eingespielt (immer der Reihe nach), kommen deren Fassungen zurück – dann 018 als letztes noch
 -- einmal. 997_abgleich_skripte.sql zeigt den Fall als "abweichend".
 --
+-- 0.1.54b (20.12.2026, zweite Korrektur am selben Tag, gefunden vom neuen Tempo-Test
+-- tests/test_tempo_pg.py): _luecken() las weiterhin je Aufruf (a) alle noch nicht komprimierten
+-- Rohzeilen aller Entitäten und (b) ganz roh_behalten, wenn die Entität dort keinen Eintrag hat.
+-- werte() zählte für die Automatik (max_punkte) alle Rohzeilen der Entität im Zeitraum statt nur
+-- bis max_punkte + 1. Ergebnisse unverändert. 018 erneut einspielen (Schema-Version bleibt 18); die
+-- vorletzte Zeile der Ausgabe muss "2 von 2 Funktionen auf dem Stand 0.1.54b" lauten. Danach 997.
+--
+-- 0.1.54 (20.12.2026): _luecken() schnell – die Suche in den Fehler-Entitäten las alle Rohzeilen
+-- aller Entitäten (31 s je Aufruf von werte() am db-server). Ergebnis unverändert.
+--
 -- 0.1.51 (19.12.2026): drei Korrekturen aus einer Gegenprüfung, in _marken_festschreiben, _luecken
 -- und werte (jeweils mit "0.1.51" markiert). Bestehende Installationen spielen 018 einfach erneut
 -- ein (Schema-Version bleibt 18, festgehaltene Ausfälle bleiben erhalten); die letzte Zeile der
@@ -398,9 +408,19 @@ AS $$
         SELECT a.entitaet_id FROM entitaet_alias a JOIN n ON a.alias = n.name || '#f1g'
     ), ev AS (
         -- je Quelle nur die Ereignisse im Zeitraum plus der jüngste Zustand davor
-        SELECT m.zeit, (m.wert_num > 0) AS aus
-        FROM messung m JOIN f ON f.id = m.entitaet_id, g
-        WHERE m.zeit >= greatest(g.rb, p_von) AND m.zeit < p_bis AND m.wert_num IS NOT NULL
+        -- 0.1.54: Fehler-Entitäten je Nummer über LATERAL (Index entitaet_id, zeit). Mit dem Join
+        -- las die Datenbank alle Rohzeilen ALLER Entitäten im Zeitraum bzw. – für den Zustand davor –
+        -- der ganzen 10 Tage und sortierte sie auf der Platte: hatte die Fehler-Entität keinen Eintrag,
+        -- endete LIMIT 1 nie früh (db-server 20.12.2026: 16,3 Mio. Zeilen, 31 s je Aufruf).
+        -- 0.1.54b: OFFSET 0 hält die Unterabfrage zusammen. Ohne ihn löste die Datenbank LATERAL in
+        -- einen gewöhnlichen Join auf und las je Aufruf alle noch nicht komprimierten Rohzeilen aller
+        -- Entitäten (Tempo-Test: 460.000 statt 0 Zeilen). OFFSET 0 ändert kein Ergebnis.
+        SELECT x.zeit, x.aus
+        FROM f CROSS JOIN g CROSS JOIN LATERAL (
+            SELECT m.zeit, (m.wert_num > 0) AS aus FROM messung m
+            WHERE m.entitaet_id = f.id AND m.zeit >= greatest(g.rb, p_von) AND m.zeit < p_bis
+              AND m.wert_num IS NOT NULL
+            OFFSET 0) x
         UNION ALL
         SELECT r.zeit, (r.wert_num > 0)
         FROM roh_behalten r JOIN f ON f.id = r.entitaet_id
@@ -427,15 +447,28 @@ AS $$
         WHERE a.entitaet_id = p_id AND a.ende >= p_von AND a.ende < p_bis
         UNION ALL
         (SELECT v.zeit, v.aus FROM (
-            (SELECT m.zeit, (m.wert_num > 0) AS aus
-             FROM messung m JOIN f ON f.id = m.entitaet_id, g
-             WHERE m.zeit >= g.rb AND m.zeit < p_von AND m.wert_num IS NOT NULL
-             ORDER BY m.zeit DESC, (m.wert_num > 0) DESC LIMIT 1)
+            -- 0.1.54: je Fehler-Entität ihr jüngster Eintrag (Index), dann der jüngste davon
+            (SELECT x.zeit, x.aus
+             FROM f CROSS JOIN g CROSS JOIN LATERAL (
+                 SELECT m.zeit, (m.wert_num > 0) AS aus FROM messung m
+                 WHERE m.entitaet_id = f.id AND m.zeit >= g.rb AND m.zeit < p_von AND m.wert_num IS NOT NULL
+                 ORDER BY m.zeit DESC, (m.wert_num > 0) DESC LIMIT 1) x
+             ORDER BY x.zeit DESC, x.aus DESC LIMIT 1)
             UNION ALL
-            (SELECT r.zeit, (r.wert_num > 0)
-             FROM roh_behalten r JOIN f ON f.id = r.entitaet_id
-             WHERE r.zeit < p_von AND r.wert_num IS NOT NULL
-             ORDER BY r.zeit DESC, (r.wert_num > 0) DESC LIMIT 1)
+            -- 0.1.54b: je Fehler-Entität ihr jüngster Eintrag in roh_behalten, gesucht als "größtes Paar
+            -- (Nummer, Zeit) unter (Nummer, p_von)" – das geht nur über den Index (entitaet_id, zeit) und
+            -- liest eine Zeile. Vorher (Join, ORDER BY zeit DESC LIMIT 1) lief die Datenbank rückwärts durch
+            -- ALLE Zeilen von roh_behalten, wenn die Entität dort keinen Eintrag hatte (Tempo-Test: 540.000
+            -- Zeilen je Aufruf). Gleicher Zeitpunkt mehrfach: Ausfall gewinnt wie bisher (bool_or).
+            (SELECT x.zeit, x.aus
+             FROM f CROSS JOIN LATERAL (
+                 SELECT z.zeit, (SELECT bool_or(r2.wert_num > 0) FROM roh_behalten r2
+                                 WHERE r2.entitaet_id = f.id AND r2.zeit = z.zeit AND r2.wert_num IS NOT NULL) AS aus
+                 FROM (SELECT r.entitaet_id, r.zeit FROM roh_behalten r
+                       WHERE (r.entitaet_id, r.zeit) < (f.id, p_von) AND r.wert_num IS NOT NULL
+                       ORDER BY r.entitaet_id DESC, r.zeit DESC LIMIT 1) z
+                 WHERE z.entitaet_id = f.id) x
+             ORDER BY x.zeit DESC, x.aus DESC LIMIT 1)
             UNION ALL
             -- 0.1.51: am jüngsten Zeitpunkt zuerst der gültige Eintrag (ASC: gültig vor Markierung)
             (SELECT m.zeit, (m.wert_num IS NULL AND m.wert_text IS NULL)
@@ -550,11 +583,17 @@ BEGIN
 
     IF v_stufe IS NULL AND p_max_punkte IS NOT NULL THEN
         IF v_roh_ok THEN
+            -- 0.1.54b: nur bis max_punkte + 1 zählen. Vorher zählte die Automatik ALLE Rohzeilen der Entität
+            -- im Zeitraum, nur um zu erfahren, dass es zu viele sind (Tempo-Test: 95.000 Zeilen aus
+            -- roh_behalten für 30 Tage; ein Sekundenzähler hat in 7 Tagen 600.000). Das Ergebnis ist gleich:
+            -- Danach zählt nur, ob v_n <= max_punkte ist, und bis dahin ist die Zahl genau.
             SELECT count(*) INTO v_n FROM (
-                SELECT 1 FROM messung m WHERE m.entitaet_id = v_id AND m.zeit >= p_von AND m.zeit < p_bis
-                                         AND m.zeit >= v_rb_bis
-                UNION ALL
-                SELECT 1 FROM roh_behalten rb WHERE rb.entitaet_id = v_id AND rb.zeit >= p_von AND rb.zeit < p_bis) x;
+                SELECT 1 FROM (
+                    SELECT 1 FROM messung m WHERE m.entitaet_id = v_id AND m.zeit >= p_von AND m.zeit < p_bis
+                                             AND m.zeit >= v_rb_bis
+                    UNION ALL
+                    SELECT 1 FROM roh_behalten rb WHERE rb.entitaet_id = v_id AND rb.zeit >= p_von AND rb.zeit < p_bis) y
+                LIMIT p_max_punkte::bigint + 1) x;
             IF v_n <= p_max_punkte THEN
                 -- 0.1.36: die Lückenzeilen, die der Rohpfad zusätzlich ausgibt, zählen mit
                 -- (vorher konnte werte() dadurch mehr als max_punkte Zeilen liefern)
@@ -823,6 +862,9 @@ COMMIT;
 SELECT version, skript, eingespielt FROM schema_version ORDER BY version DESC LIMIT 1;
 -- 0.1.51: Beim erneuten Einspielen bleibt die Zeile oben, wie sie war. Ob die drei korrigierten
 -- Funktionen jetzt die neuen sind, zeigt diese Zeile (erwartet: 3 von 3).
+SELECT count(*) || ' von 2 Funktionen auf dem Stand 0.1.54b' AS stand_0154b
+FROM pg_proc p
+WHERE p.pronamespace = current_schema()::regnamespace AND p.proname IN ('_luecken', 'werte') AND p.prosrc LIKE '%0.1.54b%';
 SELECT count(*) || ' von 3 Funktionen auf dem Stand 0.1.51' AS stand
 FROM pg_proc p
 WHERE p.pronamespace = current_schema()::regnamespace

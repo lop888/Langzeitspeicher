@@ -1,0 +1,474 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Konfiguracja magazynu długoterminowego",
+        "description": "Połączenie z serwerem bazy danych. Skrypty SQL dla tego schematu muszą być już zastosowane (001–014, kolejność patrz README). Łącz się bezpośrednio z portem 5432, nie przez PgBouncer.",
+        "data": {
+          "host": "Serwer",
+          "port": "Port",
+          "database": "Baza danych",
+          "schema": "Schemat",
+          "username": "Użytkownik (zapis)",
+          "password": "Hasło",
+          "ssl": "Szyfrowanie (SSL)",
+          "ssl_ca": "Certyfikat CA (plik PEM, tylko dla „Weryfikuj”)"
+        },
+        "data_description": {
+          "ssl": "„Preferowane” i „Wymagane” szyfrują, ale nie sprawdzają, z którym serwerem jesteś połączony. Tylko „Weryfikuj (CA + nazwa)” gwarantuje, że to naprawdę serwer bazy danych.",
+          "ssl_ca": "Ścieżka do pliku PEM urzędu CA, który podpisał certyfikat serwera, bezwzględna lub względem folderu konfiguracji HA (np. lzs_ca.pem). Puste = systemowe certyfikaty główne."
+        }
+      },
+      "reconfigure": {
+        "title": "Zmień połączenie",
+        "data": {
+          "host": "Serwer",
+          "port": "Port",
+          "username": "Użytkownik (zapis)",
+          "password": "Hasło",
+          "ssl": "Szyfrowanie (SSL)",
+          "ssl_ca": "Certyfikat CA (plik PEM, tylko dla „Weryfikuj”)"
+        },
+        "data_description": {
+          "ssl": "„Preferowane” i „Wymagane” szyfrują, ale nie sprawdzają, z którym serwerem jesteś połączony. Tylko „Weryfikuj (CA + nazwa)” gwarantuje, że to naprawdę serwer bazy danych.",
+          "ssl_ca": "Ścieżka do pliku PEM urzędu CA, który podpisał certyfikat serwera, bezwzględna lub względem folderu konfiguracji HA (np. lzs_ca.pem). Puste = systemowe certyfikaty główne."
+        }
+      }
+    },
+    "error": {
+      "keine_verbindung": "Nie można połączyć się z serwerem bazy danych (sprawdź serwer, port, użytkownika i hasło).",
+      "schema": "Brak schematu lub jego wersja nie jest obsługiwana. Zastosuj skrypty SQL (001–014, patrz README) na serwerze bazy danych.",
+      "schema_name": "Nieprawidłowa nazwa schematu: tylko małe litery, cyfry i podkreślenie, np. lzs lub lzs_test.",
+      "port": "Nieprawidłowy port (1–65535).",
+      "ssl_ca": "Nie znaleziono pliku CA lub nie jest to prawidłowy certyfikat PEM.",
+      "ssl_zertifikat": "Certyfikat serwera odrzucony: niepodpisany przez CA, wygasły lub nazwy serwera nie ma w certyfikacie."
+    },
+    "abort": {
+      "already_configured": "To połączenie jest już skonfigurowane.",
+      "reconfigure_successful": "Połączenie zmienione."
+    }
+  },
+  "options": {
+    "error": {
+      "art_doppelt": "Encja nie może być jednocześnie „ostatnią wartością” i „średnią”.",
+      "ungueltig_doppelt": "Encja lub etykieta może mieć tylko jeden sposób obsługi nieprawidłowych wartości (oznacz, NULL lub odrzuć).",
+      "logbuch_db_ungueltig": "Nieprawidłowa nazwa bazy danych (tylko a–z, 0–9, _).",
+      "ausnahme_ungueltig": "Nieprawidłowy wzorzec: postać domena.obiekt, tylko małe litery, cyfry, _ i * (np. sensor.gw3000a_*)."
+    },
+    "step": {
+      "init": {
+        "title": "Magazyn długoterminowy",
+        "menu_options": {
+          "einschliessen": "Uwzględnij",
+          "ausschliessen": "Wyklucz",
+          "ungueltig": "Nieprawidłowe wartości",
+          "art": "Agregacja (średnia / ostatnia wartość)",
+          "allgemein": "Ogólne",
+          "notfall": "API awaryjne",
+          "vorschau": "Podgląd",
+          "beta": "Sterowanie beta"
+        }
+      },
+      "einschliessen": {
+        "title": "Uwzględnij",
+        "description": "Pierwszeństwo: pojedyncza encja przed etykietą/urządzeniem/obszarem przed domeną/wzorcem przed domyślnym. Na tym samym poziomie wygrywa wykluczenie.",
+        "data": {
+          "inc_entities": "Encje",
+          "inc_labels": "Etykiety",
+          "inc_devices": "Urządzenia",
+          "inc_areas": "Obszary",
+          "inc_domains": "Domeny (np. sensor)",
+          "inc_globs": "Wzorce (np. sensor.*_energy)",
+          "standard": "Domyślnie dla wszystkiego bez pasującej reguły"
+        }
+      },
+      "ausschliessen": {
+        "title": "Wyklucz",
+        "description": "Pierwszeństwo: pojedyncza encja przed etykietą/urządzeniem/obszarem przed domeną/wzorcem przed domyślnym. Na tym samym poziomie wygrywa wykluczenie.",
+        "data": {
+          "exc_entities": "Encje",
+          "exc_labels": "Etykiety",
+          "exc_devices": "Urządzenia",
+          "exc_areas": "Obszary",
+          "exc_domains": "Domeny (np. update)",
+          "exc_globs": "Wzorce (np. sensor.*_rssi)"
+        }
+      },
+      "ungueltig": {
+        "title": "Nieprawidłowe wartości",
+        "description": "Odrzuć: nie zapisywane. NULL: każda nieprawidłowa wartość jako luka. Oznacz przejście: tylko pierwsza nieprawidłowa wartość po prawidłowej jako luka. Ustawienia dla encji mają pierwszeństwo przed etykietami, etykiety przed domyślnym.",
+        "data": {
+          "ungueltige_werte": "Traktowane jako nieprawidłowe",
+          "ungueltig_modus": "Domyślnie",
+          "markieren_entitaeten": "Oznacz przejście: encje",
+          "markieren_labels": "Oznacz przejście: etykiety",
+          "null_entitaeten": "Zapisz jako NULL: encje",
+          "null_labels": "Zapisz jako NULL: etykiety",
+          "verwerfen_entitaeten": "Odrzuć: encje",
+          "verwerfen_labels": "Odrzuć: etykiety",
+          "fehler_ausnahmen": "Lista awarii: ukryj (wzorce)"
+        },
+        "data_description": {
+          "fehler_ausnahmen": "Dla tych czujników nie są zapisywane encje błędów (np. sensor.gw3000a_*), na przykład dlatego, że tylko na krótko stają się nieprawidłowe z powodu interwału odpytywania lub wysyłania. Już zapisane pozostają ukryte na liście awarii. Tylko symbol wieloznaczny *."
+        }
+      },
+      "art": {
+        "title": "Agregacja",
+        "description": "Liczniki (state_class total/total_increasing) i przełączniki automatycznie używają „ostatniej wartości”, wszystko inne średniej. Tutaj można to zmienić dla poszczególnych encji, np. kierunek wiatru.",
+        "data": {
+          "art_letzter": "Zawsze ostatnia wartość",
+          "art_mittel": "Zawsze średnia"
+        }
+      },
+      "allgemein": {
+        "title": "Ogólne",
+        "data": {
+          "nur_attribute_ignorieren": "Ignoruj zmiany samych atrybutów",
+          "attribute_speichern": "Zapisuj atrybuty (tylko dla wyboru poniżej, tylko przy zmianie)",
+          "intervall": "Interwał dostarczania",
+          "puffer_max": "Maksymalny bufor (wiersze)",
+          "warteschlange_mb": "Kolejka na dysku HA podczas awarii bazy danych (MB)",
+          "startsperre": "Okres karencji po starcie HA",
+          "fehler_entitaeten": "Zapisuj encje błędów",
+          "attribute_entitaeten": "Atrybuty dla tych encji",
+          "attribute_labels": "Atrybuty dla encji z tymi etykietami",
+          "attribute_muster": "Atrybuty dla tych wzorców (np. climate.*)",
+          "logbuch_aktiv": "Prowadź pamięć indeksu (dziennik zmian)",
+          "logbuch_db": "Baza danych dziennika zmian"
+        },
+        "data_description": {
+          "startsperre": "Przez ten czas po pełnym uruchomieniu Home Assistant nieprawidłowe wartości (unknown/unavailable) są po cichu odrzucane i nie są oznaczane jako luki. Prawidłowe wartości są zawsze zapisywane. 0 = wyłączone.",
+          "fehler_entitaeten": "Gdy czujnik ulegnie awarii (unknown, unavailable …), obok niego zapisywany jest kod błędu jako <entity_id>#f1g (1 unknown, 2 unavailable, 3 inna nieprawidłowa wartość, 0 znów prawidłowa). Sam czujnik pozostaje czysty. Aktywne dopiero od schematu 13 (SQL 013), który przechowuje te wiersze w postaci surowej.",
+          "attribute_entitaeten": "Bez wyboru nie są zapisywane żadne atrybuty, tylko wartości. Atrybuty istnieją tylko w surowych wierszach (około 10 dni).",
+          "logbuch_aktiv": "Rejestruje zmiany indeksu (jednostka, device_class, state_class, rodzaj, zmiana nazwy, usunięcie, nowo dodane) w osobnej bazie danych, nigdy niezagregowanej. Baza pomiarów nie jest naruszana.",
+          "logbuch_db": "Osobna baza danych na tym samym serwerze, ten sam schemat. Utwórz tabele jednorazowo za pomocą logbuch_001_einrichten.sql."
+        }
+      },
+      "notfall": {
+        "title": "API awaryjne",
+        "description": "Strona zapytań na serwerze bazy danych, pokazująca wartości także bez Home Assistant (SQL 880 i usługa lzs-notfall-api). Domyślnie: zablokowana. Dotyczy tylko bazy danych tej integracji (schemat {schema}).\n\nStan w bazie danych: **{stand}**",
+        "data": {
+          "notfall_api_frei": "Zezwól na API awaryjne"
+        },
+        "data_description": {
+          "notfall_api_frei": "Wyłączone = zablokowane: strona zgłasza „zapytanie zablokowane” i niczego nie odczytuje. Wartość pozostaje w bazie danych, gdy Home Assistant jest wyłączony – po to właśnie jest API."
+        }
+      },
+      "vorschau": {
+        "title": "Podgląd",
+        "description": "Przy obecnych regułach filtrowania zapisywanych jest **{gespeichert} z {gesamt}** encji (nigdy własne encje diagnostyczne).\n\n{beta}Niezapisywane (wyciąg):\n{nicht_liste}"
+      },
+      "beta": {
+        "title": "Sterowanie beta",
+        "data": {
+          "beta_aktiv": "Zapis aktywny",
+          "beta_modus": "Tryb",
+          "beta_label": "Etykieta testowa",
+          "beta_fenster_start": "Początek okna (minuta godziny)",
+          "beta_fenster_laenge": "Długość okna"
+        }
+      }
+    }
+  },
+  "selector": {
+    "standard": {
+      "options": {
+        "alles": "Zapisuj wszystko",
+        "nichts": "Nie zapisuj niczego"
+      }
+    },
+    "modus": {
+      "options": {
+        "verwerfen": "Odrzuć",
+        "null": "Zapisz jako NULL",
+        "uebergang": "Oznacz przejście"
+      }
+    },
+    "beta_modus": {
+      "options": {
+        "nur_label": "Tylko encje z etykietą testową",
+        "zeitfenster": "Wszystko w oknie czasowym",
+        "durchgehend": "Wszystko, w sposób ciągły"
+      }
+    },
+    "ssl": {
+      "options": {
+        "bevorzugt": "Preferowane – szyfrowane, jeśli serwer to obsługuje; serwer niezweryfikowany",
+        "erzwungen": "Wymagane – zawsze szyfrowane; serwer niezweryfikowany",
+        "pruefen_ca": "Weryfikuj (CA) – szyfrowane, certyfikat musi być podpisany przez CA; nazwa niesprawdzana",
+        "pruefen_voll": "Weryfikuj (CA + nazwa) – jak CA, a serwer musi być wymieniony w certyfikacie",
+        "aus": "Wyłączone – bez szyfrowania"
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "beta_modus": {
+        "name": "Tryb beta",
+        "state": {
+          "nur_label": "Tylko encje z etykietą testową",
+          "zeitfenster": "Wszystko w oknie czasowym",
+          "durchgehend": "Wszystko, w sposób ciągły"
+        }
+      }
+    }
+  },
+  "services": {
+    "quarantaene_wiederholen": {
+      "name": "Ponów dostawy z kwarantanny",
+      "description": "Ponownie wysyła dostawy odłożone z powodu błędów danych. Dostawy, które już dotarły, nie są zapisywane podwójnie.",
+      "fields": {
+        "auch_alte": {
+          "name": "Uwzględnij stare dostawy",
+          "description": "Wysyłaj także dostawy z danymi starszymi niż 8 dni. Następnie trzeba ponownie przeliczyć poziomy agregacji dla tego okresu na serwerze bazy danych (README, sekcja kwarantanna)."
+        }
+      }
+    },
+    "regel_aendern": {
+      "name": "Zmień regułę",
+      "description": "Dodaj wartości do listy reguł lub usuń je z niej (tylko administratorzy).",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko przy kilku wpisach."
+        },
+        "liste": {
+          "name": "Lista",
+          "description": "Lista reguł."
+        },
+        "aktion": {
+          "name": "Akcja",
+          "description": "hinzufuegen lub entfernen"
+        },
+        "werte": {
+          "name": "Wartości",
+          "description": "Encje, ID etykiet, ID urządzeń, ID obszarów, domeny, wzorce lub nieprawidłowe wartości."
+        }
+      }
+    },
+    "regel_setzen": {
+      "name": "Ustaw regułę",
+      "description": "Ustaw pojedynczą wartość (tylko administratorzy).",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko przy kilku wpisach."
+        },
+        "feld": {
+          "name": "Pole",
+          "description": "Która wartość."
+        },
+        "wert": {
+          "name": "Wartość",
+          "description": "Nowa wartość."
+        }
+      }
+    },
+    "regel_erklaeren": {
+      "name": "Wyjaśnij regułę",
+      "description": "Wyjaśnia dla każdej encji, czy jest zapisywana i dlaczego.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko przy kilku wpisach."
+        },
+        "entity_id": {
+          "name": "Encje",
+          "description": "Jedna lub więcej encji."
+        }
+      }
+    },
+    "profil_setzen": {
+      "name": "Ustaw profil",
+      "description": "Tworzy lub aktualizuje profil (bez id: nowy). Priorytet 1 jest najwyższy, każdy priorytet tylko raz.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko przy kilku wpisach."
+        },
+        "profil": {
+          "name": "Profil",
+          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+        }
+      }
+    },
+    "profil_loeschen": {
+      "name": "Usuń profil",
+      "description": "Usuwa profil.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko przy kilku wpisach."
+        },
+        "id": {
+          "name": "ID profilu",
+          "description": "Id profilu"
+        }
+      }
+    },
+    "profil_ziel": {
+      "name": "Profil: zmień cele",
+      "description": "Dodaj lub usuń encje albo wzorce (tylko *) w profilu.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko przy kilku wpisach."
+        },
+        "id": {
+          "name": "ID profilu",
+          "description": "Id profilu"
+        },
+        "aktion": {
+          "name": "Akcja",
+          "description": "hinzufuegen lub entfernen"
+        },
+        "werte": {
+          "name": "Cele",
+          "description": "ID encji lub wzorce"
+        }
+      }
+    },
+    "profil_pruefen": {
+      "name": "Profil: sprawdź cel",
+      "description": "Przed dodaniem: co obejmuje cel, gdzie już się znajduje, które priorytety są wolne.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko przy kilku wpisach."
+        },
+        "ziel": {
+          "name": "Cel",
+          "description": "ID encji lub wzorzec"
+        },
+        "profil_id": {
+          "name": "ID profilu",
+          "description": "Profil, do którego dodać"
+        },
+        "liste": {
+          "name": "Lista",
+          "description": "immer_senden lub nie_senden"
+        }
+      }
+    },
+    "import_vorschau": {
+      "name": "Import: podgląd",
+      "description": "Planuje import z rejestratora HA i liczy, co by przyniósł – niczego nie zapisuje.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko, gdy załadowano kilka wpisów."
+        },
+        "zeitraum": {
+          "name": "Okres",
+          "description": "von_bis, bis (wszystko do pewnego momentu), seit (od pewnego momentu do teraz) lub alles (wszystko)"
+        },
+        "von": {
+          "name": "Od",
+          "description": "Początek (dla von_bis i seit)"
+        },
+        "bis": {
+          "name": "Do",
+          "description": "Koniec (dla von_bis i bis)"
+        },
+        "filter": {
+          "name": "Filtr",
+          "description": "regeln: to, co lzs zapisuje według reguł i profili (plus wybór); alle: wszystko, co zna rejestrator; nur_auswahl: tylko wybór"
+        },
+        "auswahl": {
+          "name": "Wybór",
+          "description": "Encje lub wzorce z * (np. sensor.gas*), dodawane do reguł"
+        },
+        "ausschluss": {
+          "name": "Wykluczenie",
+          "description": "Encje lub wzorce nigdy nieimportowane"
+        },
+        "quelle": {
+          "name": "Źródło",
+          "description": "auto: stany tam, gdzie rejestrator jeszcze je ma, wcześniej statystyki długoterminowe; zustaende lub statistik: tylko to"
+        },
+        "attribute": {
+          "name": "Atrybuty",
+          "description": "Uwzględnij atrybuty (tylko dla encji z wyborem atrybutów, jak w normalnej pracy)"
+        },
+        "fehler": {
+          "name": "Encje błędów",
+          "description": "Dodaj awarie z historii jako encje błędów (tylko strefa surowa)"
+        },
+        "nie_beachten": {
+          "name": "Respektuj „nigdy nie wysyłaj”",
+          "description": "Respektuj „nigdy nie wysyłaj” i profile blokujące także dla wybranych encji"
+        }
+      }
+    },
+    "import_starten": {
+      "name": "Import: start",
+      "description": "Importuje stany i statystyki długoterminowe z rejestratora HA małymi krokami w trakcie pracy. Istniejące dane są pomijane.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko, gdy załadowano kilka wpisów."
+        },
+        "zeitraum": {
+          "name": "Okres",
+          "description": "von_bis, bis (wszystko do pewnego momentu), seit (od pewnego momentu do teraz) lub alles (wszystko)"
+        },
+        "von": {
+          "name": "Od",
+          "description": "Początek (dla von_bis i seit)"
+        },
+        "bis": {
+          "name": "Do",
+          "description": "Koniec (dla von_bis i bis)"
+        },
+        "filter": {
+          "name": "Filtr",
+          "description": "regeln: to, co lzs zapisuje według reguł i profili (plus wybór); alle: wszystko, co zna rejestrator; nur_auswahl: tylko wybór"
+        },
+        "auswahl": {
+          "name": "Wybór",
+          "description": "Encje lub wzorce z * (np. sensor.gas*), dodawane do reguł"
+        },
+        "ausschluss": {
+          "name": "Wykluczenie",
+          "description": "Encje lub wzorce nigdy nieimportowane"
+        },
+        "quelle": {
+          "name": "Źródło",
+          "description": "auto: stany tam, gdzie rejestrator jeszcze je ma, wcześniej statystyki długoterminowe; zustaende lub statistik: tylko to"
+        },
+        "attribute": {
+          "name": "Atrybuty",
+          "description": "Uwzględnij atrybuty (tylko dla encji z wyborem atrybutów, jak w normalnej pracy)"
+        },
+        "fehler": {
+          "name": "Encje błędów",
+          "description": "Dodaj awarie z historii jako encje błędów (tylko strefa surowa)"
+        },
+        "nie_beachten": {
+          "name": "Respektuj „nigdy nie wysyłaj”",
+          "description": "Respektuj „nigdy nie wysyłaj” i profile blokujące także dla wybranych encji"
+        }
+      }
+    },
+    "import_abbrechen": {
+      "name": "Import: anuluj",
+      "description": "Zatrzymuje trwający import; to, co zaimportowano, zostaje.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko, gdy załadowano kilka wpisów."
+        }
+      }
+    }
+  },
+  "issues": {
+    "schema_start": {
+      "title": "{titel}: schemat bazy danych nie pasuje – nic nie jest zapisywane",
+      "description": "Integracja nie została załadowana, ponieważ schemat **{schema}** na serwerze bazy danych nie pasuje do tej wersji.\n\n{meldung}\n\nTa wersja obsługuje wersje schematu {unterstuetzt}. Zastosuj brakujące skrypty SQL lub zaktualizuj integrację, a następnie przeładuj ją. Do tego czasu żadne wartości nie są zapisywane."
+    },
+    "schema_angehalten": {
+      "title": "{titel}: schemat bazy danych już nie pasuje – zapis wstrzymany",
+      "description": "Podczas pracy stwierdzono, że schemat **{schema}** nie pasuje już do tej wersji. Nic nie jest zapisywane do bazy danych; nowe wartości pozostają w buforze (czujnik „Puffer”).\n\n{meldung}\n\nTa wersja obsługuje wersje schematu {unterstuetzt}. Gdy schemat znów będzie pasował, zapis zostanie automatycznie wznowiony (sprawdzanie co 10 minut), a to zgłoszenie zniknie."
+    }
+  }
+}

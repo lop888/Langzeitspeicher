@@ -1,0 +1,474 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Thesaurum diuturnum constituere",
+        "description": "Conexio cum ministro datorum. Scripta SQL huius schematis iam adhibita esse debent (001–014, ordinem vide in README). Directe ad portum 5432 conecte, non per PgBouncer.",
+        "data": {
+          "host": "Minister",
+          "port": "Portus",
+          "database": "Basis datorum",
+          "schema": "Schema",
+          "username": "Usor (scriptor)",
+          "password": "Verbum arcanum",
+          "ssl": "Occultatio (SSL)",
+          "ssl_ca": "Testimonium CA (tabula PEM, tantum ad „Probare“)"
+        },
+        "data_description": {
+          "ssl": "„Praelatum“ et „Necessarium“ occultant, sed non probant, cum quo ministro coniunctus sis. Solum „Probare (CA + nomen)“ certum facit vere ministrum datorum esse.",
+          "ssl_ca": "Via ad tabulam PEM auctoritatis CA, quae testimonium ministri signavit, absoluta vel relativa ad plicam configurationis HA (e. g. lzs_ca.pem). Vacuum = testimonia radicalia systematis."
+        }
+      },
+      "reconfigure": {
+        "title": "Conexionem mutare",
+        "data": {
+          "host": "Minister",
+          "port": "Portus",
+          "username": "Usor (scriptor)",
+          "password": "Verbum arcanum",
+          "ssl": "Occultatio (SSL)",
+          "ssl_ca": "Testimonium CA (tabula PEM, tantum ad „Probare“)"
+        },
+        "data_description": {
+          "ssl": "„Praelatum“ et „Necessarium“ occultant, sed non probant, cum quo ministro coniunctus sis. Solum „Probare (CA + nomen)“ certum facit vere ministrum datorum esse.",
+          "ssl_ca": "Via ad tabulam PEM auctoritatis CA, quae testimonium ministri signavit, absoluta vel relativa ad plicam configurationis HA (e. g. lzs_ca.pem). Vacuum = testimonia radicalia systematis."
+        }
+      }
+    },
+    "error": {
+      "keine_verbindung": "Ad ministrum datorum conecti non licet (ministrum, portum, usorem et verbum arcanum inspice).",
+      "schema": "Schema deest aut versionem non sustentatam habet. Scripta SQL (001–014, vide README) in ministro datorum adhibe.",
+      "schema_name": "Nomen schematis invalidum: litterae minusculae, numeri et linea inferior tantum, e. g. lzs vel lzs_test.",
+      "port": "Portus invalidus (1–65535).",
+      "ssl_ca": "Tabula CA non inventa aut testimonium PEM non validum.",
+      "ssl_zertifikat": "Testimonium ministri reiectum: non a CA signatum, exspiratum, aut nomen ministri in testimonio non est."
+    },
+    "abort": {
+      "already_configured": "Haec conexio iam constituta est.",
+      "reconfigure_successful": "Conexio mutata."
+    }
+  },
+  "options": {
+    "error": {
+      "art_doppelt": "Ens non simul „ultimus valor“ et „media“ esse potest.",
+      "ungueltig_doppelt": "Ens vel titulus unum tantum modum valorum invalidorum tractandorum habere potest (notare, NULL aut abicere).",
+      "logbuch_db_ungueltig": "Nomen basis datorum invalidum (tantum a–z, 0–9, _).",
+      "ausnahme_ungueltig": "Exemplar invalidum: forma regio.res, litterae minusculae, numeri, _ et * tantum (e. g. sensor.gw3000a_*)."
+    },
+    "step": {
+      "init": {
+        "title": "Thesaurus diuturnus",
+        "menu_options": {
+          "einschliessen": "Includere",
+          "ausschliessen": "Excludere",
+          "ungueltig": "Valores invalidi",
+          "art": "Collectio (media / ultimus valor)",
+          "allgemein": "Generalia",
+          "notfall": "API subsidiaria",
+          "vorschau": "Praevisio",
+          "beta": "Gubernatio Beta"
+        }
+      },
+      "einschliessen": {
+        "title": "Includere",
+        "description": "Ordo: ens singulare ante titulum/instrumentum/locum ante regionem/exemplar ante praefinitum. Eodem gradu exclusio vincit.",
+        "data": {
+          "inc_entities": "Entia",
+          "inc_labels": "Tituli",
+          "inc_devices": "Instrumenta",
+          "inc_areas": "Loca",
+          "inc_domains": "Regiones (e. g. sensor)",
+          "inc_globs": "Exemplaria (e. g. sensor.*_energy)",
+          "standard": "Praefinitum omnibus sine regula congruenti"
+        }
+      },
+      "ausschliessen": {
+        "title": "Excludere",
+        "description": "Ordo: ens singulare ante titulum/instrumentum/locum ante regionem/exemplar ante praefinitum. Eodem gradu exclusio vincit.",
+        "data": {
+          "exc_entities": "Entia",
+          "exc_labels": "Tituli",
+          "exc_devices": "Instrumenta",
+          "exc_areas": "Loca",
+          "exc_domains": "Regiones (e. g. update)",
+          "exc_globs": "Exemplaria (e. g. sensor.*_rssi)"
+        }
+      },
+      "ungueltig": {
+        "title": "Valores invalidi",
+        "description": "Abicere: non scribitur. NULL: quisque valor invalidus ut lacuna. Transitum notare: solus primus valor invalidus post validum ut lacuna. Praecepta singulorum entium titulos vincunt, tituli praefinitum.",
+        "data": {
+          "ungueltige_werte": "Pro invalidis habentur",
+          "ungueltig_modus": "Praefinitum",
+          "markieren_entitaeten": "Transitum notare: entia",
+          "markieren_labels": "Transitum notare: tituli",
+          "null_entitaeten": "Ut NULL scribere: entia",
+          "null_labels": "Ut NULL scribere: tituli",
+          "verwerfen_entitaeten": "Abicere: entia",
+          "verwerfen_labels": "Abicere: tituli",
+          "fehler_ausnahmen": "Index defectuum: celare (exemplaria)"
+        },
+        "data_description": {
+          "fehler_ausnahmen": "His sensoribus nulla entia erroris scribuntur (e. g. sensor.gw3000a_*), exempli gratia quia propter intervallum interrogandi vel mittendi breviter tantum invalidi fiunt. Iam servata in indice defectuum celata manent. Tantum signum vagum *."
+        }
+      },
+      "art": {
+        "title": "Collectio",
+        "description": "Numeratores (state_class total/total_increasing) et commutatores sponte „ultimum valorem“ adhibent, cetera omnia mediam. Hic pro singulis entibus mutare licet, e. g. directionem venti.",
+        "data": {
+          "art_letzter": "Semper ultimus valor",
+          "art_mittel": "Semper media"
+        }
+      },
+      "allgemein": {
+        "title": "Generalia",
+        "data": {
+          "nur_attribute_ignorieren": "Mutationes solorum attributorum neglegere",
+          "attribute_speichern": "Attributa servare (tantum pro delectu infra, tantum si mutantur)",
+          "intervall": "Intervallum tradendi",
+          "puffer_max": "Receptaculum maximum (versus)",
+          "warteschlange_mb": "Agmen in disco HA dum basis datorum deficit (MB)",
+          "startsperre": "Mora gratiae post initium HA",
+          "fehler_entitaeten": "Entia erroris scribere",
+          "attribute_entitaeten": "Attributa his entibus",
+          "attribute_labels": "Attributa entibus his titulis",
+          "attribute_muster": "Attributa his exemplaribus (e. g. climate.*)",
+          "logbuch_aktiv": "Memoriam indicis servare (commentarius mutationum)",
+          "logbuch_db": "Basis datorum commentarii mutationum"
+        },
+        "data_description": {
+          "startsperre": "Tamdiu post Home Assistant plene incohatum valores invalidi (unknown/unavailable) tacite abiciuntur neque ut lacunae notantur. Valores validi semper scribuntur. 0 = exstinctum.",
+          "fehler_entitaeten": "Si sensor deficit (unknown, unavailable …), iuxta eum signum erroris servatur ut <entity_id>#f1g (1 unknown, 2 unavailable, 3 alius valor invalidus, 0 rursus validus). Sensor ipse purus manet. Tantum a schemate 13 (SQL 013) agit, quod hos versus crudos servat.",
+          "attribute_entitaeten": "Sine delectu nulla attributa servantur, tantum valores. Attributa in versibus crudis tantum exstant (circiter 10 dies).",
+          "logbuch_aktiv": "Mutationes indicis (unitas, device_class, state_class, genus, novum nomen, remotio, nuper additum) in basi datorum separata inscribit, numquam contracta. Basis mensurarum non tangitur.",
+          "logbuch_db": "Basis datorum separata in eodem ministro, idem schema. Tabulas semel crea per logbuch_001_einrichten.sql."
+        }
+      },
+      "notfall": {
+        "title": "API subsidiaria",
+        "description": "Pagina interrogandi in ministro datorum, quae valores etiam sine Home Assistant ostendit (SQL 880 et ministerium lzs-notfall-api). Praefinitum: clausa. Ad basim datorum huius integrationis tantum pertinet (schema {schema}).\n\nStatus in basi datorum: **{stand}**",
+        "data": {
+          "notfall_api_frei": "API subsidiariam permittere"
+        },
+        "data_description": {
+          "notfall_api_frei": "Exstinctum = clausa: pagina „interrogatio clausa“ nuntiat nec quicquam legit. Valor in basi datorum manet dum Home Assistant quiescit – ad hoc ipsum API exstat."
+        }
+      },
+      "vorschau": {
+        "title": "Praevisio",
+        "description": "Regulis colandi praesentibus **{gespeichert} ex {gesamt}** entibus servantur (entia diagnostica propria numquam).\n\n{beta}Non servata (excerptum):\n{nicht_liste}"
+      },
+      "beta": {
+        "title": "Gubernatio Beta",
+        "data": {
+          "beta_aktiv": "Scriptio activa",
+          "beta_modus": "Modus",
+          "beta_label": "Titulus probationis",
+          "beta_fenster_start": "Initium fenestrae (minutum horae)",
+          "beta_fenster_laenge": "Longitudo fenestrae"
+        }
+      }
+    }
+  },
+  "selector": {
+    "standard": {
+      "options": {
+        "alles": "Omnia servare",
+        "nichts": "Nihil servare"
+      }
+    },
+    "modus": {
+      "options": {
+        "verwerfen": "Abicere",
+        "null": "Ut NULL scribere",
+        "uebergang": "Transitum notare"
+      }
+    },
+    "beta_modus": {
+      "options": {
+        "nur_label": "Tantum entia titulo probationis",
+        "zeitfenster": "Omnia intra fenestram temporis",
+        "durchgehend": "Omnia, sine intermissione"
+      }
+    },
+    "ssl": {
+      "options": {
+        "bevorzugt": "Praelatum – occultatum si minister sustinet; minister non probatus",
+        "erzwungen": "Necessarium – semper occultatum; minister non probatus",
+        "pruefen_ca": "Probare (CA) – occultatum, testimonium a CA signatum esse debet; nomen non probatur",
+        "pruefen_voll": "Probare (CA + nomen) – ut CA, et minister in testimonio nominari debet",
+        "aus": "Exstinctum – non occultatum"
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "beta_modus": {
+        "name": "Modus Beta",
+        "state": {
+          "nur_label": "Tantum entia titulo probationis",
+          "zeitfenster": "Omnia intra fenestram temporis",
+          "durchgehend": "Omnia, sine intermissione"
+        }
+      }
+    }
+  },
+  "services": {
+    "quarantaene_wiederholen": {
+      "name": "Traditiones in quarantena iterare",
+      "description": "Traditiones propter errores datorum seorsum positas iterum mittit. Traditiones iam advectae non bis scribuntur.",
+      "fields": {
+        "auch_alte": {
+          "name": "Traditiones veteres includere",
+          "description": "Etiam traditiones cum datis antiquioribus quam 8 dierum mittere. Postea gradus collectionis illius temporis in ministro datorum denuo computandi sunt (README, sectio quarantena)."
+        }
+      }
+    },
+    "regel_aendern": {
+      "name": "Regulam mutare",
+      "description": "Valores indici regularum addere vel ex eo removere (administratoribus tantum).",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones sunt."
+        },
+        "liste": {
+          "name": "Index",
+          "description": "Index regularum."
+        },
+        "aktion": {
+          "name": "Actio",
+          "description": "hinzufuegen aut entfernen"
+        },
+        "werte": {
+          "name": "Valores",
+          "description": "Entia, ID titulorum, ID instrumentorum, ID locorum, regiones, exemplaria aut valores invalidi."
+        }
+      }
+    },
+    "regel_setzen": {
+      "name": "Regulam statuere",
+      "description": "Valorem singularem statuere (administratoribus tantum).",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones sunt."
+        },
+        "feld": {
+          "name": "Campus",
+          "description": "Quis valor."
+        },
+        "wert": {
+          "name": "Valor",
+          "description": "Valor novus."
+        }
+      }
+    },
+    "regel_erklaeren": {
+      "name": "Regulam explicare",
+      "description": "Pro singulis entibus explicat, num servetur et cur.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones sunt."
+        },
+        "entity_id": {
+          "name": "Entia",
+          "description": "Unum vel plura entia."
+        }
+      }
+    },
+    "profil_setzen": {
+      "name": "Formam statuere",
+      "description": "Formam creat vel renovat (sine id: novam). Prioritas 1 summa est, quaeque prioritas semel tantum.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones sunt."
+        },
+        "profil": {
+          "name": "Forma",
+          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+        }
+      }
+    },
+    "profil_loeschen": {
+      "name": "Formam delere",
+      "description": "Formam delet.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones sunt."
+        },
+        "id": {
+          "name": "ID formae",
+          "description": "Id formae"
+        }
+      }
+    },
+    "profil_ziel": {
+      "name": "Forma: scopos mutare",
+      "description": "Entia vel exemplaria (tantum *) formae addere vel removere.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones sunt."
+        },
+        "id": {
+          "name": "ID formae",
+          "description": "Id formae"
+        },
+        "aktion": {
+          "name": "Actio",
+          "description": "hinzufuegen aut entfernen"
+        },
+        "werte": {
+          "name": "Scopi",
+          "description": "ID entium aut exemplaria"
+        }
+      }
+    },
+    "profil_pruefen": {
+      "name": "Forma: scopum probare",
+      "description": "Ante addendum: quid scopus comprehendat, ubi iam sit, quae prioritates vacent.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones sunt."
+        },
+        "ziel": {
+          "name": "Scopus",
+          "description": "ID entis aut exemplar"
+        },
+        "profil_id": {
+          "name": "ID formae",
+          "description": "Forma cui addatur"
+        },
+        "liste": {
+          "name": "Index",
+          "description": "immer_senden aut nie_senden"
+        }
+      }
+    },
+    "import_vorschau": {
+      "name": "Importatio: praevisio",
+      "description": "Importationem ex commentario HA consilio parat et numerat quid afferat – nihil scribit.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones oneratae sunt."
+        },
+        "zeitraum": {
+          "name": "Spatium temporis",
+          "description": "von_bis, bis (omnia usque ad tempus), seit (a tempore usque ad nunc) aut alles (omnia)"
+        },
+        "von": {
+          "name": "Ab",
+          "description": "Initium (pro von_bis et seit)"
+        },
+        "bis": {
+          "name": "Ad",
+          "description": "Finis (pro von_bis et bis)"
+        },
+        "filter": {
+          "name": "Colum",
+          "description": "regeln: quod lzs secundum regulas et formas servat (plus delectus); alle: omnia quae commentarius novit; nur_auswahl: delectus tantum"
+        },
+        "auswahl": {
+          "name": "Delectus",
+          "description": "Entia aut exemplaria cum * (e. g. sensor.gas*), regulis addita"
+        },
+        "ausschluss": {
+          "name": "Exclusio",
+          "description": "Entia aut exemplaria numquam importata"
+        },
+        "quelle": {
+          "name": "Fons",
+          "description": "auto: status ubi commentarius eos adhuc habet, antea statistica diuturna; zustaende aut statistik: id solum"
+        },
+        "attribute": {
+          "name": "Attributa",
+          "description": "Attributa includere (tantum entibus cum delectu attributorum, ut in usu cotidiano)"
+        },
+        "fehler": {
+          "name": "Entia erroris",
+          "description": "Defectus ex historia ut entia erroris addere (tantum zona cruda)"
+        },
+        "nie_beachten": {
+          "name": "„Numquam mittere“ observare",
+          "description": "„Numquam mittere“ et formas impedientes etiam pro entibus delectis observare"
+        }
+      }
+    },
+    "import_starten": {
+      "name": "Importatio: incipere",
+      "description": "Status et statistica diuturna ex commentario HA parvis gradibus inter operandum importat. Data exsistentia praetereuntur.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones oneratae sunt."
+        },
+        "zeitraum": {
+          "name": "Spatium temporis",
+          "description": "von_bis, bis (omnia usque ad tempus), seit (a tempore usque ad nunc) aut alles (omnia)"
+        },
+        "von": {
+          "name": "Ab",
+          "description": "Initium (pro von_bis et seit)"
+        },
+        "bis": {
+          "name": "Ad",
+          "description": "Finis (pro von_bis et bis)"
+        },
+        "filter": {
+          "name": "Colum",
+          "description": "regeln: quod lzs secundum regulas et formas servat (plus delectus); alle: omnia quae commentarius novit; nur_auswahl: delectus tantum"
+        },
+        "auswahl": {
+          "name": "Delectus",
+          "description": "Entia aut exemplaria cum * (e. g. sensor.gas*), regulis addita"
+        },
+        "ausschluss": {
+          "name": "Exclusio",
+          "description": "Entia aut exemplaria numquam importata"
+        },
+        "quelle": {
+          "name": "Fons",
+          "description": "auto: status ubi commentarius eos adhuc habet, antea statistica diuturna; zustaende aut statistik: id solum"
+        },
+        "attribute": {
+          "name": "Attributa",
+          "description": "Attributa includere (tantum entibus cum delectu attributorum, ut in usu cotidiano)"
+        },
+        "fehler": {
+          "name": "Entia erroris",
+          "description": "Defectus ex historia ut entia erroris addere (tantum zona cruda)"
+        },
+        "nie_beachten": {
+          "name": "„Numquam mittere“ observare",
+          "description": "„Numquam mittere“ et formas impedientes etiam pro entibus delectis observare"
+        }
+      }
+    },
+    "import_abbrechen": {
+      "name": "Importatio: abrumpere",
+      "description": "Importationem currentem sistit; quod importatum est, manet.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones oneratae sunt."
+        }
+      }
+    }
+  },
+  "issues": {
+    "schema_start": {
+      "title": "{titel}: schema basis datorum non congruit – nihil servatur",
+      "description": "Integratio non onerata est, quia schema **{schema}** in ministro datorum huic versioni non congruit.\n\n{meldung}\n\nHaec versio versiones schematis {unterstuetzt} sustinet. Scripta SQL deficientia adhibe aut integrationem renova, deinde eam denuo onera. Interea nulli valores servantur."
+    },
+    "schema_angehalten": {
+      "title": "{titel}: schema basis datorum non iam congruit – scriptio intermissa",
+      "description": "Inter operandum inventum est schema **{schema}** huic versioni non iam congruere. Nihil in basim datorum scribitur; valores novi in receptaculo manent (sensor „Puffer“).\n\n{meldung}\n\nHaec versio versiones schematis {unterstuetzt} sustinet. Simul ac schema rursus congruit, scriptio sponte resumitur (singulis 10 minutis probatur) et haec quaestio evanescit."
+    }
+  }
+}

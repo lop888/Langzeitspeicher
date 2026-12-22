@@ -135,6 +135,12 @@ verworfen, Zähler zuletzt.
 - **Startbestand**: Nach dem HA-Start werden Werte nachgetragen, die sich während
   der Pause geändert haben.
 
+**Eine Entität, die der Server nicht annimmt** (ab 0.1.57): Scheitert schon das Registrieren einer Entität an ihren
+Daten, werden nur ihre Werte zurückgestellt. Der Sensor „Schreibfehler“ nennt sie im Attribut `nicht_registrierbar`,
+die Zahl der wartenden Zeilen steht in `zurueckgestellt`. Alle 10 Minuten wird es erneut versucht. Die Werte bleiben
+im Speicher (höchstens 100.000 Zeilen, Momentanwerte gehen zuerst) und in der Sicherung beim Beenden; was älter als
+8 Tage wird, wird verworfen und gemeldet.
+
 ## Warteschlange auf der Platte und Offline-Start (ab 0.1.31 / 0.1.33)
 
 - Ist der Server länger als 60 s nicht erreichbar, wird der Puffer etwa jede Minute als
@@ -182,7 +188,7 @@ Stufen ab `start_neu()`.
 
 Der **Import aus dem HA-Recorder** (ab 0.1.45 / SQL 016) hält sich an dieselbe Regel: Stunden vor
 `start_neu()` gehen über `archiv_importieren()` ins Archiv (Vorhandenes bleibt unverändert, die
-Tageswerte rechnet der Job `lzs_archiv_tag` nach), die letzten 7 Tage als Rohdaten über das normale
+Tageswerte rechnet der Job `lzs_archiv_tag` nach und komprimiert danach das Archiv, ab 0.1.55b), die letzten 7 Tage als Rohdaten über das normale
 Lieferprotokoll, der Bereich dazwischen bleibt gesperrt. Bedienung: siehe README.
 
 ## Rohdaten behalten (ab 0.1.19 / SQL 010)

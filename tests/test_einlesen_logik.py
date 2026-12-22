@@ -219,6 +219,6 @@ def test_statistik_stunde():
 
 def test_abgleich_toleranz():
     us = 1_797_451_325_404_123
-    vorhanden = {schluessel(us)}
+    vorhanden = {schluessel(us): [us]}
     assert schon_da(us + 3, vorhanden) and schon_da(us - 900, vorhanden)
     assert not schon_da(us + 5000, vorhanden)

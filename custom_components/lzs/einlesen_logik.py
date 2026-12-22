@@ -48,6 +48,7 @@ QUELLEN = (QUELLE_AUTO, QUELLE_ZUSTAENDE, QUELLE_STATISTIK)
 STUNDE = timedelta(hours=1)
 # Toleranz beim Abgleich mit schon vorhandenen Rohzeilen: Der Recorder speichert Zeitpunkte
 # als Fließkommazahl (Sekunden), lzs exakt – Abweichung höchstens wenige Mikrosekunden.
+# In Mikrosekunden; gilt als höchster Abstand (einschließlich), siehe schon_da.
 ABGLEICH_TOLERANZ_US = 1000
 
 
@@ -436,10 +437,21 @@ def statistik_stunde(zeile: dict, letzter_art: bool) -> tuple | None:
     return float(w), 1, float(w)
 
 
-def schon_da(zeit_us: int, vorhanden: set[int]) -> bool:
-    """Gibt es in lzs schon eine Zeile dieser Entität zu diesem Zeitpunkt (± Toleranz)?"""
+def schon_da(zeit_us: int, vorhanden: dict[int, list[int]]) -> bool:
+    """Gibt es in lzs schon eine Zeile dieser Entität zu diesem Zeitpunkt (± Toleranz)?
+
+    vorhanden: Zeitpunkte in Mikrosekunden, nach Millisekunden-Fach abgelegt (siehe merken). 0.1.53: Es
+    zählt der tatsächliche Abstand. Vorher reichte ein Treffer im Fach oder einem Nachbarfach – bis zu
+    1,999 ms Abstand galten als derselbe Zeitpunkt.
+    """
     k = zeit_us // ABGLEICH_TOLERANZ_US
-    return k in vorhanden or (k - 1) in vorhanden or (k + 1) in vorhanden
+    return any(abs(zeit_us - t) <= ABGLEICH_TOLERANZ_US
+               for n in (k - 1, k, k + 1) for t in vorhanden.get(n, ()))
+
+
+def merken(vorhanden: dict[int, list[int]], zeit_us: int) -> None:
+    """Einen vorhandenen Zeitpunkt für schon_da ablegen."""
+    vorhanden.setdefault(zeit_us // ABGLEICH_TOLERANZ_US, []).append(zeit_us)
 
 
 def schluessel(zeit_us: int) -> int:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, time as dtime, timedelta
+from datetime import datetime, time as dtime, timedelta, timezone
 from fnmatch import fnmatchcase
 import hashlib
 import json
@@ -278,7 +278,7 @@ _AUSNAHME_RE = re.compile(r"^[a-z_]+\.[a-z0-9_*]+$")
 
 def ausnahme_gueltig(muster: str) -> bool:
     """Muster für die Ausfall-Ausnahmen: domain.objekt, nur * als Platzhalter (wie SQL 842)."""
-    return bool(_AUSNAHME_RE.match(muster or ""))
+    return bool(_AUSNAHME_RE.fullmatch(muster or ""))
 
 
 def ausgeblendet(entity_id: str, muster: list[str] | None) -> bool:
@@ -333,8 +333,38 @@ class FehlerVerfolger:
 
 
 def text_bereinigen(text: str) -> str:
-    """Null-Zeichen entfernen: PostgreSQL lehnt sie in text und jsonb ab."""
-    return text.replace("\x00", "") if "\x00" in text else text
+    """Null-Zeichen entfernen (PostgreSQL lehnt sie in text und jsonb ab).
+
+    0.1.57: dazu einzelne Ersatzzeichen (halbe Surrogat-Paare, entstehen bei falsch dekodierten Bytes)
+    durch „?“ ersetzen. Sie lassen sich nicht als UTF-8 senden; ein Zustand damit hielt die ganze
+    Lieferung an, und HA konnte den Puffer beim Beenden nicht sichern.
+    """
+    if "\x00" in text:
+        text = text.replace("\x00", "")
+    if text.isascii():
+        return text
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = text.encode("utf-8", "replace").decode("utf-8")
+    return text
+
+
+def merkmal_text(v) -> str | None:
+    """Einheit, state_class oder device_class aus den Attributen als Text (0.1.57).
+
+    Home Assistant prüft Attribute nicht: Skripte, die REST-API oder eigene Integrationen können eine
+    Zahl, eine Liste oder Text mit Null-Zeichen setzen. Vorher ging der Wert ungeprüft an den
+    db-server – eine Einheit 5 (Zahl) hielt die ganze Lieferung an, eine Liste brach das Ereignis ab.
+    Zahlen werden zu Text, Text wird bereinigt, alles andere gilt als „nicht angegeben“.
+    """
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return text_bereinigen(v)
+    if isinstance(v, (bool, int, float)):
+        return str(v)
+    return None
 
 
 def wert_aufteilen(domain: str, state: str, bool_domains: frozenset[str]) -> tuple[float | None, str | None]:
@@ -348,7 +378,7 @@ def wert_aufteilen(domain: str, state: str, bool_domains: frozenset[str]) -> tup
     except (TypeError, ValueError):
         return None, text_bereinigen(state)
     if not math.isfinite(z):
-        return None, state
+        return None, text_bereinigen(state)
     return z, None
 
 
@@ -489,7 +519,7 @@ def wartezeit(fehler_in_folge: int, basis: float = 5.0, maximum: float = 300.0) 
 
 def schema_gueltig(name: str) -> bool:
     """Nur einfache PostgreSQL-Namen: klein, Ziffern, Unterstrich."""
-    return bool(_SCHEMA_RE.match(name or ""))
+    return bool(_SCHEMA_RE.fullmatch(name or ""))
 
 
 def host_normalisieren(host: str) -> str:
@@ -534,7 +564,7 @@ _PROFIL_ID_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 
 def ziel_gueltig(ziel: str) -> bool:
     """entity_id oder Muster domain.objekt, Platzhalter nur *."""
-    return bool(_ZIEL_RE.match(ziel or ""))
+    return bool(_ZIEL_RE.fullmatch(ziel or ""))
 
 
 def ist_muster(ziel: str) -> bool:
@@ -570,10 +600,14 @@ def _punkt_pruefen(p, wort: str) -> list[str]:
         return [f"{wort}: fehlt"]
     b = p.get("bezug")
     if b == BEZUG_UHR:
-        return [] if _UHR_RE.match(str(p.get("zeit", ""))) else [f"{wort}: Uhrzeit als HH:MM"]
+        return [] if _UHR_RE.fullmatch(str(p.get("zeit", ""))) else [f"{wort}: Uhrzeit als HH:MM"]
     if b in (BEZUG_AUFGANG, BEZUG_UNTERGANG):
+        roh = p.get("versatz", 0)
         try:
-            v = int(p.get("versatz", 0))
+            v = int(roh)
+            # 0.1.56: 1,9 wurde angenommen und beim Rechnen auf 1 gekürzt (die Karte rundet auf 2)
+            if isinstance(roh, bool) or float(roh) != v:
+                raise ValueError(roh)
         except (TypeError, ValueError):
             return [f"{wort}: Versatz in ganzen Minuten"]
         return [] if abs(v) <= VERSATZ_MAX else [f"{wort}: Versatz höchstens ±{VERSATZ_MAX} min"]
@@ -585,7 +619,7 @@ def profil_pruefen(p: dict, andere: list[dict]) -> list[str]:
     f: list[str] = []
     if not str(p.get("name") or "").strip():
         f.append("Name fehlt")
-    if not _PROFIL_ID_RE.match(str(p.get("id") or "")):
+    if not _PROFIL_ID_RE.fullmatch(str(p.get("id") or "")):
         f.append("ID ungültig")
     try:
         prio = int(p.get("prio"))
@@ -601,7 +635,10 @@ def profil_pruefen(p: dict, andere: list[dict]) -> list[str]:
     if p.get("was") not in PROFIL_WAS:
         f.append("Was: entitaet, attribute oder fehler")
     w = p.get("wann") or {}
-    if w.get("typ") == "fenster":
+    if not isinstance(w, dict):
+        # 0.1.56: "wann: immer" (Text statt Angabe mit typ) brach mit einem internen Fehler ab
+        f.append("Wann: als Angabe mit typ, z. B. {typ: immer}")
+    elif w.get("typ") == "fenster":
         f += _punkt_pruefen(w.get("beginn"), "Beginn") + _punkt_pruefen(w.get("ende"), "Ende")
     elif w.get("typ") != "immer":
         f.append("Wann: immer oder fenster")
@@ -632,25 +669,37 @@ def _zeitpunkt(p: dict, tag, tz, sonne: Callable) -> datetime | None:
 def fenster_aktiv(wann: dict | None, jetzt, sonne: Callable) -> bool:
     """Ist das Profil zum Zeitpunkt jetzt (mit Zeitzone) aktiv?
 
-    sonne(ereignis, datum) -> datetime mit Zeitzone oder None. Ein Fenster beginnt an einem
-    Tag und endet beim nächsten Erreichen des Endes (Ende vor Beginn = über Mitternacht).
+    sonne(ereignis, datum) -> datetime mit Zeitzone oder None. Zu jedem Tag gehört ein Beginn;
+    das Fenster endet beim nächsten Erreichen des Endes danach (Ende vor Beginn = über Mitternacht).
+
+    0.1.56: Mit Versatz kann der Beginn auf den Vortag fallen (Aufgang − 8 h = 22 Uhr am Abend davor)
+    oder auf den Folgetag (Untergang + 4 h = nach Mitternacht). Vorher zählten nur die Beginne von
+    gestern und heute, und als Ende galt das des Tages selbst oder des nächsten: Das Fenster „Aufgang
+    − 8 h bis 01:00“ war deshalb von 22 Uhr bis Mitternacht nicht aktiv. Jetzt alle Beginne von
+    vorgestern bis morgen, jeweils mit dem ersten Ende danach.
+
+    0.1.58: Verglichen wird in UTC. Zwei Zeiten derselben Zeitzone vergleicht Python nach der Uhr an der Wand:
+    In der doppelten Stunde am Ende der Sommerzeit begann ein Fenster „22:00 bis 02:30“ um 02:00 (Winterzeit)
+    ein zweites Mal und lief noch einmal eine halbe Stunde.
     """
     if not wann or wann.get("typ") != "fenster":
         return True
     tz = jetzt.tzinfo
     heute = jetzt.date()
-    for tag in (heute - timedelta(days=1), heute):
-        start = _zeitpunkt(wann["beginn"], tag, tz, sonne)
-        if start is None:
+    jetzt = jetzt.astimezone(timezone.utc)
+
+    def punkt(p: dict, tag) -> datetime | None:
+        t = _zeitpunkt(p, tag, tz, sonne)
+        return None if t is None else t.astimezone(timezone.utc)
+
+    for d in range(-2, 2):
+        tag = heute + timedelta(days=d)
+        start = punkt(wann["beginn"], tag)
+        if start is None or start > jetzt:
             continue
-        ende = _zeitpunkt(wann["ende"], tag, tz, sonne)
-        if ende is None:
-            continue
-        if ende <= start:
-            ende = _zeitpunkt(wann["ende"], tag + timedelta(days=1), tz, sonne)
-            if ende is None:
-                continue
-        if start <= jetzt < ende:
+        enden = [e for e in (punkt(wann["ende"], tag + timedelta(days=k)) for k in range(-1, 3))
+                 if e is not None and e > start]
+        if enden and jetzt < min(enden):
             return True
     return False
 

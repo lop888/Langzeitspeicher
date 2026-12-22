@@ -1,0 +1,474 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Langetermijnopslag instellen",
+        "description": "Verbinding met de databaseserver. De SQL-scripts voor dit schema moeten al zijn toegepast (001–014, volgorde zie README). Rechtstreeks met poort 5432 verbinden, niet via PgBouncer.",
+        "data": {
+          "host": "Server",
+          "port": "Poort",
+          "database": "Database",
+          "schema": "Schema",
+          "username": "Gebruiker (schrijver)",
+          "password": "Wachtwoord",
+          "ssl": "Versleuteling (SSL)",
+          "ssl_ca": "CA-certificaat (PEM-bestand, alleen voor ‘Controleren’)"
+        },
+        "data_description": {
+          "ssl": "‘Voorkeur’ en ‘Verplicht’ versleutelen, maar controleren niet met welke server je verbonden bent. Alleen ‘Controleren (CA + naam)’ zorgt ervoor dat het echt de databaseserver is.",
+          "ssl_ca": "Pad naar het PEM-bestand van de CA die het servercertificaat heeft ondertekend, absoluut of relatief ten opzichte van de HA-configuratiemap (bijv. lzs_ca.pem). Leeg = basiscertificaten van het systeem."
+        }
+      },
+      "reconfigure": {
+        "title": "Verbinding wijzigen",
+        "data": {
+          "host": "Server",
+          "port": "Poort",
+          "username": "Gebruiker (schrijver)",
+          "password": "Wachtwoord",
+          "ssl": "Versleuteling (SSL)",
+          "ssl_ca": "CA-certificaat (PEM-bestand, alleen voor ‘Controleren’)"
+        },
+        "data_description": {
+          "ssl": "‘Voorkeur’ en ‘Verplicht’ versleutelen, maar controleren niet met welke server je verbonden bent. Alleen ‘Controleren (CA + naam)’ zorgt ervoor dat het echt de databaseserver is.",
+          "ssl_ca": "Pad naar het PEM-bestand van de CA die het servercertificaat heeft ondertekend, absoluut of relatief ten opzichte van de HA-configuratiemap (bijv. lzs_ca.pem). Leeg = basiscertificaten van het systeem."
+        }
+      }
+    },
+    "error": {
+      "keine_verbindung": "Kan geen verbinding maken met de databaseserver (controleer server, poort, gebruiker en wachtwoord).",
+      "schema": "Schema ontbreekt of heeft een niet-ondersteunde versie. Pas de SQL-scripts (001–014, zie README) toe op de databaseserver.",
+      "schema_name": "Ongeldige schemanaam: alleen kleine letters, cijfers en underscore, bijv. lzs of lzs_test.",
+      "port": "Ongeldige poort (1–65535).",
+      "ssl_ca": "CA-bestand niet gevonden of geen geldig PEM-certificaat.",
+      "ssl_zertifikat": "Servercertificaat geweigerd: niet ondertekend door de CA, verlopen, of de servernaam staat niet in het certificaat."
+    },
+    "abort": {
+      "already_configured": "Deze verbinding is al ingesteld.",
+      "reconfigure_successful": "Verbinding gewijzigd."
+    }
+  },
+  "options": {
+    "error": {
+      "art_doppelt": "Een entiteit kan niet tegelijk ‘laatste waarde’ en ‘gemiddelde’ zijn.",
+      "ungueltig_doppelt": "Een entiteit of label kan maar één manier hebben om ongeldige waarden te behandelen (markeren, NULL of weggooien).",
+      "logbuch_db_ungueltig": "Ongeldige databasenaam (alleen a–z, 0–9, _).",
+      "ausnahme_ungueltig": "Ongeldig patroon: vorm domein.object, alleen kleine letters, cijfers, _ en * (bijv. sensor.gw3000a_*)."
+    },
+    "step": {
+      "init": {
+        "title": "Langetermijnopslag",
+        "menu_options": {
+          "einschliessen": "Opnemen",
+          "ausschliessen": "Uitsluiten",
+          "ungueltig": "Ongeldige waarden",
+          "art": "Samenvatting (gemiddelde / laatste waarde)",
+          "allgemein": "Algemeen",
+          "notfall": "Nood-API",
+          "vorschau": "Voorbeeld",
+          "beta": "Bètabesturing"
+        }
+      },
+      "einschliessen": {
+        "title": "Opnemen",
+        "description": "Voorrang: losse entiteit vóór label/apparaat/ruimte vóór domein/patroon vóór standaard. Op hetzelfde niveau wint uitsluiten.",
+        "data": {
+          "inc_entities": "Entiteiten",
+          "inc_labels": "Labels",
+          "inc_devices": "Apparaten",
+          "inc_areas": "Ruimtes",
+          "inc_domains": "Domeinen (bijv. sensor)",
+          "inc_globs": "Patronen (bijv. sensor.*_energy)",
+          "standard": "Standaard voor alles zonder passende regel"
+        }
+      },
+      "ausschliessen": {
+        "title": "Uitsluiten",
+        "description": "Voorrang: losse entiteit vóór label/apparaat/ruimte vóór domein/patroon vóór standaard. Op hetzelfde niveau wint uitsluiten.",
+        "data": {
+          "exc_entities": "Entiteiten",
+          "exc_labels": "Labels",
+          "exc_devices": "Apparaten",
+          "exc_areas": "Ruimtes",
+          "exc_domains": "Domeinen (bijv. update)",
+          "exc_globs": "Patronen (bijv. sensor.*_rssi)"
+        }
+      },
+      "ungueltig": {
+        "title": "Ongeldige waarden",
+        "description": "Weggooien: niet geschreven. NULL: elke ongeldige waarde als gat. Overgang markeren: alleen de eerste ongeldige waarde na een geldige als gat. Instellingen per entiteit gaan vóór labels, labels vóór de standaard.",
+        "data": {
+          "ungueltige_werte": "Als ongeldig behandeld",
+          "ungueltig_modus": "Standaard",
+          "markieren_entitaeten": "Overgang markeren: entiteiten",
+          "markieren_labels": "Overgang markeren: labels",
+          "null_entitaeten": "Als NULL schrijven: entiteiten",
+          "null_labels": "Als NULL schrijven: labels",
+          "verwerfen_entitaeten": "Weggooien: entiteiten",
+          "verwerfen_labels": "Weggooien: labels",
+          "fehler_ausnahmen": "Storingslijst: verbergen (patronen)"
+        },
+        "data_description": {
+          "fehler_ausnahmen": "Voor deze sensoren worden geen foutentiteiten geschreven (bijv. sensor.gw3000a_*), bijvoorbeeld omdat ze door hun opvraag- of verzendinterval maar kort ongeldig worden. Al opgeslagen exemplaren blijven verborgen in de storingslijst. Alleen jokerteken *."
+        }
+      },
+      "art": {
+        "title": "Samenvatting",
+        "description": "Tellers (state_class total/total_increasing) en schakelaars gebruiken automatisch ‘laatste waarde’, al het andere het gemiddelde. Hier per entiteit overschrijven, bijv. windrichting.",
+        "data": {
+          "art_letzter": "Altijd laatste waarde",
+          "art_mittel": "Altijd gemiddelde"
+        }
+      },
+      "allgemein": {
+        "title": "Algemeen",
+        "data": {
+          "nur_attribute_ignorieren": "Wijzigingen van alleen attributen negeren",
+          "attribute_speichern": "Attributen opslaan (alleen voor de selectie hieronder, alleen bij wijziging)",
+          "intervall": "Leveringsinterval",
+          "puffer_max": "Maximale buffer (rijen)",
+          "warteschlange_mb": "Wachtrij op de HA-schijf bij databasestoring (MB)",
+          "startsperre": "Wachttijd na het starten van HA",
+          "fehler_entitaeten": "Foutentiteiten schrijven",
+          "attribute_entitaeten": "Attributen voor deze entiteiten",
+          "attribute_labels": "Attributen voor entiteiten met deze labels",
+          "attribute_muster": "Attributen voor deze patronen (bijv. climate.*)",
+          "logbuch_aktiv": "Indexgeheugen bijhouden (wijzigingslogboek)",
+          "logbuch_db": "Database voor het wijzigingslogboek"
+        },
+        "data_description": {
+          "startsperre": "Zo lang na het volledig starten van Home Assistant worden ongeldige waarden (unknown/unavailable) stil weggegooid en niet als gat gemarkeerd. Geldige waarden worden altijd geschreven. 0 = uit.",
+          "fehler_entitaeten": "Als een sensor uitvalt (unknown, unavailable …), wordt ernaast een foutcode opgeslagen als <entity_id>#f1g (1 unknown, 2 unavailable, 3 andere ongeldige waarde, 0 weer geldig). De sensor zelf blijft schoon. Pas actief vanaf schema 13 (SQL 013), dat deze rijen ruw bewaart.",
+          "attribute_entitaeten": "Zonder selectie worden geen attributen opgeslagen, alleen waarden. Attributen bestaan alleen in ruwe rijen (ongeveer 10 dagen).",
+          "logbuch_aktiv": "Legt indexwijzigingen vast (eenheid, device_class, state_class, soort, hernoemen, verwijderen, nieuw toegevoegd) in een aparte database, nooit samengevat. De meetdatabase wordt niet aangeraakt.",
+          "logbuch_db": "Aparte database op dezelfde server, hetzelfde schema. Maak de tabellen eenmalig aan met logbuch_001_einrichten.sql."
+        }
+      },
+      "notfall": {
+        "title": "Nood-API",
+        "description": "Opvraagpagina op de databaseserver die waarden toont, ook zonder Home Assistant (SQL 880 en dienst lzs-notfall-api). Standaard: vergrendeld. Geldt alleen voor de database van deze integratie (schema {schema}).\n\nStatus in de database: **{stand}**",
+        "data": {
+          "notfall_api_frei": "Nood-API toestaan"
+        },
+        "data_description": {
+          "notfall_api_frei": "Uit = vergrendeld: de pagina meldt ‘opvraag vergrendeld’ en leest niets. De waarde blijft in de database staan terwijl Home Assistant uit is – daar is de API voor."
+        }
+      },
+      "vorschau": {
+        "title": "Voorbeeld",
+        "description": "Met de huidige filterregels worden **{gespeichert} van {gesamt}** entiteiten opgeslagen (eigen diagnose-entiteiten nooit).\n\n{beta}Niet opgeslagen (uittreksel):\n{nicht_liste}"
+      },
+      "beta": {
+        "title": "Bètabesturing",
+        "data": {
+          "beta_aktiv": "Schrijven actief",
+          "beta_modus": "Modus",
+          "beta_label": "Testlabel",
+          "beta_fenster_start": "Begin venster (minuut van het uur)",
+          "beta_fenster_laenge": "Lengte venster"
+        }
+      }
+    }
+  },
+  "selector": {
+    "standard": {
+      "options": {
+        "alles": "Alles opslaan",
+        "nichts": "Niets opslaan"
+      }
+    },
+    "modus": {
+      "options": {
+        "verwerfen": "Weggooien",
+        "null": "Als NULL schrijven",
+        "uebergang": "Overgang markeren"
+      }
+    },
+    "beta_modus": {
+      "options": {
+        "nur_label": "Alleen entiteiten met testlabel",
+        "zeitfenster": "Alles binnen het tijdvenster",
+        "durchgehend": "Alles, doorlopend"
+      }
+    },
+    "ssl": {
+      "options": {
+        "bevorzugt": "Voorkeur – versleuteld als de server het ondersteunt; server niet gecontroleerd",
+        "erzwungen": "Verplicht – altijd versleuteld; server niet gecontroleerd",
+        "pruefen_ca": "Controleren (CA) – versleuteld, certificaat moet door de CA ondertekend zijn; naam niet gecontroleerd",
+        "pruefen_voll": "Controleren (CA + naam) – zoals CA, en de server moet in het certificaat genoemd staan",
+        "aus": "Uit – onversleuteld"
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "beta_modus": {
+        "name": "Bètamodus",
+        "state": {
+          "nur_label": "Alleen entiteiten met testlabel",
+          "zeitfenster": "Alles binnen het tijdvenster",
+          "durchgehend": "Alles, doorlopend"
+        }
+      }
+    }
+  },
+  "services": {
+    "quarantaene_wiederholen": {
+      "name": "Leveringen in quarantaine opnieuw proberen",
+      "description": "Verstuurt leveringen opnieuw die vanwege gegevensfouten apart zijn gezet. Al aangekomen leveringen worden niet dubbel geschreven.",
+      "fields": {
+        "auch_alte": {
+          "name": "Oude leveringen meenemen",
+          "description": "Ook leveringen met gegevens ouder dan 8 dagen versturen. Daarna moeten de samenvattingsniveaus voor die periode op de databaseserver opnieuw worden berekend (README, sectie quarantaine)."
+        }
+      }
+    },
+    "regel_aendern": {
+      "name": "Regel wijzigen",
+      "description": "Waarden aan een regellijst toevoegen of eruit verwijderen (alleen beheerders).",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig bij meerdere items."
+        },
+        "liste": {
+          "name": "Lijst",
+          "description": "Regellijst."
+        },
+        "aktion": {
+          "name": "Actie",
+          "description": "hinzufuegen of entfernen"
+        },
+        "werte": {
+          "name": "Waarden",
+          "description": "Entiteiten, label-ID's, apparaat-ID's, ruimte-ID's, domeinen, patronen of ongeldige waarden."
+        }
+      }
+    },
+    "regel_setzen": {
+      "name": "Regel instellen",
+      "description": "Eén waarde instellen (alleen beheerders).",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig bij meerdere items."
+        },
+        "feld": {
+          "name": "Veld",
+          "description": "Welke waarde."
+        },
+        "wert": {
+          "name": "Waarde",
+          "description": "Nieuwe waarde."
+        }
+      }
+    },
+    "regel_erklaeren": {
+      "name": "Regel uitleggen",
+      "description": "Legt per entiteit uit of ze wordt opgeslagen en waarom.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig bij meerdere items."
+        },
+        "entity_id": {
+          "name": "Entiteiten",
+          "description": "Een of meer entiteiten."
+        }
+      }
+    },
+    "profil_setzen": {
+      "name": "Profiel instellen",
+      "description": "Maakt een profiel aan of werkt het bij (geen id: nieuw). Prioriteit 1 is de hoogste, elke prioriteit maar één keer.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig bij meerdere items."
+        },
+        "profil": {
+          "name": "Profiel",
+          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+        }
+      }
+    },
+    "profil_loeschen": {
+      "name": "Profiel verwijderen",
+      "description": "Verwijdert een profiel.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig bij meerdere items."
+        },
+        "id": {
+          "name": "Profiel-ID",
+          "description": "Id van het profiel"
+        }
+      }
+    },
+    "profil_ziel": {
+      "name": "Profiel: doelen wijzigen",
+      "description": "Entiteiten of patronen (alleen *) aan een profiel toevoegen of eruit verwijderen.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig bij meerdere items."
+        },
+        "id": {
+          "name": "Profiel-ID",
+          "description": "Id van het profiel"
+        },
+        "aktion": {
+          "name": "Actie",
+          "description": "hinzufuegen of entfernen"
+        },
+        "werte": {
+          "name": "Doelen",
+          "description": "Entiteit-ID's of patronen"
+        }
+      }
+    },
+    "profil_pruefen": {
+      "name": "Profiel: doel controleren",
+      "description": "Vóór het toevoegen: wat een doel omvat, waar het al staat, welke prioriteiten vrij zijn.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig bij meerdere items."
+        },
+        "ziel": {
+          "name": "Doel",
+          "description": "Entiteit-ID of patroon"
+        },
+        "profil_id": {
+          "name": "Profiel-ID",
+          "description": "Profiel om aan toe te voegen"
+        },
+        "liste": {
+          "name": "Lijst",
+          "description": "immer_senden of nie_senden"
+        }
+      }
+    },
+    "import_vorschau": {
+      "name": "Import: voorbeeld",
+      "description": "Plant een import uit de HA-recorder en telt wat die zou opleveren – schrijft niets.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig als meerdere items geladen zijn."
+        },
+        "zeitraum": {
+          "name": "Periode",
+          "description": "von_bis, bis (alles tot een tijdstip), seit (vanaf een tijdstip tot nu) of alles (alles)"
+        },
+        "von": {
+          "name": "Van",
+          "description": "Begin (voor von_bis en seit)"
+        },
+        "bis": {
+          "name": "Tot",
+          "description": "Einde (voor von_bis en bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: wat lzs volgens regels en profielen opslaat (plus selectie); alle: alles wat de recorder kent; nur_auswahl: alleen de selectie"
+        },
+        "auswahl": {
+          "name": "Selectie",
+          "description": "Entiteiten of patronen met * (bijv. sensor.gas*), aanvullend op de regels"
+        },
+        "ausschluss": {
+          "name": "Uitsluiting",
+          "description": "Entiteiten of patronen die nooit worden geïmporteerd"
+        },
+        "quelle": {
+          "name": "Bron",
+          "description": "auto: toestanden waar de recorder ze nog heeft, daarvoor langetermijnstatistieken; zustaende of statistik: alleen dat"
+        },
+        "attribute": {
+          "name": "Attributen",
+          "description": "Attributen meenemen (alleen voor entiteiten met attribuutselectie, zoals bij normaal gebruik)"
+        },
+        "fehler": {
+          "name": "Foutentiteiten",
+          "description": "Storingen uit de geschiedenis toevoegen als foutentiteiten (alleen ruwe zone)"
+        },
+        "nie_beachten": {
+          "name": "‘Nooit versturen’ respecteren",
+          "description": "‘Nooit versturen’ en blokkeerprofielen ook voor geselecteerde entiteiten respecteren"
+        }
+      }
+    },
+    "import_starten": {
+      "name": "Import: starten",
+      "description": "Importeert toestanden en langetermijnstatistieken uit de HA-recorder in kleine stappen tijdens bedrijf. Bestaande gegevens worden overgeslagen.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig als meerdere items geladen zijn."
+        },
+        "zeitraum": {
+          "name": "Periode",
+          "description": "von_bis, bis (alles tot een tijdstip), seit (vanaf een tijdstip tot nu) of alles (alles)"
+        },
+        "von": {
+          "name": "Van",
+          "description": "Begin (voor von_bis en seit)"
+        },
+        "bis": {
+          "name": "Tot",
+          "description": "Einde (voor von_bis en bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: wat lzs volgens regels en profielen opslaat (plus selectie); alle: alles wat de recorder kent; nur_auswahl: alleen de selectie"
+        },
+        "auswahl": {
+          "name": "Selectie",
+          "description": "Entiteiten of patronen met * (bijv. sensor.gas*), aanvullend op de regels"
+        },
+        "ausschluss": {
+          "name": "Uitsluiting",
+          "description": "Entiteiten of patronen die nooit worden geïmporteerd"
+        },
+        "quelle": {
+          "name": "Bron",
+          "description": "auto: toestanden waar de recorder ze nog heeft, daarvoor langetermijnstatistieken; zustaende of statistik: alleen dat"
+        },
+        "attribute": {
+          "name": "Attributen",
+          "description": "Attributen meenemen (alleen voor entiteiten met attribuutselectie, zoals bij normaal gebruik)"
+        },
+        "fehler": {
+          "name": "Foutentiteiten",
+          "description": "Storingen uit de geschiedenis toevoegen als foutentiteiten (alleen ruwe zone)"
+        },
+        "nie_beachten": {
+          "name": "‘Nooit versturen’ respecteren",
+          "description": "‘Nooit versturen’ en blokkeerprofielen ook voor geselecteerde entiteiten respecteren"
+        }
+      }
+    },
+    "import_abbrechen": {
+      "name": "Import: afbreken",
+      "description": "Stopt de lopende import; wat al geïmporteerd is, blijft.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig als meerdere items geladen zijn."
+        }
+      }
+    }
+  },
+  "issues": {
+    "schema_start": {
+      "title": "{titel}: databaseschema past niet – er wordt niets opgeslagen",
+      "description": "De integratie is niet geladen, omdat schema **{schema}** op de databaseserver niet bij deze versie past.\n\n{meldung}\n\nDeze versie ondersteunt schemaversies {unterstuetzt}. Pas de ontbrekende SQL-scripts toe of werk de integratie bij en laad haar daarna opnieuw. Tot die tijd worden geen waarden opgeslagen."
+    },
+    "schema_angehalten": {
+      "title": "{titel}: databaseschema past niet meer – schrijven gepauzeerd",
+      "description": "Tijdens bedrijf bleek dat schema **{schema}** niet meer bij deze versie past. Er wordt niets naar de database geschreven; nieuwe waarden blijven in de buffer (sensor ‘Puffer’).\n\n{meldung}\n\nDeze versie ondersteunt schemaversies {unterstuetzt}. Zodra het schema weer past, wordt het schrijven automatisch hervat (controle elke 10 minuten) en verdwijnt deze melding."
+    }
+  }
+}

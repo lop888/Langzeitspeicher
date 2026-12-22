@@ -818,9 +818,20 @@ async def test_vorschau_warnt_ohne_recorder(recorder_mock, hass: HomeAssistant, 
     reg = await db.entitaeten_registrieren([("sensor.nur_lzs", None, "mittel"), ("sensor.gefiltert", None, "mittel")])
     entry.runtime_data.schreiber._register.update(reg)
     db.messung.append((t0 + H, reg["sensor.nur_lzs"][0], 5.0, None, None))
+    inst = get_instance(hass)
+    # 0.1.52: Der Test hing davon ab, dass der Recorder die frischen Zustände noch nicht geschrieben hatte
+    # (der Filter des laufenden Recorders lässt sich nachträglich nicht tauschen). Jetzt werden sie nach dem
+    # Schreiben aus dem Recorder entfernt, und das wird nachgeprüft.
     hass.states.async_set("sensor.nur_lzs", "5")
     hass.states.async_set("sensor.gefiltert", "6")
-    inst = get_instance(hass)
+    await async_wait_recording_done(hass)
+    await hass.services.async_call("recorder", "purge_entities", {
+        "entity_id": ["sensor.nur_lzs", "sensor.gefiltert"], "keep_days": 0}, blocking=True)
+    await async_wait_recording_done(hass)
+    from custom_components.lzs.einlesen import _rec_mit_zustaenden
+    assert await inst.async_add_executor_job(
+        _rec_mit_zustaenden, hass, ["sensor.mit", "sensor.nur_lzs", "sensor.gefiltert"],
+        dt_util.utcnow() + H) == {"sensor.mit"}
     with patch.object(inst, "entity_filter", lambda e: e != "sensor.gefiltert"):
         v = await hass.services.async_call(
             DOMAIN, "import_vorschau",
@@ -828,7 +839,32 @@ async def test_vorschau_warnt_ohne_recorder(recorder_mock, hass: HomeAssistant, 
              "auswahl": ["sensor.mit", "sensor.nur_lzs", "sensor.gefiltert"]},
             blocking=True, return_response=True)
     assert v["ohne_recorder_liste"] == ["sensor.gefiltert", "sensor.nur_lzs"] and v["ohne_recorder"] == 2
-    texte = [h for h in v["hinweise"] if "zeichnet der Recorder nicht auf" in h]
+    # einer steht im Filter, beim anderen ist nur belegt, dass der Recorder nichts hat: vorsichtiger Text
+    assert not [h for h in v["hinweise"] if "zeichnet der Recorder nicht auf" in h]
+    texte = [h for h in v["hinweise"] if "ohne Zustand im Recorder" in h]
     assert len(texte) == 1 and texte[0].startswith("2 Entität")
     gesperrt = next(z for z in v["zonen"] if z["art"] == "gesperrt")
     assert "gelöscht –" not in gesperrt["grund"] and "älter als 7 Tage" in gesperrt["grund"]
+
+
+async def test_vorschau_unveraenderter_sensor_ist_kein_recorder_ausschluss(
+        recorder_mock, hass: HomeAssistant, db: ImportDB) -> None:
+    """0.1.52: Der Recorder schreibt nur Änderungen. Ein Sensor, der seit vor dem Zeitraum unverändert steht,
+    hat im Zeitraum keine Zeile – aufgezeichnet wird er trotzdem, es gab nur nichts zu schreiben.
+    Vorher meldete die Vorschau ihn als „zeichnet der Recorder nicht auf“."""
+    t0 = _basis()
+    _setze(hass, "sensor.ruhig", "7", t0 - 72 * H)     # steht seit drei Tagen unverändert
+    _setze(hass, "sensor.rege", "1", t0 - 72 * H)
+    _setze(hass, "sensor.rege", "2", t0 + H)
+    await async_wait_recording_done(hass)
+    entry = await _einrichten(hass, db)
+    await entry.runtime_data.schreiber.leeren()
+    for eid in ("sensor.ruhig", "sensor.rege"):
+        db.messung.append((t0 + 2 * H, db.nr(eid), 9.0, None, None))   # lzs hat Werte im Zeitraum
+    v = await hass.services.async_call(
+        DOMAIN, "import_vorschau",
+        {"zeitraum": "von_bis", "von": t0, "bis": t0 + 6 * H, "filter": "nur_auswahl",
+         "auswahl": ["sensor.ruhig", "sensor.rege"]},
+        blocking=True, return_response=True)
+    assert v["ohne_recorder_liste"] == [] and v["ohne_recorder"] == 0, v["hinweise"]
+    assert not [h for h in v["hinweise"] if "Recorder" in h and "Entität" in h], v["hinweise"]

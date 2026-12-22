@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from custom_components.lzs.logik import (
     fenster_aktiv, profil_entscheiden, profil_hinweise, profil_id_aus_name, profil_kurztext,
     profil_pruefen, profile_laden, ziel_deckt, ziel_gueltig, ziel_pruefen,
@@ -134,3 +136,28 @@ def test_kurztext() -> None:
     assert profil_kurztext(P(wann=NACHT)) == "Sperre · Fehler · Sonnenuntergang −30 min bis Sonnenaufgang +60 min"
     assert profil_kurztext(P(mindestdauer=10)) == "Sperre · Fehler · immer · erst ab 10 s"
     assert profil_kurztext(P(art="freigabe", was="attribute")) == "Freigabe · Attribute · immer"
+
+
+# ------------------------------------------------------------- 0.1.58
+
+def test_fenster_in_der_doppelten_stunde_nur_einmal() -> None:
+    """25.10.2026, 03:00 Sommerzeit -> 02:00 Winterzeit: 22:00 bis 02:30 endet beim ersten 02:30."""
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    berlin = ZoneInfo("Europe/Berlin")
+    wann = {"typ": "fenster", "beginn": {"bezug": "uhr", "zeit": "22:00"}, "ende": {"bezug": "uhr", "zeit": "02:30"}}
+    start = datetime(2026, 10, 24, 18, 0, tzinfo=timezone.utc)
+    aktiv = [start + timedelta(minutes=5 * i) for i in range(160)
+             if fenster_aktiv(wann, (start + timedelta(minutes=5 * i)).astimezone(berlin), lambda *_a: None)]
+    assert aktiv[0] == datetime(2026, 10, 24, 20, 0, tzinfo=timezone.utc)
+    assert aktiv[-1] == datetime(2026, 10, 25, 0, 25, tzinfo=timezone.utc)
+    assert len(aktiv) == 54     # am Stück, keine zweite Runde
+
+
+@pytest.mark.parametrize("text", ["sensor.a\n", "sensor.*\n"])
+def test_zeilenumbruch_am_ende_ist_ungueltig(text: str) -> None:
+    from custom_components.lzs.logik import ausnahme_gueltig, schema_gueltig, ziel_gueltig
+
+    assert not ziel_gueltig(text) and not ausnahme_gueltig(text)
+    assert not schema_gueltig("lzs\n") and schema_gueltig("lzs")

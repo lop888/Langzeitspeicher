@@ -64,6 +64,7 @@
           "ungueltig": "Invalid values",
           "art": "Aggregation (mean / last value)",
           "allgemein": "General",
+          "notfall": "Emergency API",
           "vorschau": "Preview",
           "beta": "Beta control"
         }
@@ -141,6 +142,16 @@
           "attribute_entitaeten": "Without a selection no attributes are stored, only values. Attributes exist on raw rows only (about 10 days).",
           "logbuch_aktiv": "Records index changes (unit, device_class, state_class, kind, rename, removal, newly added) in a separate database, never downsampled. The measurement database is not touched.",
           "logbuch_db": "Separate database on the same server, same schema. Create the tables once with logbuch_001_einrichten.sql."
+        }
+      },
+      "notfall": {
+        "title": "Emergency API",
+        "description": "Query page on the db server that shows values even without Home Assistant (SQL 880 and service lzs-notfall-api). Default: locked. Applies only to this integration's database (schema {schema}).\n\nState in the database: **{stand}**",
+        "data": {
+          "notfall_api_frei": "Allow the emergency API"
+        },
+        "data_description": {
+          "notfall_api_frei": "Off = locked: the page reports “query locked” and reads nothing. The value stays in the database while Home Assistant is off – that is what the API is for."
         }
       },
       "vorschau": {

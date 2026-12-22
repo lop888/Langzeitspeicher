@@ -58,6 +58,7 @@
           "ungueltig": "Ungültige Werte",
           "art": "Art (Mittelwert / letzter Wert)",
           "allgemein": "Allgemein",
+          "notfall": "Notfall-API",
           "vorschau": "Vorschau",
           "beta": "Beta-Steuerung"
         }
@@ -135,6 +136,16 @@
           "attribute_entitaeten": "Ohne Auswahl werden keine Attribute gespeichert, nur die Werte. Sinnvoll für Einstellungen ohne eigenen Sensor (Thermostat-Sollwert, Rollladenposition). Attribute gibt es nur an den Rohdaten, also etwa 10 Tage.",
           "logbuch_aktiv": "Hält Änderungen am Index fest (Einheit, device_class, state_class, Art, Umbenennen, Entfernen, neu aufgenommen) – in einer eigenen Datenbank, nie verdichtet. Die Messdaten-DB bleibt unberührt.",
           "logbuch_db": "Eigene Datenbank auf demselben Server, Schema wie oben. Tabellen einmalig mit logbuch_001_einrichten.sql anlegen."
+        }
+      },
+      "notfall": {
+        "title": "Notfall-API",
+        "description": "Abfrage-Seite am db-server, die Werte auch ohne Home Assistant zeigt (SQL 880 und Dienst lzs-notfall-api). Standard: gesperrt. Gilt nur für die Datenbank dieser Integration (Schema {schema}).\n\nStand in der Datenbank: **{stand}**",
+        "data": {
+          "notfall_api_frei": "Notfall-API freigeben"
+        },
+        "data_description": {
+          "notfall_api_frei": "Aus = gesperrt: Die Seite meldet „Abfrage gesperrt“ und liest nichts. Der Wert bleibt in der Datenbank stehen, auch wenn Home Assistant aus ist – genau dafür ist die API da."
         }
       },
       "vorschau": {

@@ -111,7 +111,10 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         wert=lambda s: s.stats["schreibfehler"],
         attribute=lambda s: {"letzter_fehler": s.stats["letzter_fehler"],
-                             "einheit_abweichend": s.stats["einheit_abweichend"]},
+                             "einheit_abweichend": s.stats["einheit_abweichend"],
+                             # 0.1.57: Entitäten, die der db-server nicht registriert (Werte zurückgestellt)
+                             "nicht_registrierbar": s.stats["nicht_registrierbar"],
+                             "zurueckgestellt": s.stats["zurueckgestellt"]},
     ),
     LzsSensorBeschreibung(
         key="zeilen_gesamt", name="Geschriebene Zeilen", native_unit_of_measurement="Zeilen",
@@ -132,6 +135,7 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
             "ausfall_nach_startsperre": s.stats["ausfall_nach_startsperre"],
             "fehler_nachgetragen": s.stats["fehler_nachgetragen"],
             "fehler_ausnahmen_db": s.stats["fehler_ausnahmen_db"],
+            "notfall_api": s.stats.get("notfall_api"),
         },
     ),
     LzsSensorBeschreibung(

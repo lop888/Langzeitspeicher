@@ -5,7 +5,7 @@ Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
 und räumt selbst auf, die Integration filtert, puffert und liefert. Alles wird über die
 HA-Oberfläche eingestellt.
 
-> **Status: Vorabversion (0.1.x, aktuell 0.1.51).** Seit Ende 2026 im täglichen Einsatz mit rund
+> **Status: Vorabversion (0.1.x, aktuell 0.1.58).** Seit Ende 2026 im täglichen Einsatz mit rund
 > 2.000 Entitäten und ~1,5 Mio. Zeilen am Tag. Schnittstellen und Skripte können sich
 > noch ändern. Vor dem Einsatz bitte [Einrichtung](#einrichtung) ganz lesen.
 
@@ -56,6 +56,8 @@ Ausführliches zu Speicherstufen, Fehlerverhalten und Altdaten: [docs/BETRIEB.md
 - **Import aus dem HA-Recorder** (ab 0.1.45): holt nach, was der Recorder hat und der
   Langzeitspeicher nicht – die Zeit vor der Einrichtung, einen eigenen Ausfall oder Entitäten, die
   erst später in die Regeln kamen. Mit Vorschau, im Hintergrund, nichts doppelt.
+- Optional eine **Notfall-API** (ab 0.1.54): kleine Webseite auf dem DB-Server, die Werte und Verläufe
+  zeigt, wenn Home Assistant nicht läuft. Gesperrt, bis man sie in HA freigibt.
 
 **Liefern**
 - Gebündelt per `COPY` mit Lieferungs-UUID und fünf Kontrollsummen: Entweder kommt eine
@@ -71,6 +73,8 @@ Ausführliches zu Speicherstufen, Fehlerverhalten und Altdaten: [docs/BETRIEB.md
   sie über die Entitätsnamen neu zugeordnet statt unter einer fremden Entität zu landen.
 - **TLS** wahlweise mit Prüfung des Servers gegen eine eigene CA (`pruefen_ca` / `pruefen_voll`),
   TLS-Ampel als Sensor; `server/pg_tls.sh` rollt die Serverzertifikate auf dem DB-Server automatisch.
+- **Ein fehlerhafter Sensor hält die anderen nicht auf** (ab 0.1.57): Nimmt der Server eine einzelne
+  Entität nicht an, werden nur ihre Werte zurückgestellt, alles andere läuft weiter.
 - **Schema-Prüfung** beim Start und alle 10 Minuten: passt Integration und SQL-Stand nicht
   zusammen, wird nicht geschrieben (Werte bleiben im Puffer) und eine Reparatur-Meldung erscheint.
 
@@ -111,12 +115,13 @@ custom_components/lzs/    die Integration
 sql/                      Skripte für den Server (001–018 in Reihenfolge, Rest Werkzeuge)
 tests/                    pytest (mit und ohne PostgreSQL)
 tools/build_beta.py       baut einen parallelen Beta-Kanal (Domain lzs_beta) aus demselben Code
+server/notfall_api/       Notfall-API (optional): Dienst, Einrichtung, Anleitung
 docs/BETRIEB.md           Speicherstufen, Fehlerverhalten, Altdaten im Detail
 ```
 
 ## Voraussetzungen
 
-- Home Assistant (getestet mit 2026.2)
+- Home Assistant (getestet mit 2026.2 und 2026.12)
 - PostgreSQL mit **TimescaleDB ≥ 2.13** (im Einsatz: PostgreSQL 17, TimescaleDB 2.32)
 - Netzwerkzugang von HA zum Server auf Port 5432 – **direkt, nicht über PgBouncer**
   (die Lieferung nutzt eine temporäre Tabelle je Verbindung)
@@ -148,11 +153,15 @@ z. B.:
 host  homeassistant  lzs_writer  192.168.1.0/24  scram-sha-256
 ```
 
-Wer `018` schon mit 0.1.50 eingespielt hat, spielt es mit 0.1.51 noch einmal ein (drei Korrekturen, die
-Schema-Version bleibt 18, festgehaltene Ausfälle bleiben erhalten). Die letzte Zeile der Ausgabe lautet dann
-`3 von 3 Funktionen auf dem Stand 0.1.51`.
+**Wer von 0.1.51 oder älter kommt,** spielt nach der Integration `016` und `018` noch einmal ein (die
+Schema-Version bleibt 18, Messdaten und festgehaltene Ausfälle bleiben erhalten). `018` macht `werte()` auf
+großen Datenbanken deutlich schneller (gemessen: 0,3 s statt 21–46 s), `016` komprimiert das Archiv nach einem
+Import und verhindert, dass sich Import und Job gegenseitig abbrechen. Die Ausgabe nennt
+`2 von 2 Funktionen auf dem Stand 0.1.54b` (018) und `archiv_importieren auf dem Stand 0.1.57` (016).
+Kontrolle danach mit `997_abgleich_skripte.sql`.
 
 Optional (empfohlen): Ausfall-Liste und Board-Funktionen `842`–`845`, Job-Wächter `860`.
+Notfall-API: `880` und `server/notfall_api` (siehe [Notfall-API](#notfall-api-ab-0154)).
 Index-Gedächtnis (optional, eigene DB): `logbuch_001_einrichten.sql`, danach
 `logbuch_002_ereignis_id.sql` (doppelsicheres Schreiben ab 0.1.40).
 Verschlüsselte Verbindung mit eigener CA und rollenden Zertifikaten: siehe
@@ -330,6 +339,21 @@ Startsperre bei jedem früheren HA-Start, Mindestdauer und Ausnahmen der Fehler-
 in kleinen Häppchen (der Betrieb hat Vorrang), wartet bei einem Ausfall des Servers und setzt nach
 einem HA-Neustart an seinem Stand fort.
 
+### Notfall-API (ab 0.1.54)
+
+Eine Seite auf dem DB-Server, die direkt aus dem Langzeitspeicher liest – für die Zeit, in der Home
+Assistant nicht läuft: Entität suchen, aktueller Wert, auf Knopfdruck der Verlauf (Stunde bis Jahr oder
+von–bis). Lücken bleiben Lücken.
+
+- **Standard: gesperrt.** Freigeben unter *Konfigurieren → Notfall-API*. Die Sperre steht in der Datenbank
+  und wird dort vor jeder Abfrage geprüft; fehlt sie, gilt gesperrt. Beim Beenden von HA bleibt sie, wie sie ist.
+- Eigene Rolle ohne Passwort (nur lokaler Socket), nur lesend, ohne Zugriff auf das lzs-Schema. HTTPS mit
+  der eigenen CA, erreichbar nur aus den Netzen unter `erlaubt`. Ohne Aufruf keine Last.
+- Wer die Seite im erlaubten Netz öffnet, sieht nach der Freigabe alle gespeicherten Werte – eine Anmeldung
+  gibt es nicht.
+- Einrichten: SQL `880`, dann `server/notfall_api/einrichten.sh`. Anleitung:
+  [server/notfall_api/LIESMICH.txt](server/notfall_api/LIESMICH.txt).
+
 ## Sensoren
 
 Alle unter dem Gerät „Langzeitspeicher (<schema>)“:
@@ -439,6 +463,8 @@ Details: [docs/BETRIEB.md](docs/BETRIEB.md).
 | `997_abgleich_skripte.sql` | stimmen die Funktionen auf dem Server mit den Skripten überein? (nur lesen) |
 | `995_pruefung_roh_behalten.sql` | Nachweis, dass behaltene Rohdaten vollständig sind |
 | `842`–`845` | Ausfall-Liste mit Ausnahmen, Board-Funktion `fehler_board()` (alle 5 min vorausgerechnet) |
+| `846_archiv_groessen.sql` | Größen des Archivs einzeln in `groessen_mb()`. Setzt diese Board-Funktion (Skript 840) voraus, die hier nicht enthalten ist |
+| `880_notfall_api.sql`, `server/notfall_api/` | Notfall-API: Sperre, Abfrage-Funktionen und Webseite für die Zeit ohne Home Assistant |
 | `851_ausfall_schliessen.sql` | offene Ausfälle genannter Entitäten von Hand schließen, die es in HA nicht mehr gibt (Altfälle von vor 0.1.47; fügt je Name höchstens eine Zeile hinzu) |
 | `860_job_waechter.sql` | `job_waechter()`: fehlgeschlagene, überfällige, hängende Timescale-Jobs einer DB |
 | `870_restore_test.sh` | Backup-Probe: letzten `pg_dump` in eine Wegwerf-DB, Stichproben vergleichen, wöchentlich per Cron |
@@ -466,7 +492,8 @@ Voraussetzungen (echter HA-Stopp, eigener PostgreSQL-Cluster) liegen in `tests_e
 Die DB-Tests legen eigene Schemas an und löschen sie wieder – **nie gegen einen produktiven
 Server laufen lassen**. TimescaleDB-Funktionen werden lokal nachgebildet; das Echte prüft
 der Selbsttest `980` auf dem Server. Hat der Wegwerf-Cluster TimescaleDB, laufen zusätzlich die
-Tests zu `016`, `017`, `018` und `800` gegen das Echte (sonst werden sie übersprungen).
+Tests zu `016`, `017`, `018` und `800` sowie die Tempo-Tests (`test_tempo_pg.py`, 2,5 Mio. Rohzeilen) gegen das
+Echte (sonst werden sie übersprungen).
 
 Die Server-Funktionen selbst (Verdichten, Zeitmittel, Aufräumen, `werte()`, Ausfall-Liste, Archiv) prüft ein
 Zufallstest in `tests_extern/zufall/`: Ein eigener Cluster läuft mit gestellter Uhr durch simulierte Wochen, und
@@ -478,13 +505,20 @@ testweise zurückgenommen, der Test muss dann fehlschlagen).
 
 Beta-Kanal: `python tools/build_beta.py` baut `dist/custom_components/lzs_beta` – gleicher
 Code, eigene Domain, Standard-Schema `lzs_test`, dazu Steuer-Entitäten. So laufen stabile
-Version und Beta parallel in derselben HA-Instanz.
+Version und Beta parallel in derselben HA-Instanz. Ist „Beta aktiv“ aus, zeichnet der Eintrag nichts auf und
+lässt ab 0.1.58 auch alles in Ruhe, was für das ganze Schema gilt (Notfall-Sperre, Ausnahmen, offene Ausfälle,
+Lebenszeichen, Index-Gedächtnis). So kann eine zweite HA-Instanz am selben Schema hängen, ohne zu stören.
 
 ## Bekannte Grenzen
 
 - Stufen und Jobs sind nur auf echter TimescaleDB prüfbar (`980`).
 - Bei einem harten Absturz von HA gehen die Werte der letzten Sekunden im Speicher verloren
-  (beim normalen Beenden nicht).
+  (beim normalen Beenden nicht) – ebenso zurückgestellte Werte einer Entität, die der Server nicht annimmt.
+- Paketdateien der Warteschlange werden ab 0.1.57 streng gelesen: Hat eine Zeile nicht die Form, in der die
+  Integration sie schreibt (z. B. nach einem Eingriff von Hand), bleibt die ganze Datei liegen und wird als
+  unlesbar gemeldet. Gelöscht wird nichts.
+- „Letzter Wert“ über `ltss_kompat` ohne Zeitgrenze (`ORDER BY time DESC LIMIT 1`) liest alle nicht komprimierten
+  Rohzeilen und ist langsam. Dafür `aktuell` nehmen oder eine Zeitgrenze mitgeben.
 - Im Lücken-Modus „verwerfen“ kennt die DB keine Ausfälle; `werte()` meldet dann
   `unveraendert`, wo eigentlich ein Ausfall war. Wo Ausfälle zählen: Modus „NULL“ oder „markieren“.
 - Während eines Offline-Starts entstehen keine Fehler-Entitäten (die Schema-Version ist noch unbekannt).
@@ -531,7 +565,8 @@ Version und Beta parallel in derselben HA-Instanz.
 - Lieferungen, die noch mit einer Version vor 0.1.42 gesichert wurden, kennen die Bedeutung ihrer
   Nummern nicht: Nach einem DB-Wechsel kommen sie gesperrt in die Quarantäne (ab 0.1.43) und müssen
   von Hand geklärt werden – besser vor dem Wechsel alles ausliefern lassen.
-- Oberfläche und Doku sind deutsch; englische Übersetzungen der Oberfläche sind vorhanden.
+- Die Doku ist deutsch. Die Oberfläche gibt es auf Deutsch, Englisch, Französisch, Spanisch, Italienisch,
+  Niederländisch, Polnisch und Hebräisch (Latein liegt bei, Home Assistant bietet es aber nicht zur Auswahl an).
 
 ## Entstehung
 
@@ -563,10 +598,13 @@ entity states in **PostgreSQL + TimescaleDB** on a separate server.
   15 diagnostic sensors.
 - Import from the HA recorder (since 0.1.45): backfills what the recorder has and lzs lacks, with a
   preview, in the background, without duplicates.
+- Optional emergency web page on the database server (since 0.1.54): look up values and history while Home
+  Assistant is down. Locked until you enable it in the integration options.
 
 Setup: run `sql/001`–`018` with `-v schema=<name>` (see above), add `custom_components/lzs`
 (HACS custom repository or manually), then add the integration *Langzeitspeicher* in the UI.
-The UI is translated to English; documentation and SQL comments are German.
+Upgrading from 0.1.51 or older: update the integration, then run `016` and `018` again.
+The UI is available in English and seven other languages; documentation and SQL comments are German.
 
 Written together with Claude (Anthropic's AI assistant); requirements, decisions and real-world
 testing by the author. Use at your own risk and keep backups.
