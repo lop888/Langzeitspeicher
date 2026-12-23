@@ -28,6 +28,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.lzs.const import DEFAULT_OPTIONS, DOMAIN
 from custom_components.lzs.db import LieferFehler, Lieferung
+from schreiber_teile import im_schreiber
 
 DATEN = {
     "host": "db", "port": 5432, "database": "homeassistant",
@@ -318,15 +319,17 @@ async def test_attribut_bei_pufferueberlauf_nicht_verloren(hass: HomeAssistant, 
     hass.states.async_set("sensor.c", "1")  # verdrängt sensor.a (älteste)
     await hass.async_block_till_done()
     s = entry.runtime_data.schreiber
-    assert s.stats["verworfen_puffer"] == 1
+    # 0.1.61: aus dem Puffer verdrängt, aber als letzter Stand von sensor.a aufgehoben – nichts verloren
+    assert [z.entity_id for z in s.puffer] == ["sensor.b", "sensor.c"] and list(s._verworfen_stand) == ["sensor.a"]
+    assert s.stats["verworfen_puffer"] == 0
     db.ausfall = False
     await _liefern(hass, entry)
     # Wieder derselbe Attributsatz: muss jetzt mitgesendet werden
     hass.states.async_set("sensor.a", "2", {"farbe": "rot"})
     await hass.async_block_till_done()
     await _liefern(hass, entry)
-    assert db.werte("sensor.a") == [(2.0, None)]
-    assert db.attr_ids("sensor.a")[0] is not None
+    assert db.werte("sensor.a") == [(1.0, None), (2.0, None)]
+    assert None not in db.attr_ids("sensor.a")
 
 
 async def test_attribut_wandert_auf_naechste_zeile(hass: HomeAssistant, db: FalscheDB) -> None:
@@ -336,10 +339,12 @@ async def test_attribut_wandert_auf_naechste_zeile(hass: HomeAssistant, db: Fals
     hass.states.async_set("sensor.a", "2", {"farbe": "rot"})  # gleicher Satz, ohne Attribute gepuffert
     hass.states.async_set("sensor.b", "1")  # verdrängt die erste Zeile von sensor.a
     await hass.async_block_till_done()
+    assert [z.attr_json is not None for z in entry.runtime_data.schreiber.puffer] == [True, False]
     db.ausfall = False
     await _liefern(hass, entry)
-    assert db.werte("sensor.a") == [(2.0, None)]
-    assert db.attr_ids("sensor.a") == [1]  # Satz ist auf die verbleibende Zeile gewandert
+    # Satz ist auf die verbleibende Zeile gewandert; 0.1.61: die verdrängte geht als letzter Stand noch mit
+    assert sorted(db.werte("sensor.a")) == [(1.0, None), (2.0, None)]
+    assert db.attr_ids("sensor.a") == [1, 1]
 
 
 async def test_attribut_bei_db_ausfall(hass: HomeAssistant, db: FalscheDB) -> None:
@@ -385,7 +390,7 @@ async def test_label_regel_wirkt_ohne_neustart(hass: HomeAssistant, db: FalscheD
 async def test_eigene_entitaeten_nie_auch_mit_beta_label(hass: HomeAssistant, db: FalscheDB) -> None:
     """Audit 4: Test-Label an einer eigenen Diagnose-Entität darf keine Rückkopplung erzeugen."""
     label = _label(hass, "ltss_test")
-    with patch("custom_components.lzs.schreiber.BETA", True):
+    with im_schreiber("BETA", True):
         entry = await _einrichten(hass, db, beta_aktiv=True, beta_modus="nur_label", beta_label=label)
         reg = er.async_get(hass)
         eigene = [e.entity_id for e in er.async_entries_for_config_entry(reg, entry.entry_id)]
@@ -406,7 +411,7 @@ async def test_eigene_entitaeten_nie_auch_mit_beta_label(hass: HomeAssistant, db
 
 
 async def test_unbekannter_beta_modus_schreibt_nichts(hass: HomeAssistant, db: FalscheDB) -> None:
-    with patch("custom_components.lzs.schreiber.BETA", True):
+    with im_schreiber("BETA", True):
         entry = await _einrichten(hass, db, beta_aktiv=True, beta_modus="kaputt")
         hass.states.async_set("sensor.a", "1")
         await hass.async_block_till_done()
@@ -416,7 +421,7 @@ async def test_unbekannter_beta_modus_schreibt_nichts(hass: HomeAssistant, db: F
 
 async def test_zeitfenster_wechsel_waehrend_ausfall(hass: HomeAssistant, db: FalscheDB) -> None:
     """Audit 10: keine verspätete Lücke, wenn der Ausfall in eine Pause fiel."""
-    with patch("custom_components.lzs.schreiber.BETA", True):
+    with im_schreiber("BETA", True):
         entry = await _einrichten(hass, db, beta_aktiv=True, beta_modus="zeitfenster",
                                   beta_fenster_start=0, beta_fenster_laenge=60,
                                   ungueltig_modus="uebergang")
@@ -634,11 +639,14 @@ async def test_puffergrenze_zaehler_vor_schalter(hass: HomeAssistant, db: Falsch
     hass.states.async_set("switch.licht", "on")
     hass.states.async_set("sensor.leistung", "1")
     await hass.async_block_till_done()
+    s = entry.runtime_data.schreiber
+    # verdrängt, obwohl Art 'letzter'; 0.1.61: der letzte Stand des Schalters kommt trotzdem noch an
+    assert [z.entity_id for z in s.puffer] == ["sensor.zaehler", "sensor.leistung"]
     db.ausfall = False
     await _liefern(hass, entry)
     assert db.werte("sensor.zaehler") == [(10.0, None)]
-    assert "switch.licht" not in db.register  # verworfen, obwohl Art 'letzter'
     assert db.werte("sensor.leistung") == [(1.0, None)]
+    assert db.werte("switch.licht") == [(1.0, None)]
 
 
 async def test_null_markierung_hat_vorrang_im_puffer(hass: HomeAssistant, db: FalscheDB) -> None:
@@ -1328,9 +1336,10 @@ async def test_attribut_rettung_mehrere_saetze_neuester_gewinnt(hass: HomeAssist
     s._puffer_begrenzen()
     assert len(s.puffer) == 1 and s.puffer[0].wert_num == 4.0
     assert '"C"' in s.puffer[0].attr_json
+    assert s.stats["verworfen_puffer"] == 2   # 1 und 2; die 3 ist der letzte verdrängte Stand (0.1.61)
     db.ausfall = False
     await _liefern(hass, entry)
-    assert db.werte("sensor.a") == [(4.0, None)]
+    assert sorted(db.werte("sensor.a")) == [(3.0, None), (4.0, None)]
 
 
 async def test_attribut_rettung_zwischenzeile_bekommt_aelteren_satz(hass: HomeAssistant, db: FalscheDB) -> None:

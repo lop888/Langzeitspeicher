@@ -1,6 +1,7 @@
 {
   "domain": "lzs",
   "name": "Langzeitspeicher",
+  "after_dependencies": ["recorder"],
   "codeowners": ["@lop888"],
   "config_flow": true,
   "dependencies": [],
@@ -11,5 +12,5 @@
   "requirements": [
     "asyncpg>=0.31.0"
   ],
-  "version": "0.1.58"
+  "version": "0.1.61"
 }

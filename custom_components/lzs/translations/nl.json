@@ -137,8 +137,9 @@
           "logbuch_db": "Database voor het wijzigingslogboek"
         },
         "data_description": {
+          "warteschlange_mb": "100 MB is genoeg voor ongeveer 800.000 waarden, ruim elf uur bij 20 waarden per seconde. Is de wachtrij vol, dan blijft van de oudste momentwaarden eerst nog maar één per minuut over; is dat niet genoeg, dan gaan ze verloren en verschijnen ze als gat. Meterstanden en uitval blijven altijd behouden. Zolang de database weg is, neemt de wachtrij daarnaast ongeveer het dubbele aan werkgeheugen van Home Assistant in.",
           "startsperre": "Zo lang na het volledig starten van Home Assistant worden ongeldige waarden (unknown/unavailable) stil weggegooid en niet als gat gemarkeerd. Geldige waarden worden altijd geschreven. 0 = uit.",
-          "fehler_entitaeten": "Als een sensor uitvalt (unknown, unavailable …), wordt ernaast een foutcode opgeslagen als <entity_id>#f1g (1 unknown, 2 unavailable, 3 andere ongeldige waarde, 0 weer geldig). De sensor zelf blijft schoon. Pas actief vanaf schema 13 (SQL 013), dat deze rijen ruw bewaart.",
+          "fehler_entitaeten": "Als een sensor uitvalt (unknown, unavailable …), wordt ernaast een foutcode opgeslagen als sensor.xyz#f1g (1 unknown, 2 unavailable, 3 andere ongeldige waarde, 0 weer geldig). De sensor zelf blijft schoon. Pas actief vanaf schema 13 (SQL 013), dat deze rijen ruw bewaart.",
           "attribute_entitaeten": "Zonder selectie worden geen attributen opgeslagen, alleen waarden. Attributen bestaan alleen in ruwe rijen (ongeveer 10 dagen).",
           "logbuch_aktiv": "Legt indexwijzigingen vast (eenheid, device_class, state_class, soort, hernoemen, verwijderen, nieuw toegevoegd) in een aparte database, nooit samengevat. De meetdatabase wordt niet aangeraakt.",
           "logbuch_db": "Aparte database op dezelfde server, hetzelfde schema. Maak de tabellen eenmalig aan met logbuch_001_einrichten.sql."

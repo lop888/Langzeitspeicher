@@ -10,6 +10,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from custom_components.lzs.const import DOMAIN
+from schreiber_teile import im_schreiber
 from test_integration import FalscheDB, _einrichten as _einrichten_basis, _liefern
 
 
@@ -250,9 +251,8 @@ async def test_dienste(hass: HomeAssistant) -> None:
 
 
 async def test_beta_modi_mit_profilen(hass: HomeAssistant) -> None:
-    from unittest.mock import patch
     db = _db()
-    with patch("custom_components.lzs.schreiber.BETA", True):
+    with im_schreiber("BETA", True):
         entry = await _einrichten(hass, db, beta_aktiv=True, beta_modus="durchgehend", exc_globs=["sensor.aus_*"],
                                   profile=[P(was="entitaet", ziele=["sensor.weg"]),
                                            P(id="f", name="F", prio=20, art="freigabe", was="entitaet", ziele=["sensor.aus_ja"])])

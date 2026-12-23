@@ -2,6 +2,88 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.61 – 2026-12-23 (nur Integration – kein neues SQL; Notfall-API-Dienst wahlweise neu kopieren)
+
+Befunde aus einer gründlichen Prüfung von 0.1.60: gesamter Code gelesen, Dauerlast, Abstürze, volle Platte, alle
+Dialoge im Browser. Jeder Befund mit Test und Gegenprobe (`tests/test_ausfall_lang_0161.py`,
+`tests/test_pruefung_0161.py`, `tests_extern/e2e/test_e2e_lange_ausfaelle.py`). Alle Fehler steckten schon in 0.1.59.
+
+**Lange Ausfälle des db-servers**
+
+- **Verworfene Werte erscheinen als Lücke.** War die Warteschlange (oder ohne Platte der Puffer) voll, wurden die ältesten
+  Momentanwerte verworfen – danach meldete das Lebenszeichen die ganze Ausfallzeit trotzdem als „lückenlos da“. `werte()`
+  zeigte dort eine gerade Linie mit dem Wert von davor (`unveraendert`). Jetzt lässt das Lebenszeichen genau die Zeit aus,
+  aus der etwas verworfen wurde. Dasselbe gilt für Werte, die als zu alt (über 8 Tage) in der Quarantäne liegen.
+- **Der letzte Stand geht nicht mehr verloren.** Änderte sich ein Sensor nur in der verworfenen Zeit, galt danach sein alter
+  Wert weiter, bis er sich wieder änderte – bei einem Sollwert oder Schalter womöglich tagelang. Jetzt bleibt je Entität
+  die letzte verworfene Zeile übrig und wird nachgeliefert.
+- **Nach dem Ausfall geht es spätestens nach einer Minute weiter.** Die Wartezeit bis zum nächsten Versuch wuchs auf bis zu
+  5 Minuten, auch wenn der db-server nur nicht erreichbar war. Jetzt höchstens 60 s; bei anderen Fehlern wie bisher.
+- **Volle Warteschlange belastet HA nicht mehr.** Jede Minute ging jede Zeile aller Pakete durch die Hauptschleife (bei
+  100 MB rund 800.000, zusammen bis über eine Sekunde). Schon gekürzte Pakete werden jetzt übersprungen.
+- **Log:** „Momentanwerte verworfen“ kommt höchstens alle 15 Minuten statt jede Minute. Nach dem Ausfall steht einmal da,
+  für welche Zeit Werte fehlen.
+
+**Platte und unerwartete Fehler**
+
+- **Paketdatei nicht löschbar:** Ließ sich die Datei eines gelieferten Pakets nicht löschen (Platte nur noch lesbar, Rechte),
+  ging dasselbe Paket in jedem Takt wieder raus, und neue Werte kamen nicht mehr in die Datenbank. Genauso, wenn eine noch
+  ausstehende Sicherung an der vollen Platte scheiterte. Jetzt gilt ein geliefertes Paket als erledigt; die Datei wird
+  jede Minute erneut zu löschen versucht.
+- **Unerwartete Ausnahme beim Liefern:** Sie brach den Takt alle 5 s ab – ohne Wartezeit, ohne den Sensor „Schreibfehler“ und
+  ohne die Werte auf die Platte zu legen. Jetzt zählt sie wie jeder andere Fehler.
+- **Neu laden bei voller Platte:** Scheiterte das Sichern, galt das Entladen als gescheitert, und HA lud den Eintrag bis zu
+  seinem Neustart nicht wieder. So lange wurde nichts aufgezeichnet. Jetzt steht im Log, wie viele Zeilen verloren gehen, und
+  es geht weiter.
+- **Absturz von HA während eines Ausfalls:** Kam der db-server zwischendurch kurz wieder, lagen Werte bis zu zwei Minuten nur
+  im Speicher statt einer. Jetzt zählt ihr Alter, nicht der Beginn des letzten Ausfalls.
+
+**Verbindung**
+
+- **Bestätigt heißt gesichert:** Ist am db-server `synchronous_commit` ausgeschaltet, meldete er eine Lieferung als fertig, bevor
+  sie auf seiner Platte stand. Stürzte er in dieser halben Sekunde ab, fehlte sie, und in HA war sie schon gelöscht. lzs
+  schaltet es jetzt für die eigenen Verbindungen ein (je Lieferung ein Schreibvorgang, das fällt nicht ins Gewicht).
+- **asyncpg 0.32** (kommt mit einem HA-Update von selbst) hält eine Verbindung dauernd offen. Bei einem Ausfall versuchte es
+  das neben lzs her alle paar Sekunden und schrieb jedes Mal eine Warnung samt Traceback ins Log. Abgestellt.
+- **Art (Endwert/Mittel) während eines Ausfalls geändert:** Die Datenbank erfuhr es erst nach dem nächsten HA-Neustart.
+  Jetzt wird es nachgeholt.
+
+**Oberfläche**
+
+- **„Fehler-Entitäten schreiben“** zeigte in allen Sprachen „Translation error: UNCLOSED_TAG“ statt der Erklärung.
+- **Vorschau** rechnet jetzt mit „Immer senden“, „Nie senden“ und Profilen, vorher nur mit den Filterregeln.
+- **„Neu konfigurieren“** behält nach einem Fehler die Eingaben (vorher standen wieder die alten Werte da).
+- **„Gespeicherte Entitäten“** zählt alle 5 Minuten neu. Vorher fehlten Entitäten ohne Registry-Eintrag, die nach lzs
+  gestartet waren, bis sich irgendwo eine Entität änderte.
+- **Warteschlange:** Unter dem Feld steht jetzt, wie weit die MB reichen und was sie an Arbeitsspeicher kosten.
+- **Übersicht der Profile** (alle 5 Minuten in der Hauptschleife): gleiches Ergebnis in rund einem Siebtel der Zeit.
+- `manifest.json`: `after_dependencies: recorder` (der Import liest aus dem Recorder).
+
+**Notfall-API (server/notfall_api, wahlweise neu kopieren)**
+
+- Mehr als fünf Abrufe gleichzeitig warten kurz, statt „Datenbank nicht erreichbar“ zu melden.
+- Unsinnige Angaben (zu viele Felder, Jahr 1) bekommen eine klare Antwort statt einer abgerissenen Verbindung.
+
+## 0.1.60 – 2026-12-23 (nur Integration – kein neues SQL)
+
+Kein neues Verhalten, nur Ordnung im Code.
+
+- **`schreiber.py` nach Themen aufgeteilt.** In der einen Datei steckte alles vom Ereignis bis zur Quarantäne, rund
+  2.700 Zeilen. Jetzt sind es zwölf Dateien (`schreiber.py` und `schreiber_*.py`), die größte hat rund 540 Zeilen.
+  Eine Übersicht steht oben in `schreiber.py`. Es ist eine reine Verschiebung: Jede Methode ist wortgleich übernommen.
+  Entitäten, Einstellungen, Sicherungsdateien und der Name der Log-Meldungen bleiben, wie sie waren.
+  Tests: `tests/test_schreiber_aufbau.py` hält den Aufbau zusammen (jeder benutzte Name ist da, keine Methode doppelt,
+  alle Felder an einer Stelle, keine Datei über 700 Zeilen).
+
+## 0.1.59 – 2026-12-22 (nur Integration – kein neues SQL)
+
+- **Das letzte Label einer Liste lässt sich wieder entfernen (Optionen).** Home Assistant schickt eine geleerte
+  Label-Liste nicht mit, und das Formular setzte dafür still die alte wieder ein – bei Einschließen, Ausschließen,
+  Ungültige Werte und Attribute. Ein Label von „markieren“ nach „null“ zu verschieben, scheiterte aus demselben Grund mit
+  „steht in zwei Listen“.
+- **CA-Datei lässt sich wieder entfernen (Verbindungsdialog).** Dieselbe Ursache bei geleerten Textfeldern.
+  Tests: `tests/test_dialoge_0159.py`.
+
 ## 0.1.58 – 2026-12-22 (nur Integration – kein neues SQL; Notfall-API-Dienst wahlweise neu kopieren)
 
 Befunde aus einer gründlichen Prüfung des gesamten Codes, während eine zweite HA-Instanz (Testinstanz, Beta-Kanal, „Beta aktiv“ aus)

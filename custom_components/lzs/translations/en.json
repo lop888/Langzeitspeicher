@@ -137,8 +137,9 @@
           "logbuch_db": "Database for the change log"
         },
         "data_description": {
+          "warteschlange_mb": "100 MB hold about 800,000 values, a good eleven hours at 20 values per second. When the queue is full, only one of the oldest momentary values per minute is kept at first; if that is not enough, they are lost and appear as a gap. Meter readings and outages are always kept. While the database is away, the queue also takes about twice as much of Home Assistant's memory.",
           "startsperre": "For this long after Home Assistant has fully started, invalid values (unknown/unavailable) are silently discarded and not marked as gaps. Valid values are always written. 0 = off.",
-          "fehler_entitaeten": "When a sensor fails (unknown, unavailable …), an error code is stored next to it as <entity_id>#f1g (1 unknown, 2 unavailable, 3 other invalid value, 0 valid again). The sensor itself stays clean. Only active from schema 13 (SQL 013), which keeps these rows raw.",
+          "fehler_entitaeten": "When a sensor fails (unknown, unavailable …), an error code is stored next to it as sensor.xyz#f1g (1 unknown, 2 unavailable, 3 other invalid value, 0 valid again). The sensor itself stays clean. Only active from schema 13 (SQL 013), which keeps these rows raw.",
           "attribute_entitaeten": "Without a selection no attributes are stored, only values. Attributes exist on raw rows only (about 10 days).",
           "logbuch_aktiv": "Records index changes (unit, device_class, state_class, kind, rename, removal, newly added) in a separate database, never downsampled. The measurement database is not touched.",
           "logbuch_db": "Separate database on the same server, same schema. Create the tables once with logbuch_001_einrichten.sql."

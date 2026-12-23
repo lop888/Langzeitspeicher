@@ -137,8 +137,9 @@
           "logbuch_db": "Baza danych dziennika zmian"
         },
         "data_description": {
+          "warteschlange_mb": "100 MB wystarcza na około 800 000 wartości, czyli nieco ponad jedenaście godzin przy 20 wartościach na sekundę. Gdy kolejka jest pełna, z najstarszych wartości chwilowych pozostaje najpierw tylko jedna na minutę; jeśli to nie wystarczy, przepadają i są widoczne jako luka. Stany liczników i awarie pozostają zawsze. Dopóki baza danych jest niedostępna, kolejka zajmuje dodatkowo około dwa razy tyle pamięci Home Assistant.",
           "startsperre": "Przez ten czas po pełnym uruchomieniu Home Assistant nieprawidłowe wartości (unknown/unavailable) są po cichu odrzucane i nie są oznaczane jako luki. Prawidłowe wartości są zawsze zapisywane. 0 = wyłączone.",
-          "fehler_entitaeten": "Gdy czujnik ulegnie awarii (unknown, unavailable …), obok niego zapisywany jest kod błędu jako <entity_id>#f1g (1 unknown, 2 unavailable, 3 inna nieprawidłowa wartość, 0 znów prawidłowa). Sam czujnik pozostaje czysty. Aktywne dopiero od schematu 13 (SQL 013), który przechowuje te wiersze w postaci surowej.",
+          "fehler_entitaeten": "Gdy czujnik ulegnie awarii (unknown, unavailable …), obok niego zapisywany jest kod błędu jako sensor.xyz#f1g (1 unknown, 2 unavailable, 3 inna nieprawidłowa wartość, 0 znów prawidłowa). Sam czujnik pozostaje czysty. Aktywne dopiero od schematu 13 (SQL 013), który przechowuje te wiersze w postaci surowej.",
           "attribute_entitaeten": "Bez wyboru nie są zapisywane żadne atrybuty, tylko wartości. Atrybuty istnieją tylko w surowych wierszach (około 10 dni).",
           "logbuch_aktiv": "Rejestruje zmiany indeksu (jednostka, device_class, state_class, rodzaj, zmiana nazwy, usunięcie, nowo dodane) w osobnej bazie danych, nigdy niezagregowanej. Baza pomiarów nie jest naruszana.",
           "logbuch_db": "Osobna baza danych na tym samym serwerze, ten sam schemat. Utwórz tabele jednorazowo za pomocą logbuch_001_einrichten.sql."

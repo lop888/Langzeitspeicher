@@ -31,12 +31,17 @@ import logging
 import re
 import ssl
 import sys
+import threading
 from urllib.parse import parse_qs, urlsplit
 
-VERSION = "0.1.58"
+VERSION = "0.1.61"
 _LOG = logging.getLogger("lzs_notfall_api")
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,54}$")
 _ENTITAET_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[^\s]{1,200}$")
+# 0.1.61: Die Rolle lässt höchstens 5 Verbindungen zu (SQL 880). Mehr Abrufe gleichzeitig warten kurz, statt
+# „Datenbank nicht erreichbar“ zu melden.
+_PLAETZE = threading.BoundedSemaphore(4)
+_PLATZ_WARTEN_S = 20
 ZEITRAEUME = {"stunde": timedelta(hours=1), "tag": timedelta(days=1), "woche": timedelta(days=7),
               "monat": timedelta(days=30), "jahr": timedelta(days=365)}
 
@@ -103,6 +108,15 @@ class Einstellungen:
 
 def _abfrage(e: Einstellungen, q: Quelle, sql: str, args: tuple) -> list[tuple]:
     """Eine Verbindung, eine Funktion, zu. Nur lesend."""
+    if not _PLAETZE.acquire(timeout=_PLATZ_WARTEN_S):
+        raise Nicht("Gerade laufen zu viele Abfragen, bitte noch einmal versuchen")
+    try:
+        return _abfrage_ausfuehren(e, q, sql, args)
+    finally:
+        _PLAETZE.release()
+
+
+def _abfrage_ausfuehren(e: Einstellungen, q: Quelle, sql: str, args: tuple) -> list[tuple]:
     import psycopg2  # noqa: PLC0415 – erst hier, damit --pruefen ohne psycopg2 läuft
 
     try:
@@ -136,7 +150,10 @@ def _zeit(text: str) -> datetime:
     t = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
     if t.tzinfo is None:
         raise ValueError("Zeit ohne Zeitzone")
-    return t
+    try:
+        return t.astimezone(UTC)
+    except OverflowError as err:   # 0.1.61: Jahr 1 oder 9999 mit Verschiebung – eine falsche Angabe, kein Fehler hier
+        raise ValueError("Zeit außerhalb des Bereichs") from err
 
 
 # ---------------------------------------------------------------- HTTP
@@ -183,8 +200,9 @@ class Handler(BaseHTTPRequestHandler):
         if len(self.path) > 2000:
             self._json(HTTPStatus.REQUEST_URI_TOO_LONG, {"fehler": "Anfrage zu lang"})
             return
-        p = {k: v[0] for k, v in parse_qs(teile.query, max_num_fields=10).items()}
         try:
+            # 0.1.61: im try – zu viele Felder beendeten die Verbindung ohne Antwort
+            p = {k: v[0] for k, v in parse_qs(teile.query, max_num_fields=10).items()}
             if teile.path in ("/", "/index.html"):
                 self._senden(200, SEITE.encode("utf-8"), "text/html; charset=utf-8")
             elif teile.path == "/app.js":

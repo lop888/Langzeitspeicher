@@ -137,8 +137,9 @@
           "logbuch_db": "Basis datorum commentarii mutationum"
         },
         "data_description": {
+          "warteschlange_mb": "100 MB circiter 800 000 valoribus sufficiunt, paulo plus undecim horis, si viginti valores singulis secundis accedunt. Cum agmen plenum est, ex vetustissimis valoribus momentaneis primum unus tantum in singulas minutas servatur; si id non sufficit, amittuntur et ut lacuna apparent. Numeri metrorum et defectus semper manent. Dum basis datorum deest, agmen praeterea circiter duplum memoriae Home Assistant occupat.",
           "startsperre": "Tamdiu post Home Assistant plene incohatum valores invalidi (unknown/unavailable) tacite abiciuntur neque ut lacunae notantur. Valores validi semper scribuntur. 0 = exstinctum.",
-          "fehler_entitaeten": "Si sensor deficit (unknown, unavailable …), iuxta eum signum erroris servatur ut <entity_id>#f1g (1 unknown, 2 unavailable, 3 alius valor invalidus, 0 rursus validus). Sensor ipse purus manet. Tantum a schemate 13 (SQL 013) agit, quod hos versus crudos servat.",
+          "fehler_entitaeten": "Si sensor deficit (unknown, unavailable …), iuxta eum signum erroris servatur ut sensor.xyz#f1g (1 unknown, 2 unavailable, 3 alius valor invalidus, 0 rursus validus). Sensor ipse purus manet. Tantum a schemate 13 (SQL 013) agit, quod hos versus crudos servat.",
           "attribute_entitaeten": "Sine delectu nulla attributa servantur, tantum valores. Attributa in versibus crudis tantum exstant (circiter 10 dies).",
           "logbuch_aktiv": "Mutationes indicis (unitas, device_class, state_class, genus, novum nomen, remotio, nuper additum) in basi datorum separata inscribit, numquam contracta. Basis mensurarum non tangitur.",
           "logbuch_db": "Basis datorum separata in eodem ministro, idem schema. Tabulas semel crea per logbuch_001_einrichten.sql."

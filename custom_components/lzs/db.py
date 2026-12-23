@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import functools
+import inspect
 import json
 import logging
 import ssl as ssl_module
@@ -123,6 +124,14 @@ def ist_datenfehler(err: BaseException) -> bool:
     """
     return isinstance(err, (LieferFehler, asyncpg.exceptions.DataError,
                             asyncpg.exceptions.IntegrityConstraintViolationError))
+
+
+def ist_verbindungsfehler(err: BaseException) -> bool:
+    """0.1.61: db-server nicht erreichbar, startet gerade oder hat die Verbindung beendet – es liegt nicht an dem,
+    was gesendet wurde. Ein neuer Versuch kostet dann fast nichts."""
+    return isinstance(err, (OSError, TimeoutError, asyncpg.exceptions.InterfaceError,
+                            asyncpg.exceptions.PostgresConnectionError,
+                            asyncpg.exceptions.OperatorInterventionError))
 
 
 def _mikrosekunden(zeit: datetime) -> int:
@@ -487,6 +496,11 @@ class Datenbank:
             self.verschluesselt = self.zertifikat_geprueft = False
 
     async def _pool_anlegen(self, ssl) -> asyncpg.Pool:
+        # 0.1.61: Seit asyncpg 0.32 hält der Pool min_size Verbindungen dauernd selbst offen. Fällt der db-server
+        # aus, versuchte er es neben lzs her alle paar Sekunden erneut und schrieb jedes Mal eine Warnung samt
+        # Traceback ins HA-Log. init_size öffnet wie bisher eine zum Start, danach verbindet nur lzs.
+        neu = "init_size" in inspect.signature(asyncpg.create_pool).parameters
+        groesse = {"init_size": 1, "min_size": 0} if neu else {"min_size": 1}
         return await asyncpg.create_pool(
             ssl=ssl,
             host=self._d.host,
@@ -494,7 +508,7 @@ class Datenbank:
             database=self._d.database,
             user=self._d.user,
             password=self._d.password,
-            min_size=1,
+            **groesse,
             max_size=2,
             # Verbindungsaufbau: nicht 60 s (asyncpg-Standard) hängen, wenn der db-server
             # nicht antwortet – mit SSL-Rückfall wären es sonst bis zu 2 × 60 s
@@ -504,6 +518,10 @@ class Datenbank:
                 # Schemaname ist geprüft (nur [a-z0-9_]); public: TimescaleDB-Funktionen
                 "search_path": f'"{self._d.schema}", public',
                 "application_name": self._quelle,
+                # 0.1.61: Bestätigt heißt gesichert. Ist synchronous_commit am db-server ausgeschaltet (oft für mehr
+                # Tempo empfohlen), meldet er eine Lieferung als fertig, bevor sie auf seiner Platte steht; stürzt er
+                # in dieser halben Sekunde ab, ist sie weg – und in HA schon aus dem Puffer gelöscht.
+                "synchronous_commit": "on",
             },
             init=self._init_verbindung,
         )

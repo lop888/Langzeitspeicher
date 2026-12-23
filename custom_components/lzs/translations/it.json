@@ -137,8 +137,9 @@
           "logbuch_db": "Database per il registro modifiche"
         },
         "data_description": {
+          "warteschlange_mb": "100 MB bastano per circa 800.000 valori, poco più di undici ore con 20 valori al secondo. Quando la coda è piena, dei valori istantanei più vecchi ne resta prima solo uno al minuto; se non basta, si perdono e appaiono come lacuna. Le letture dei contatori e i guasti restano sempre. Finché il database manca, la coda occupa inoltre circa il doppio nella memoria di Home Assistant.",
           "startsperre": "Per questo tempo dopo l'avvio completo di Home Assistant, i valori non validi (unknown/unavailable) vengono scartati in silenzio e non marcati come lacune. I valori validi vengono sempre scritti. 0 = disattivato.",
-          "fehler_entitaeten": "Quando un sensore si guasta (unknown, unavailable …), accanto a esso viene salvato un codice di errore come <entity_id>#f1g (1 unknown, 2 unavailable, 3 altro valore non valido, 0 di nuovo valido). Il sensore stesso resta pulito. Attivo solo dallo schema 13 (SQL 013), che conserva queste righe grezze.",
+          "fehler_entitaeten": "Quando un sensore si guasta (unknown, unavailable …), accanto a esso viene salvato un codice di errore come sensor.xyz#f1g (1 unknown, 2 unavailable, 3 altro valore non valido, 0 di nuovo valido). Il sensore stesso resta pulito. Attivo solo dallo schema 13 (SQL 013), che conserva queste righe grezze.",
           "attribute_entitaeten": "Senza selezione non vengono salvati attributi, solo valori. Gli attributi esistono solo nelle righe grezze (circa 10 giorni).",
           "logbuch_aktiv": "Registra le modifiche all'indice (unità, device_class, state_class, tipo, rinomina, rimozione, nuova aggiunta) in un database separato, mai ridotto. Il database delle misure non viene toccato.",
           "logbuch_db": "Database separato sullo stesso server, stesso schema. Creare le tabelle una volta con logbuch_001_einrichten.sql."

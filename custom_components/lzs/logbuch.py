@@ -164,14 +164,16 @@ class Logbuch:
             except Exception:  # noqa: BLE001 – Rest bleibt in .storage
                 pass
         finally:
-            # immer sichern: auch "alles geschrieben" ersetzt eine ältere Sicherung
-            await self._sichern()
-            if self._db is not None:
-                db, self._db = self._db, None
-                try:
-                    await db.schliessen()
-                except Exception:  # noqa: BLE001
-                    pass
+            try:
+                # immer sichern: auch "alles geschrieben" ersetzt eine ältere Sicherung
+                await self._sichern()
+            finally:   # 0.1.61: auch wenn das Sichern scheitert (Platte voll)
+                if self._db is not None:
+                    db, self._db = self._db, None
+                    try:
+                        await db.schliessen()
+                    except Exception:  # noqa: BLE001
+                        pass
 
     async def _sichern(self) -> None:
         try:

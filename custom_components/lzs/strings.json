@@ -131,8 +131,9 @@
           "logbuch_db": "Datenbank für das Logbuch"
         },
         "data_description": {
+          "warteschlange_mb": "100 MB reichen für rund 800.000 Werte, bei 20 Werten je Sekunde also gut elf Stunden. Ist die Warteschlange voll, bleibt von den ältesten Momentanwerten erst nur noch einer je Minute; reicht das nicht, gehen sie verloren und erscheinen als Lücke. Zählerstände und Ausfälle bleiben immer. Solange die DB weg ist, belegt die Warteschlange zusätzlich etwa das Doppelte an Arbeitsspeicher von Home Assistant.",
           "startsperre": "So lange nach dem vollständigen Start von HA werden ungültige Werte (unknown/unavailable) still verworfen und nicht als Lücke markiert. Gültige Werte werden immer geschrieben. 0 = aus.",
-          "fehler_entitaeten": "Fällt ein Sensor aus (unknown, unavailable …), wird daneben unter <entity_id>#f1g ein Fehlercode gespeichert (1 unknown, 2 unavailable, 3 sonstiger ungültiger Wert, 0 wieder gültig). Der Sensor selbst bleibt sauber. Wirkt erst ab Schema 13 (SQL 013), das diese Einträge roh behält.",
+          "fehler_entitaeten": "Fällt ein Sensor aus (unknown, unavailable …), wird daneben unter sensor.xyz#f1g ein Fehlercode gespeichert (1 unknown, 2 unavailable, 3 sonstiger ungültiger Wert, 0 wieder gültig). Der Sensor selbst bleibt sauber. Wirkt erst ab Schema 13 (SQL 013), das diese Einträge roh behält.",
           "attribute_entitaeten": "Ohne Auswahl werden keine Attribute gespeichert, nur die Werte. Sinnvoll für Einstellungen ohne eigenen Sensor (Thermostat-Sollwert, Rollladenposition). Attribute gibt es nur an den Rohdaten, also etwa 10 Tage.",
           "logbuch_aktiv": "Hält Änderungen am Index fest (Einheit, device_class, state_class, Art, Umbenennen, Entfernen, neu aufgenommen) – in einer eigenen Datenbank, nie verdichtet. Die Messdaten-DB bleibt unberührt.",
           "logbuch_db": "Eigene Datenbank auf demselben Server, Schema wie oben. Tabellen einmalig mit logbuch_001_einrichten.sql anlegen."

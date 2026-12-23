@@ -114,6 +114,13 @@ def _t(minuten: int) -> datetime:
 
 # --------------------------------------------------------------- Schema
 
+async def test_bestaetigt_heisst_gesichert(db) -> None:
+    """0.1.61: unabhängig davon, was am db-server eingestellt ist (gefunden mit einem Testserver, auf dem es aus war)."""
+    for _ in range(3):
+        async with db.pool.acquire() as con:
+            assert await con.fetchval("SHOW synchronous_commit") == "on"
+
+
 async def test_schema_version_und_ausfall(db) -> None:
     assert db.version == 5 and db.mit_ausfall
 

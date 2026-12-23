@@ -33,6 +33,7 @@ from custom_components.lzs.const import DEFAULT_OPTIONS, DOMAIN
 from custom_components.lzs.schreiber import Zeile
 from custom_components.lzs.warteschlange import Warteschlange
 
+from schreiber_teile import im_schreiber
 from test_integration import DATEN, FalscheDB, _einrichten, _liefern  # noqa: F401
 from test_warteschlange_0131 import _z
 
@@ -406,7 +407,7 @@ async def test_b1_obergrenze_und_alter(hass: HomeAssistant, db: StrengeDB) -> No
     db.kaputt = {"sensor.kaputt"}
     entry = await _einrichten(hass, db)
     s = entry.runtime_data.schreiber
-    with patch("custom_components.lzs.schreiber.ZURUECK_MAX_ZEILEN", 3):
+    with im_schreiber("ZURUECK_MAX_ZEILEN", 3):
         s._zurueck_grund = {"sensor.kaputt": "x"}
         s._zurueck_gemeldet = {"sensor.kaputt": "x"}
         s._zurueckstellen([_z("sensor.kaputt", i, float(i), zaehler=(i == 0)) for i in range(5)])

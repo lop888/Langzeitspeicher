@@ -78,14 +78,19 @@ WHERE proc_name = 'lzs_aufraeumen' ORDER BY finish_time DESC LIMIT 1;
 Geht die Bestätigung verloren, wird dieselbe Lieferung erneut gesendet und von
 der DB als „bereits erhalten“ erkannt. Es entsteht nichts doppelt.
 
-Ist der Puffer voll (DB lange weg), werden zuerst die ältesten Momentanwerte
-verworfen, Zähler zuletzt.
+Ist die DB länger weg, legt die Integration die Werte auf der HA-Platte ab (siehe
+[Warteschlange](#warteschlange-auf-der-platte-und-offline-start-ab-0131--0133)).
 
 ## Fehlerverhalten
 
 - **DB nicht erreichbar**: Daten bleiben im Puffer, Wiederholung mit wachsender
-  Wartezeit (5 s bis 5 min). Bei vollem Puffer gehen zuerst Momentanwerte, Zähler
-  und Ausfall-Markierungen zuletzt.
+  Wartezeit (5 s bis 1 min, vor 0.1.61 bis 5 min; bei anderen Fehlern bis 5 min). Nach einer
+  Minute wandert der Puffer auf die HA-Platte. Ist auch dort kein Platz mehr, gehen zuerst
+  Momentanwerte, Zähler und Ausfall-Markierungen zuletzt. Nach dem Ausfall steht im Log, für
+  welche Zeit Werte fehlen.
+- **HA-Platte voll oder nur noch lesbar** (ab 0.1.61): Geliefert wird weiter. Lässt sich die
+  Datei eines schon gelieferten Pakets nicht löschen, versucht es die Integration jede Minute
+  erneut; startet HA vorher neu, erkennt der Server das Paket an seiner ID.
 - **DB antwortet nicht mehr** (die Verbindung steht, aber es kommt nichts zurück): Jeder
   Aufruf am db-server endet spätestens nach 300 s (ab 0.1.48) und zählt dann wie ein Ausfall –
   Wartezeit, Versiegeln auf die Platte, neuer Versuch.
@@ -102,7 +107,8 @@ verworfen, Zähler zuletzt.
   Nachliefern mit dem Dienst `lzs.quarantaene_wiederholen` (nur für Administratoren). Nichts
   wird automatisch gelöscht.
 - **Zu alte Daten** (älter als 8 Tage, z. B. nach langer Abschaltung): werden nicht
-  automatisch gesendet, sondern landen ebenfalls in der Quarantäne. Der Dienst sendet
+  automatisch gesendet, sondern landen ebenfalls in der Quarantäne. Ihre Zeit zeigt
+  `werte()` als Lücke (ab 0.1.61). Der Dienst sendet
   sie nur mit `auch_alte: true`, und auch dann **nur ab der Rohdatengrenze**
   (Mitternacht UTC vor 10 Tagen). Für diese Tage sind die Rohdaten sicher noch
   vollständig. Ältere Lieferungen bleiben gesperrt in der Quarantäne (Ergebnis
@@ -152,7 +158,14 @@ im Speicher (höchstens 100.000 Zeilen, Momentanwerte gehen zuerst) und in der S
 - Grenze in MB (Konfigurieren › Allgemein, Standard 100 MB): zuerst Momentanwerte der
   ältesten Pakete auf einen Wert je Entität und Minute ausdünnen (der Attributsatz wandert
   mit), dann Momentanwerte ganz verwerfen. Zählerstände, Ausfall-Markierungen und
-  Fehler-Entitäten werden nie verworfen.
+  Fehler-Entitäten werden nie verworfen. Was verworfen wurde, zeigt `werte()` später als
+  Lücke, und je Entität bleibt der letzte Stand aus dieser Zeit erhalten (ab 0.1.61).
+- Grob gerechnet reichen 100 MB für etwa 800.000 Werte, bei 20 Werten je Sekunde gut elf
+  Stunden. Danach hält das Ausdünnen noch einige Stunden durch, je nachdem, wie viele
+  Entitäten sich öfter als einmal je Minute ändern (Probe mit 1.500 Entitäten: ausgedünnt ab
+  12 Stunden, erste Lücke nach rund 17). Solange der Server weg ist, stehen die Zeilen auch im
+  Arbeitsspeicher von HA und brauchen dort etwa das Doppelte. Wer längere Ausfälle ohne Lücken
+  überstehen will, stellt mehr MB ein und plant diesen Speicher ein.
 - Startet HA, während der Server weg ist, lädt die Integration „offline“: Schema-Status
   `offline`, Werte werden gepuffert und versiegelt, die Verbindung wird mit wachsendem
   Abstand versucht. Erst wenn Verbindung und Schema-Prüfung passen, wird das Register

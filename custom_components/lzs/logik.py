@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, time as dtime, timedelta, timezone
-from fnmatch import fnmatchcase
+from fnmatch import fnmatchcase, translate
 import hashlib
 import json
 import math
@@ -428,6 +428,33 @@ def im_fenster(minute: int, start: int, laenge: int) -> bool:
     return (minute - start) % 60 < laenge
 
 
+def spanne_aufnehmen(spannen: list[tuple[datetime, datetime]], von: datetime, bis: datetime,
+                     abstand: timedelta) -> list[tuple[datetime, datetime]]:
+    """Zeitspanne in eine Liste aufnehmen (0.1.61). Was sich überlappt oder höchstens abstand auseinander liegt,
+    wird eine Spanne. Ergebnis zeitlich sortiert."""
+    davor = [s for s in spannen if s[1] + abstand < von]
+    danach = [s for s in spannen if s[0] - abstand > bis]
+    mit = spannen[len(davor):len(spannen) - len(danach)]
+    return [*davor, (min([von, *(s[0] for s in mit)]), max([bis, *(s[1] for s in mit)])), *danach]
+
+
+def ohne_spannen(von: datetime, bis: datetime,
+                 spannen: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Was von [von, bis] übrig bleibt, wenn man die (sortierten) Spannen herausnimmt (0.1.61)."""
+    aus = []
+    for a, b in spannen:
+        if b <= von:
+            continue
+        if a >= bis:
+            break
+        if a > von:
+            aus.append((von, a))
+        von = b
+    if von < bis:
+        aus.append((von, bis))
+    return aus
+
+
 def puffer_kuerzen(zeilen: list, maximum: int, ist_wichtig: Callable) -> tuple[list, list]:
     """Puffer auf maximum kürzen. Zuerst älteste unwichtige Zeilen, wichtige zuletzt.
 
@@ -812,29 +839,38 @@ def profil_hinweise(profile: list[Profil], immer: list[str], nie: list[str],
     Ergebnis: {"profile": {id: {...}}, "listen": {...}, "konflikte": [...]}
     """
     aus: dict = {"profile": {}, "listen": {}, "konflikte": []}
-    for name, liste in (("immer_senden", immer), ("nie_senden", nie)):
-        aus["listen"][name] = {"treffer": sum(1 for e in entitaeten if any(ziel_trifft(z, e) for z in liste)),
-                               "doppelt": _doppelte(liste)}
-    for e in entitaeten:
-        a = [z for z in immer if ziel_trifft(z, e)]
-        b = [z for z in nie if ziel_trifft(z, e)]
-        if a and b:
-            aus["konflikte"].append({"entity_id": e, "immer": a[0], "nie": b[0]})
-    fest = [z for z in immer + nie]
-    for p in profile:
-        treffer, ueberdeckt, fest_getroffen = [], {}, []
-        for e in entitaeten:
-            if not p.trifft(e):
-                continue
-            treffer.append(e)
-            if any(ziel_trifft(z, e) for z in fest):
+    # 0.1.61: jedes Ziel einmal abgleichen, danach nur noch Mengen. Vorher lief jede Entität mehrfach gegen jedes
+    # Ziel – alle 5 Minuten in der Hauptschleife, bei 1.700 Entitäten und vielen Zielen gut 90 ms am Stück.
+    je_ziel = _treffer_je_ziel([*immer, *nie, *(z for p in profile for z in p.ziele)], entitaeten)
+
+    def getroffen(ziele) -> frozenset[str]:
+        return frozenset().union(*(je_ziel[z] for z in ziele))
+
+    in_immer, in_nie = getroffen(immer), getroffen(nie)
+    for name, liste, menge in (("immer_senden", immer, in_immer), ("nie_senden", nie, in_nie)):
+        aus["listen"][name] = {"treffer": sum(1 for e in entitaeten if e in menge), "doppelt": _doppelte(liste)}
+    beide = in_immer & in_nie
+    for e in entitaeten if beide else ():
+        if e in beide:
+            aus["konflikte"].append({"entity_id": e, "immer": next(z for z in immer if e in je_ziel[z]),
+                                     "nie": next(z for z in nie if e in je_ziel[z])})
+    fest = in_immer | in_nie
+    je_profil = [(q, getroffen(q.ziele)) for q in profile]
+    for p, meine in je_profil:
+        treffer, ueberdeckt, fest_getroffen = [e for e in entitaeten if e in meine], {}, []
+        davor = []
+        for q, menge in je_profil:
+            if q.prio >= p.prio:
+                break
+            if q.was == p.was:
+                davor.append((q.id, menge))
+        for e in treffer:
+            if e in fest:
                 fest_getroffen.append(e)
                 continue
-            for q in profile:
-                if q.prio >= p.prio:
-                    break
-                if q.was == p.was and q.trifft(e):
-                    ueberdeckt.setdefault(q.id, []).append(e)
+            for qid, menge in davor:
+                if e in menge:
+                    ueberdeckt.setdefault(qid, []).append(e)
                     break
         aus["profile"][p.id] = {
             "treffer": len(treffer),
@@ -843,16 +879,34 @@ def profil_hinweise(profile: list[Profil], immer: list[str], nie: list[str],
             "ueberdeckt_anzahl": sum(len(v) for v in ueberdeckt.values()),
             "feste_liste": fest_getroffen[:50],
             "doppelt": _doppelte(list(p.ziele)),
-            "leer": [z for z in p.ziele if not any(ziel_trifft(z, e) for e in entitaeten)],
+            "leer": [z for z in p.ziele if not je_ziel[z]],
         }
+    return aus
+
+
+def _treffer_je_ziel(ziele: list[str], entitaeten: list[str]) -> dict[str, frozenset[str]]:
+    """Ziel -> getroffene Entitäten, dieselbe Entscheidung wie ziel_trifft."""
+    alle = frozenset(entitaeten)
+    aus: dict[str, frozenset[str]] = {}
+    for z in ziele:
+        if z in aus:
+            continue
+        if ist_muster(z):
+            passt = re.compile(translate(z)).match
+            aus[z] = frozenset(e for e in entitaeten if passt(e))
+        else:
+            aus[z] = alle & {z}
     return aus
 
 
 def _doppelte(ziele: list[str]) -> list[str]:
     """Ziele, die ein anderes Ziel derselben Liste schon vollständig abdeckt."""
     aus = []
+    # 0.1.61: Nur ein Muster oder ein mehrfach eingetragenes Ziel kann ein anderes abdecken
+    mehrfach = {z for z in ziele if ziele.count(z) > 1} if len(set(ziele)) < len(ziele) else set()
+    weite = [(j, w) for j, w in enumerate(ziele) if ist_muster(w) or w in mehrfach]
     for i, z in enumerate(ziele):
-        for j, w in enumerate(ziele):
+        for j, w in weite:
             if i != j and ziel_deckt(w, z) and (z != w or j < i):
                 aus.append(f"{z} (schon durch {w})")
                 break

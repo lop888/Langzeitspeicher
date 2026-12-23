@@ -5,7 +5,7 @@ Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
 und räumt selbst auf, die Integration filtert, puffert und liefert. Alles wird über die
 HA-Oberfläche eingestellt.
 
-> **Status: Vorabversion (0.1.x, aktuell 0.1.58).** Seit Ende 2026 im täglichen Einsatz mit rund
+> **Status: Vorabversion (0.1.x, aktuell 0.1.61).** Seit Ende 2026 im täglichen Einsatz mit rund
 > 2.000 Entitäten und ~1,5 Mio. Zeilen am Tag. Schnittstellen und Skripte können sich
 > noch ändern. Vor dem Einsatz bitte [Einrichtung](#einrichtung) ganz lesen.
 
@@ -103,7 +103,8 @@ Der Writer-Benutzer der Integration kann keine Tabellen anlegen, ändern oder l�
 
 ```
 custom_components/lzs/    die Integration
-  schreiber.py            Event-Bus, Filter, Puffer, Lieferungen, Warteschlange
+  schreiber.py            Event-Bus, Filter, Puffer, Lieferungen: Zustand, Optionen, Start und Ende
+  schreiber_*.py          seine Teile nach Themen (Übersicht oben in schreiber.py)
   db.py                   asyncpg, Schema-Prüfung, Register, Lieferung
   logik.py                reine Entscheidungslogik (ohne HA, einzeln getestet)
   warteschlange.py        Pakete auf der HA-Platte bei Ausfall
@@ -266,7 +267,7 @@ ohne Neustart.
 - **Art der Verdichtung:** automatisch („letzter Wert“ für Zähler, Schalter, Winkel, Energie
   und Volumen; sonst Mittelwert), je Entität festlegbar.
 - **Allgemein:** Lieferintervall (5–30 s), Puffergrenze, Warteschlange auf der Platte (MB,
-  Standard 100), Startsperre nach dem HA-Start, Fehler-Entitäten, Attribute nur für
+  Standard 100, das reicht für rund 800.000 Werte), Startsperre nach dem HA-Start, Fehler-Entitäten, Attribute nur für
   ausgewählte Entitäten/Labels/Muster, Index-Gedächtnis.
 - **Vorschau:** wie viele Entitäten mit den Regeln gespeichert werden.
 
@@ -419,15 +420,16 @@ wie sie einen Rücksprung behandelt – am ehrlichsten als Lücke statt als nega
 
 | Fall | Verhalten |
 | --- | --- |
-| Server kurz weg (< 60 s) | Werte bleiben im Puffer, Wiederholung mit wachsendem Abstand (5 s … 5 min) |
+| Server kurz weg (< 60 s) | Werte bleiben im Puffer, Wiederholung mit wachsendem Abstand (5 s … 1 min) |
 | Server länger weg | ab 60 s jede Minute ein Paket mit fester UUID auf die HA-Platte (`.storage/lzs_<entry>_warteschlange/`); danach gebündelt nachgesendet, älteste zuerst |
 | HA startet ohne Server | Integration startet **offline**, puffert und versiegelt wie oben; Register wird geladen und alles geliefert, sobald Verbindung **und** Schema passen |
-| Warteschlange voll (Grenze MB) | erst Momentanwerte auf einen Wert je Minute ausdünnen, dann älteste Momentanwerte verwerfen; Zähler und Ausfälle nie; jedes Verwerfen wird gezählt |
+| Warteschlange voll (Grenze MB) | erst Momentanwerte auf einen Wert je Minute ausdünnen, dann älteste Momentanwerte verwerfen; Zähler und Ausfälle nie; jedes Verwerfen wird gezählt. Die Zeit der verworfenen Werte erscheint als Lücke, der letzte Stand je Entität kommt trotzdem an (ab 0.1.61) |
 | Bestätigung geht verloren | dieselbe Lieferung wird erneut gesendet, die DB erkennt sie an der UUID |
 | DB lehnt Inhalt ab | nach drei Versuchen Quarantäne (übersteht Neustarts), wird halbiert bis nur die fehlerhaften Datensätze übrig sind |
 | Schema passt nicht | nichts schreiben, Reparatur-Meldung, Werte bleiben im Puffer; läuft von selbst weiter, wenn es wieder passt |
 | HA wird beendet | letzter Versuch (max. 15 s), Rest wird gesichert und beim Start unter fester ID geliefert; danach schließt das Index-Gedächtnis ab (auch Einträge aus dem letzten Lauf) |
 | Sicherung auf der Platte scheitert | nichts wird abgelöst oder gelöscht, bevor die Sicherung gelingt; der Start bricht deshalb nicht ab, die Sicherung wird im nächsten Takt nachgeholt |
+| HA-Platte voll oder nur noch lesbar | geliefert wird weiter; lässt sich die Datei eines schon gelieferten Pakets nicht löschen, wird es jede Minute erneut versucht (ab 0.1.61) |
 | DB gewechselt (Reconfigure, Restore) | offene Lieferungen werden vor dem Senden gegen das aktuelle Register geprüft und über die Entitätsnamen neu zugeordnet (ab 0.1.42) |
 
 Details: [docs/BETRIEB.md](docs/BETRIEB.md).
@@ -513,10 +515,13 @@ Lebenszeichen, Index-Gedächtnis). So kann eine zweite HA-Instanz am selben Sche
 
 - Stufen und Jobs sind nur auf echter TimescaleDB prüfbar (`980`).
 - Bei einem harten Absturz von HA gehen die Werte der letzten Sekunden im Speicher verloren
-  (beim normalen Beenden nicht) – ebenso zurückgestellte Werte einer Entität, die der Server nicht annimmt.
+  (beim normalen Beenden nicht), während eines Ausfalls des Servers höchstens gut eine Minute – ebenso zurückgestellte Werte einer Entität, die der Server nicht annimmt.
 - Paketdateien der Warteschlange werden ab 0.1.57 streng gelesen: Hat eine Zeile nicht die Form, in der die
   Integration sie schreibt (z. B. nach einem Eingriff von Hand), bleibt die ganze Datei liegen und wird als
   unlesbar gemeldet. Gelöscht wird nichts.
+- Eine Lücke wegen voller Warteschlange gilt für alle Entitäten, auch für Zähler, deren Stände vollständig da sind:
+  Wo ein Zählerstand vorliegt, zeigt ihn `werte()`; bewegte sich der Zähler in dieser Zeit nicht, steht dort
+  `keine_daten` statt `unveraendert`.
 - „Letzter Wert“ über `ltss_kompat` ohne Zeitgrenze (`ORDER BY time DESC LIMIT 1`) liest alle nicht komprimierten
   Rohzeilen und ist langsam. Dafür `aktuell` nehmen oder eine Zeitgrenze mitgeben.
 - Im Lücken-Modus „verwerfen“ kennt die DB keine Ausfälle; `werte()` meldet dann

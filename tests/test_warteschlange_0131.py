@@ -12,14 +12,13 @@ from __future__ import annotations
 from datetime import timedelta
 import os
 import uuid
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from custom_components.lzs.logik import ausduennen
 from custom_components.lzs.schreiber import Zeile
-from custom_components.lzs.warteschlange import Warteschlange
 
 from test_integration import FalscheDB, _einrichten, _liefern  # noqa: F401
 from test_integration import db  # noqa: F401  (Fixture)
@@ -112,7 +111,7 @@ async def test_datei_nach_lieferung_noch_da_keine_doppelten(hass: HomeAssistant,
     s = entry.runtime_data.schreiber
     await _ausfall_lang(hass, entry, db)
     db.ausfall = False
-    with patch.object(Warteschlange, "entfernen", AsyncMock()):
+    with patch("custom_components.lzs.warteschlange._loeschen"):   # 0.1.61: das Löschen selbst fällt aus
         await _liefern(hass, entry)
     assert len(_dateien(s)) == 1                       # Datei liegt noch
     n = len(db.messung)

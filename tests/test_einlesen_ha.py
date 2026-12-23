@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.lzs.const import DOMAIN
 from custom_components.lzs.logik import fehler_entitaet
+from schreiber_teile import im_schreiber
 from test_integration import FalscheDB, _einrichten
 
 H = timedelta(hours=1)
@@ -664,7 +665,7 @@ async def test_beta_nur_mit_test_label(recorder_mock, hass: HomeAssistant, db: I
         _setze(hass, eid, "1", t0)
         _setze(hass, eid, "2", t0 + H)
     await async_wait_recording_done(hass)
-    with patch("custom_components.lzs.schreiber.BETA", True):
+    with im_schreiber("BETA", True):
         entry = await _einrichten(hass, db, beta_aktiv=True, beta_modus="nur_label", beta_label=lab)
         v = await hass.services.async_call(DOMAIN, "import_vorschau", {"zeitraum": "seit", "von": t0 - H},
                                            blocking=True, return_response=True)

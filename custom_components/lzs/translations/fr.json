@@ -137,8 +137,9 @@
           "logbuch_db": "Base de données du journal des modifications"
         },
         "data_description": {
+          "warteschlange_mb": "100 Mo suffisent pour environ 800 000 valeurs, soit un peu plus de onze heures à 20 valeurs par seconde. Quand la file d'attente est pleine, une seule des valeurs instantanées les plus anciennes est d'abord conservée par minute ; si cela ne suffit pas, elles sont perdues et apparaissent comme une lacune. Les relevés de compteurs et les pannes sont toujours conservés. Tant que la base est absente, la file occupe en plus environ le double dans la mémoire de Home Assistant.",
           "startsperre": "Pendant cette durée après le démarrage complet de Home Assistant, les valeurs invalides (unknown/unavailable) sont ignorées sans bruit et ne sont pas marquées comme lacunes. Les valeurs valides sont toujours écrites. 0 = désactivé.",
-          "fehler_entitaeten": "Lorsqu'un capteur tombe en panne (unknown, unavailable …), un code d'erreur est enregistré à côté sous <entity_id>#f1g (1 unknown, 2 unavailable, 3 autre valeur invalide, 0 de nouveau valide). Le capteur lui-même reste propre. Actif seulement à partir du schéma 13 (SQL 013), qui conserve ces lignes en brut.",
+          "fehler_entitaeten": "Lorsqu'un capteur tombe en panne (unknown, unavailable …), un code d'erreur est enregistré à côté sous sensor.xyz#f1g (1 unknown, 2 unavailable, 3 autre valeur invalide, 0 de nouveau valide). Le capteur lui-même reste propre. Actif seulement à partir du schéma 13 (SQL 013), qui conserve ces lignes en brut.",
           "attribute_entitaeten": "Sans sélection, aucun attribut n'est enregistré, seulement les valeurs. Les attributs n'existent que dans les lignes brutes (environ 10 jours).",
           "logbuch_aktiv": "Enregistre les changements d'index (unité, device_class, state_class, type, renommage, suppression, nouvel ajout) dans une base séparée, jamais réduite. La base de mesures n'est pas touchée.",
           "logbuch_db": "Base de données séparée sur le même serveur, même schéma. Créer les tables une fois avec logbuch_001_einrichten.sql."

@@ -15,7 +15,6 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from custom_components.lzs import schreiber as schreiber_modul
 from custom_components.lzs.const import (
     LEBENSZEICHEN_S,
     OPT_BETA_ACTIVE,
@@ -25,7 +24,8 @@ from custom_components.lzs.const import (
 from custom_components.lzs.einlesen import Einleser, zeitpunkt
 from custom_components.lzs.logbuch import NUR_LESEN, WARTET, Logbuch
 from custom_components.lzs.logik import ART_LETZTER
-from custom_components.lzs.schreiber import Zeile
+from custom_components.lzs.schreiber import Schreiber, Zeile
+from schreiber_teile import im_schreiber
 from test_integration import _einrichten, _liefern
 from test_lebenszeichen_0135 import _mit_lebenszeichen, _zurueck
 from test_notfall_0154 import DB
@@ -33,8 +33,9 @@ from test_pruefung_0124 import DATEN_LB
 
 
 @pytest.fixture(autouse=True)
-def beta(monkeypatch):
-    monkeypatch.setattr(schreiber_modul, "BETA", True)
+def beta():
+    with im_schreiber("BETA", True):
+        yield
 
 
 class PassivDB(DB):
@@ -186,20 +187,20 @@ async def test_arten_erst_mit_aufzeichnung(hass: HomeAssistant, monkeypatch) -> 
     async def merken(self):
         rufe.append(1)
 
-    monkeypatch.setattr(schreiber_modul.Schreiber, "_art_uebernehmen", merken)
+    monkeypatch.setattr(Schreiber, "_art_uebernehmen", merken)
     entry = await _einrichten(hass, PassivDB(), **{OPT_BETA_ACTIVE: False})
     assert rufe == []
     await _optionen(hass, entry, **{OPT_BETA_ACTIVE: True})
     assert rufe == [1]
 
 
-async def test_stabile_fassung_ist_nie_passiv(hass: HomeAssistant, monkeypatch) -> None:
-    monkeypatch.setattr(schreiber_modul, "BETA", False)
-    db = PassivDB()
-    entry = await _einrichten(hass, db, **{OPT_BETA_ACTIVE: False})
-    await _liefern(hass, entry)
-    assert not entry.runtime_data.schreiber.passiv
-    assert db.notfall == [False]
+async def test_stabile_fassung_ist_nie_passiv(hass: HomeAssistant) -> None:
+    with im_schreiber("BETA", False):
+        db = PassivDB()
+        entry = await _einrichten(hass, db, **{OPT_BETA_ACTIVE: False})
+        await _liefern(hass, entry)
+        assert not entry.runtime_data.schreiber.passiv
+        assert db.notfall == [False]
 
 
 # ------------------------------------------------------------------ Logbuch

@@ -137,8 +137,9 @@
           "logbuch_db": "Base de datos del registro de cambios"
         },
         "data_description": {
+          "warteschlange_mb": "100 MB alcanzan para unos 800.000 valores, algo más de once horas con 20 valores por segundo. Cuando la cola está llena, de los valores momentáneos más antiguos se conserva primero solo uno por minuto; si no basta, se pierden y aparecen como un hueco. Las lecturas de contadores y las caídas se conservan siempre. Mientras la base de datos no está disponible, la cola ocupa además aproximadamente el doble en la memoria de Home Assistant.",
           "startsperre": "Durante este tiempo tras el arranque completo de Home Assistant, los valores no válidos (unknown/unavailable) se descartan en silencio y no se marcan como huecos. Los valores válidos siempre se escriben. 0 = desactivado.",
-          "fehler_entitaeten": "Cuando un sensor falla (unknown, unavailable …), se guarda junto a él un código de error como <entity_id>#f1g (1 unknown, 2 unavailable, 3 otro valor no válido, 0 de nuevo válido). El sensor queda limpio. Solo activo a partir del esquema 13 (SQL 013), que conserva estas filas en bruto.",
+          "fehler_entitaeten": "Cuando un sensor falla (unknown, unavailable …), se guarda junto a él un código de error como sensor.xyz#f1g (1 unknown, 2 unavailable, 3 otro valor no válido, 0 de nuevo válido). El sensor queda limpio. Solo activo a partir del esquema 13 (SQL 013), que conserva estas filas en bruto.",
           "attribute_entitaeten": "Sin selección no se guardan atributos, solo valores. Los atributos solo existen en las filas en bruto (unos 10 días).",
           "logbuch_aktiv": "Registra cambios de índice (unidad, device_class, state_class, tipo, cambio de nombre, eliminación, nuevo) en una base de datos aparte, nunca reducida. La base de mediciones no se toca.",
           "logbuch_db": "Base de datos aparte en el mismo servidor, mismo esquema. Crear las tablas una vez con logbuch_001_einrichten.sql."

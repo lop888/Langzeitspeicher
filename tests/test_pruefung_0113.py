@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import random
-from unittest.mock import patch
 
 import pytest
 from homeassistant.core import Context, HomeAssistant
@@ -14,6 +13,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er, 
 from custom_components.lzs import logik as L
 from custom_components.lzs.const import DOMAIN
 from custom_components.lzs.logik import attribute_json
+from schreiber_teile import im_schreiber
 from tests.test_integration import FalscheDB, _einrichten, _liefern, db  # noqa: F401
 
 
@@ -92,14 +92,15 @@ async def test_2_puffer_voll_log_gedrosselt_nichts_verschwiegen(hass: HomeAssist
     await hass.async_block_till_done()
     voll = [r.getMessage() for r in caplog.records if "Puffer voll" in r.getMessage()]
     assert len(voll) == 1  # einmal pro Minute statt 300-mal
-    assert s.stats["verworfen_puffer"] == 300
+    # 0.1.61: von den 300 verdrängten ist je Sensor die letzte noch da, verloren sind 280
+    assert s.stats["verworfen_puffer"] == 280 and len(s._verworfen_stand) == 20
     assert len(s.puffer) == 1_000
     # nach einer Minute kommt die Summe der inzwischen verworfenen Zeilen
     s._puffer_voll_gemeldet -= __import__("datetime").timedelta(seconds=61)
     hass.states.async_set("sensor.z0", "99999")
     await hass.async_block_till_done()
     voll = [r.getMessage() for r in caplog.records if "Puffer voll" in r.getMessage()]
-    assert len(voll) == 2 and "300 Zeilen verworfen" in voll[1] and "seit Start 301" in voll[1]
+    assert len(voll) == 2 and "280 Zeilen verworfen" in voll[1] and "seit Start 281" in voll[1]
 
 
 def _kuerzen_alt(zeilen, maximum, ist_wichtig):
@@ -169,7 +170,7 @@ async def test_4_attributmerker_begrenzt_daten_richtig(hass: HomeAssistant, db: 
     entry = await _einrichten(hass, db, attribute_muster=["*"])
     s = entry.runtime_data.schreiber
     folge = [r * 4 + i for r in range(4) for i in range(4)] + [0, 1]  # 16 Sätze, dann zwei alte wieder
-    with patch("custom_components.lzs.schreiber.ATTR_CACHE_MAX", 5):
+    with im_schreiber("ATTR_CACHE_MAX", 5):
         for k in range(0, len(folge), 4):
             for n in folge[k:k + 4]:
                 hass.states.async_set("sensor.a", str(k + n), {"n": n})

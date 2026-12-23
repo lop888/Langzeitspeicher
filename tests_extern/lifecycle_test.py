@@ -306,7 +306,7 @@ def main():
     record = {"release": "lzs 0.1.39, stable", "ha": version("homeassistant"),
               "python": platform.python_version(), "pytest_ha": version("pytest-homeassistant-custom-component"),
               "sqlite": sqlite3.sqlite_version, "sha256": {p: sha256((comp / p).read_bytes()).hexdigest()
-              for p in ("__init__.py", "logbuch.py", "schreiber.py", "sensor.py")}, "faelle": {}}
+              for p in ("__init__.py", "logbuch.py", *sorted(x.name for x in comp.glob("schreiber*.py")), "sensor.py")}, "faelle": {}}
     for pfad, online, reiz in CASES:
         key = f"{pfad}-{'on' if online else 'off'}-{reiz}"
         if args.fall and key != args.fall:

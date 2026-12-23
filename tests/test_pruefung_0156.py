@@ -273,6 +273,7 @@ class _Zaehlpaket:
     """Paket, das mitzählt, wie oft seine Größe gelesen wird (2 MiB, nur wichtige Zeilen: nichts zu kürzen)."""
 
     gelesen = 0
+    stufe = 0
     zeilen = [Zeile(datetime(2026, 1, 1, tzinfo=UTC), "sensor.x", 1.0, None, None, None, "letzter", None, True)]
 
     @property
@@ -287,6 +288,8 @@ def _selbst(ws, mb: int = 100) -> SimpleNamespace:
                         vergessen=[])
     s._fehler = s.meldungen.append
     s._attr_merker_vergessen = s.vergessen.extend
+    s._verwerfen = len     # 0.1.61: hier zählt nur, was aus den Paketen fliegt (siehe test_ausfall_lang_0161)
+    s._warteschlange_verworfen_offen, s._warteschlange_verworfen_gemeldet = 0, None
     return s
 
 

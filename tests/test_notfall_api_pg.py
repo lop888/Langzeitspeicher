@@ -237,3 +237,30 @@ def test_quelle_ohne_880_klare_meldung(socket_enabled, grund, tmp_path) -> None:
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_unsinnige_angaben_bekommen_eine_antwort(frei) -> None:
+    """0.1.61: Zu viele Felder beendeten die Verbindung ohne Antwort, das Jahr 1 ergab „Unerwarteter Fehler“."""
+    basis, _e = frei
+    status, d, _k = holen(basis + "/api/suche?" + "&".join(f"q{i}=1" for i in range(15)), "")
+    assert status == 400 and d["fehler"]
+    for von, bis in (("0001-01-01T00:00:00+14:00", "2026-12-01T00:00:00+00:00"),
+                     ("2026-12-01T00:00:00+00:00", "9999-12-31T23:59:59-14:00")):
+        assert holen(basis, "/api/verlauf", quelle="beta", eid="sensor.wp_leistung", von=von, bis=bis)[0] == 400
+
+
+def test_viele_abrufe_gleichzeitig_warten_statt_zu_scheitern(frei) -> None:
+    """0.1.61: Die Rolle erlaubt 5 Verbindungen – der sechste gleichzeitige Abruf meldete „nicht erreichbar“."""
+    basis, _e = frei
+    aus: list[int] = []
+
+    def abruf() -> None:
+        for _ in range(4):
+            aus.append(holen(basis, "/api/verlauf", quelle="beta", eid="sensor.wp_leistung", zeitraum="jahr")[0])
+
+    faeden = [threading.Thread(target=abruf) for _ in range(16)]
+    for f in faeden:
+        f.start()
+    for f in faeden:
+        f.join()
+    assert aus == [200] * 64

@@ -40,6 +40,10 @@ class Paket:
     id: uuid.UUID = field(default_factory=uuid.uuid4)
     erstellt: datetime = field(default_factory=dt_util.utcnow)
     groesse: int = 0   # Bytes der Datei
+    # 0.1.61: wie weit gekürzt (0 = voll, 1 = ein Wert je Minute, 2 = nur noch Zählerstände und Ausfälle). Fertige
+    # Pakete werden beim Kürzen übersprungen. Vorher ging jede Minute wieder jede Zeile durch die Hauptschleife –
+    # bei 100 MB rund 800.000 Zeilen, bis über eine Sekunde am Stück.
+    stufe: int = 0
     # 0.1.44: (ältester Zeitpunkt, Zahl wichtiger Zeilen), einmal je Zeilenstand gerechnet.
     # Vorher liefen die Sensor-Attribute bei jeder Meldung über alle Zeilen auf der Platte.
     _kennzahlen: tuple | None = field(default=None, repr=False, compare=False)
@@ -106,6 +110,18 @@ def _loeschen(pfad: str) -> None:
         os.remove(pfad)
     except FileNotFoundError:
         pass
+
+
+def _alle_loeschen(pfade: list[str]) -> tuple[list[str], OSError | None]:
+    """Im Executor (0.1.61). Rückgabe: was sich nicht löschen ließ, und der letzte Fehler dazu."""
+    offen, fehler = [], None
+    for pfad in pfade:
+        try:
+            _loeschen(pfad)
+        except OSError as err:
+            offen.append(pfad)
+            fehler = err
+    return offen, fehler
 
 
 def _alle_laden(ordner: str, zeile_aus_json) -> list[tuple[str, Paket | Exception, int]]:
@@ -196,6 +212,8 @@ class Warteschlange:
         self.pakete: list[Paket] = []
         self.unlesbar: list[str] = []
         self.unlesbar_groesse = 0   # 0.1.36: Bytes unlesbarer Dateien (liegen weiter auf der Platte)
+        self.zu_loeschen: list[str] = []   # 0.1.61: Dateien erledigter Pakete, die noch auf der Platte liegen
+        self._loeschen_gemeldet = False
 
     def _pfad(self, p: Paket) -> str:
         return os.path.join(self.ordner, p.dateiname)
@@ -241,6 +259,31 @@ class Warteschlange:
     async def entfernen(self, p: Paket) -> None:
         await self.hass.async_add_executor_job(_loeschen, self._pfad(p))
         self.pakete = [q for q in self.pakete if q is not p]
+
+    async def erledigen(self, p: Paket, loeschen: bool = True) -> None:
+        """Paket ist angekommen oder sicher in der Quarantäne: aus der Reihe nehmen, Datei löschen.
+
+        0.1.61: Das Löschen darf scheitern (Platte nur noch lesbar, Rechte). Vorher blieb das Paket dann vorn in der
+        Warteschlange: Es ging in jedem Takt erneut an den db-server, und nichts dahinter kam mehr dran – auch keine
+        neuen Werte. Jetzt wird später weiter gelöscht (aufraeumen). Startet HA vorher neu, erkennt der db-server das
+        Paket an seiner ID.
+        loeschen=False: Datei vorerst liegen lassen, weil eine andere Sicherung noch nicht auf der Platte steht.
+        """
+        self.pakete = [q for q in self.pakete if q is not p]
+        self.zu_loeschen += await self._dateien_weg([self._pfad(p)]) if loeschen else [self._pfad(p)]
+
+    async def aufraeumen(self) -> None:
+        """Dateien erledigter Pakete löschen, bei denen es bisher nicht ging. Was wieder scheitert, bleibt vorgemerkt."""
+        self.zu_loeschen = await self._dateien_weg(self.zu_loeschen)
+
+    async def _dateien_weg(self, pfade: list[str]) -> list[str]:
+        """Löschen; Rückgabe: was noch liegt. Gemeldet wird einmal, bis wieder etwas gelöscht werden kann."""
+        offen, fehler = await self.hass.async_add_executor_job(_alle_loeschen, pfade)
+        if offen and not self._loeschen_gemeldet:
+            _LOGGER.warning("Warteschlange: Datei eines gelieferten Pakets nicht löschbar, wird jede Minute erneut "
+                            "versucht: %s", fehler)
+        self._loeschen_gemeldet = bool(offen)
+        return offen
 
     @property
     def zeilen(self) -> int:

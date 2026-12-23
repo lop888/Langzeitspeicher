@@ -8,8 +8,8 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.58"
-VERSION_ERSTELLT = "2026-12-22"
+VERSION = "0.1.61"
+VERSION_ERSTELLT = "2026-12-23"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
 # diese Version arbeiten kann. Ab 5 wird zusätzlich "ausfall_seit" gepflegt.
@@ -223,6 +223,9 @@ ROHDATEN_MIN_TAGE = 10
 # Kürzere Ausfälle kommen nie auf die Platte.
 VERSIEGELN_S = 60
 VERSIEGELN_ZEILEN = 20_000
+# 0.1.61: Ist der db-server nur nicht erreichbar, höchstens so lange bis zum nächsten Versuch (sonst 300 s, siehe
+# logik.wartezeit). Vorher ging es nach einem längeren Ausfall erst bis zu 5 Minuten nach seiner Rückkehr weiter.
+WARTEZEIT_VERBINDUNG_S = 60.0
 # Nachsenden nach einem Ausfall: je Takt höchstens so viele Lieferungen / so lange
 NACHSENDEN_MAX_LIEFERUNGEN = 25
 NACHSENDEN_MAX_S = 3.0
@@ -231,6 +234,14 @@ NACHSENDEN_MAX_S = 3.0
 # dass HA lief und ein unveränderter Sensor weiter gilt. Muss deutlich unter der
 # Lückengrenze von 5 min in _luecken() liegen.
 LEBENSZEICHEN_S = 60
+# 0.1.61: Verworfene Zeitspannen (Puffer oder Warteschlange voll) mit höchstens so viel Abstand gelten als eine.
+# Gleich der Lückengrenze in _luecken(): Sonst zerfiele eine lange Lücke in lauter kurze, die werte() nicht zeigt.
+LUECKE_ABSTAND_S = 300
+# 0.1.61: Meldung „Momentanwerte verworfen“ höchstens so oft (vorher bei voller Warteschlange jede Minute)
+VERWORFEN_MELDEN_S = 900
+# 0.1.61: Datei eines gelieferten Pakets nicht löschbar, Art nicht übernommen: so oft ein neuer Versuch
+AUFRAEUMEN_S = 60
+ART_WIEDERHOLEN_S = 600
 # Letzter Lieferversuch beim Beenden: so lange höchstens warten
 LETZTER_VERSUCH_SEKUNDEN = 15
 SERVICE_QUARANTAENE = "quarantaene_wiederholen"

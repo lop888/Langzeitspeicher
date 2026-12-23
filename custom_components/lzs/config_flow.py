@@ -115,6 +115,16 @@ def _freitext_liste() -> selector.SelectSelector:
     )
 
 
+def _listenfeld(key: str, wert) -> vol.Optional:
+    """Mehrfachfeld mit dem bisherigen Stand als Vorschlag, nicht als Vorgabe.
+
+    0.1.59: Eine geleerte Label-Liste schickt HA nicht mit (Oberfläche: ha-selector-label). Mit einer Vorgabe setzte
+    das Formular dafür still die alte Liste wieder ein – das letzte Label ließ sich nicht entfernen und nicht in
+    eine andere Liste verschieben („steht in zwei Listen“).
+    """
+    return vol.Optional(key, description={"suggested_value": list(wert or [])})
+
+
 def _auswahl(optionen: tuple[str, ...], key: str) -> selector.SelectSelector:
     return selector.SelectSelector(
         selector.SelectSelectorConfig(
@@ -187,7 +197,7 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
             vol.Required(CONF_SSL, default=vorgabe.get(CONF_SSL, SSL_BEVORZUGT)): _auswahl(SSL_MODI, "ssl"),
-            vol.Optional(CONF_SSL_CA, default=vorgabe.get(CONF_SSL_CA, "")): str,
+            vol.Optional(CONF_SSL_CA, description={"suggested_value": vorgabe.get(CONF_SSL_CA, "")}): str,
         })
         return self.async_show_form(step_id="user", data_schema=schema, errors=fehler)
 
@@ -196,7 +206,8 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reconfigure_entry()
         fehler: dict[str, str] = {}
         if user_input is not None:
-            daten = _ca_absolut(self.hass, _bereinigen({**entry.data, **user_input}))
+            # 0.1.59: Ein geleertes Textfeld schickt HA gar nicht mit – fehlt die CA-Datei, ist sie entfernt
+            daten = _ca_absolut(self.hass, _bereinigen({**entry.data, CONF_SSL_CA: "", **user_input}))
             neue_id = _eindeutige_id(daten)
             # Gleiche Verbindung schon als anderer Eintrag vorhanden? Dann nicht doppeln.
             andere = [e for e in self._async_current_entries(include_ignore=False)
@@ -206,7 +217,8 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
             if (f := await _pruefen(daten)) is None:
                 return self.async_update_reload_and_abort(entry, unique_id=neue_id, data=daten)
             fehler["base"] = f
-        d = entry.data
+        # 0.1.61: Nach einem Fehler stehen die eigenen Eingaben wieder da (vorher die alten Werte des Eintrags)
+        d = entry.data if user_input is None else daten
         schema = vol.Schema({
             vol.Required(CONF_HOST, default=d[CONF_HOST]): str,
             vol.Required(CONF_PORT, default=d[CONF_PORT]): int,
@@ -215,7 +227,8 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
             vol.Required(CONF_SSL, default=d.get(CONF_SSL, SSL_BEVORZUGT)): _auswahl(SSL_MODI, "ssl"),
-            vol.Optional(CONF_SSL_CA, default=d.get(CONF_SSL_CA, "")): str,
+            # Vorschlag statt Vorgabe: Eine Vorgabe setzte HA beim Leeren still wieder ein
+            vol.Optional(CONF_SSL_CA, description={"suggested_value": d.get(CONF_SSL_CA, "")}): str,
         })
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=fehler)
 
@@ -231,12 +244,16 @@ class LzsOptionsFlow(OptionsFlow):
     def _opt(self) -> dict:
         return {**DEFAULT_OPTIONS, **self.config_entry.options}
 
-    def _speichern(self, user_input: dict, felder: tuple[str, ...]) -> ConfigFlowResult:
+    def _mit_eingabe(self, user_input: dict | None, felder: tuple[str, ...]) -> dict:
+        """Optionen mit den Eingaben eines Formulars. Geleerte Mehrfachfelder kommen teils gar nicht mit – dann leer."""
         neu = self._opt()
-        for k in felder:
-            # Geleerte Mehrfachfelder kommen teils gar nicht mit – dann leer setzen
-            neu[k] = user_input.get(k, [] if isinstance(DEFAULT_OPTIONS.get(k), list) else DEFAULT_OPTIONS.get(k))
-        return self.async_create_entry(data=neu)
+        if user_input is not None:
+            for k in felder:
+                neu[k] = user_input.get(k, [] if isinstance(DEFAULT_OPTIONS.get(k), list) else DEFAULT_OPTIONS.get(k))
+        return neu
+
+    def _speichern(self, user_input: dict, felder: tuple[str, ...]) -> ConfigFlowResult:
+        return self.async_create_entry(data=self._mit_eingabe(user_input, felder))
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         menue = ["einschliessen", "ausschliessen", "ungueltig", "art", "allgemein", "notfall", "vorschau"]
@@ -255,7 +272,7 @@ class LzsOptionsFlow(OptionsFlow):
             f"{prefix}_globs": _freitext_liste(),
         }
         return vol.Schema({
-            vol.Optional(k, default=o.get(k, [])): sel for k, sel in felder.items()
+            _listenfeld(k, o.get(k)): sel for k, sel in felder.items()
         })
 
     async def async_step_einschliessen(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -300,17 +317,17 @@ class LzsOptionsFlow(OptionsFlow):
                 return self._speichern(user_input, felder)
             if doppelt:
                 fehler["base"] = "ungueltig_doppelt"
-        o = {**self._opt(), **(user_input or {})}
+        o = self._mit_eingabe(user_input, felder)
         schema = vol.Schema({
-            vol.Optional(OPT_INVALID_STATES, default=o[OPT_INVALID_STATES]): _freitext_liste(),
+            _listenfeld(OPT_INVALID_STATES, o.get(OPT_INVALID_STATES)): _freitext_liste(),
             vol.Required(OPT_INVALID_MODE, default=o[OPT_INVALID_MODE]): _auswahl(INVALID_MODES, "modus"),
-            vol.Optional(OPT_MARK_ENTITIES, default=o[OPT_MARK_ENTITIES]): _mehrfach_entitaet(),
-            vol.Optional(OPT_MARK_LABELS, default=o[OPT_MARK_LABELS]): _mehrfach_label(),
-            vol.Optional(OPT_NULL_ENTITIES, default=o[OPT_NULL_ENTITIES]): _mehrfach_entitaet(),
-            vol.Optional(OPT_NULL_LABELS, default=o[OPT_NULL_LABELS]): _mehrfach_label(),
-            vol.Optional(OPT_DROP_ENTITIES, default=o[OPT_DROP_ENTITIES]): _mehrfach_entitaet(),
-            vol.Optional(OPT_DROP_LABELS, default=o[OPT_DROP_LABELS]): _mehrfach_label(),
-            vol.Optional(OPT_FEHLER_AUSNAHMEN, default=o.get(OPT_FEHLER_AUSNAHMEN) or []): _freitext_liste(),
+            _listenfeld(OPT_MARK_ENTITIES, o.get(OPT_MARK_ENTITIES)): _mehrfach_entitaet(),
+            _listenfeld(OPT_MARK_LABELS, o.get(OPT_MARK_LABELS)): _mehrfach_label(),
+            _listenfeld(OPT_NULL_ENTITIES, o.get(OPT_NULL_ENTITIES)): _mehrfach_entitaet(),
+            _listenfeld(OPT_NULL_LABELS, o.get(OPT_NULL_LABELS)): _mehrfach_label(),
+            _listenfeld(OPT_DROP_ENTITIES, o.get(OPT_DROP_ENTITIES)): _mehrfach_entitaet(),
+            _listenfeld(OPT_DROP_LABELS, o.get(OPT_DROP_LABELS)): _mehrfach_label(),
+            _listenfeld(OPT_FEHLER_AUSNAHMEN, o.get(OPT_FEHLER_AUSNAHMEN)): _freitext_liste(),
         })
         return self.async_show_form(step_id="ungueltig", data_schema=schema, errors=fehler)
 
@@ -318,14 +335,14 @@ class LzsOptionsFlow(OptionsFlow):
         felder = (OPT_ART_LETZTER, OPT_ART_MITTEL)
         fehler: dict[str, str] = {}
         if user_input is not None:
-            doppelt = set(user_input.get(OPT_ART_LETZTER, [])) & set(user_input.get(OPT_ART_MITTEL, []))
+            doppelt = set(user_input.get(OPT_ART_LETZTER) or []) & set(user_input.get(OPT_ART_MITTEL) or [])
             if not doppelt:
                 return self._speichern(user_input, felder)
             fehler["base"] = "art_doppelt"
-        o = {**self._opt(), **(user_input or {})}
+        o = self._mit_eingabe(user_input, felder)
         schema = vol.Schema({
-            vol.Optional(OPT_ART_LETZTER, default=o[OPT_ART_LETZTER]): _mehrfach_entitaet(),
-            vol.Optional(OPT_ART_MITTEL, default=o[OPT_ART_MITTEL]): _mehrfach_entitaet(),
+            _listenfeld(OPT_ART_LETZTER, o.get(OPT_ART_LETZTER)): _mehrfach_entitaet(),
+            _listenfeld(OPT_ART_MITTEL, o.get(OPT_ART_MITTEL)): _mehrfach_entitaet(),
         })
         return self.async_show_form(step_id="art", data_schema=schema, errors=fehler)
 
@@ -335,7 +352,7 @@ class LzsOptionsFlow(OptionsFlow):
         if user_input is not None:
             db = str(user_input.get(OPT_LOGBUCH_DB) or "").strip()
             if not schema_gueltig(db):
-                return self.async_show_form(step_id="allgemein", data_schema=self._allgemein_schema({**self._opt(), **user_input}),
+                return self.async_show_form(step_id="allgemein", data_schema=self._allgemein_schema(self._mit_eingabe(user_input, felder)),
                                             errors={OPT_LOGBUCH_DB: "logbuch_db_ungueltig"})
             user_input[OPT_LOGBUCH_DB] = db
             user_input[OPT_INTERVAL] = int(user_input[OPT_INTERVAL])
@@ -349,9 +366,9 @@ class LzsOptionsFlow(OptionsFlow):
         return vol.Schema({
             vol.Required(OPT_IGNORE_ATTR_ONLY, default=o[OPT_IGNORE_ATTR_ONLY]): selector.BooleanSelector(),
             vol.Required(OPT_STORE_ATTRIBUTES, default=o[OPT_STORE_ATTRIBUTES]): selector.BooleanSelector(),
-            vol.Optional(OPT_ATTR_ENTITIES, default=o.get(OPT_ATTR_ENTITIES, [])): _mehrfach_entitaet(),
-            vol.Optional(OPT_ATTR_LABELS, default=o.get(OPT_ATTR_LABELS, [])): _mehrfach_label(),
-            vol.Optional(OPT_ATTR_GLOBS, default=o.get(OPT_ATTR_GLOBS, [])): _freitext_liste(),
+            _listenfeld(OPT_ATTR_ENTITIES, o.get(OPT_ATTR_ENTITIES)): _mehrfach_entitaet(),
+            _listenfeld(OPT_ATTR_LABELS, o.get(OPT_ATTR_LABELS)): _mehrfach_label(),
+            _listenfeld(OPT_ATTR_GLOBS, o.get(OPT_ATTR_GLOBS)): _freitext_liste(),
             vol.Required(OPT_INTERVAL, default=o[OPT_INTERVAL]): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=5, max=30, step=1, unit_of_measurement="s",
                                               mode=selector.NumberSelectorMode.SLIDER)
@@ -398,8 +415,9 @@ class LzsOptionsFlow(OptionsFlow):
         alle = sorted(self.hass.states.async_entity_ids())
         if lz is not None:
             s = lz.schreiber
-            gespeichert = [e for e in alle
-                           if not s.eigene_entitaet(e) and entscheide(regeln, s.fakten(e))]
+            # 0.1.61: mit „Immer senden“, „Nie senden“ und Profilen – vorher nur die Filterregeln, die Zahl
+            # stimmte dann nicht mit dem überein, was wirklich gespeichert wird
+            gespeichert = [e for e in alle if s.nach_einstellungen(e)]
             beta_jetzt = sum(1 for e in alle if s.wird_geschrieben(e, zeitfenster_pruefen=False))
         else:
             gespeichert = [e for e in alle if entscheide(regeln, Fakten(entity_id=e))]

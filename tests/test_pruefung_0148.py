@@ -6,7 +6,7 @@ Blieb ein Sensor danach ungültig, kam kein neues Event mehr: Die Fehler-Entitä
 (bzw. auf ihrem alten Code), der laufende Ausfall fehlte in Ausfall-Liste, Rangliste und Board, bis
 sich der Sensor wieder änderte oder HA neu startete.
 
-Gegenprobe: _fehler_nachpruefen in schreiber.py zu `return` machen – die Tests mit "nachgetragen"
+Gegenprobe: _fehler_nachpruefen in schreiber_start.py zu `return` machen – die Tests mit "nachgetragen"
 schlagen fehl.
 """
 
