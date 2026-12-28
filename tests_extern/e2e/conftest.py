@@ -10,6 +10,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "tests"))
 
 import pg_schranke  # noqa: E402
+from testumgebung import pool_zeitgeber  # noqa: E402, F401  (Fixture; leitet dabei auch den alten Namen des HA-Testpakets um)
 
 
 @pytest.fixture(autouse=True)

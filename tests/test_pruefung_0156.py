@@ -283,12 +283,13 @@ class _Zaehlpaket:
 
 
 def _selbst(ws, mb: int = 100) -> SimpleNamespace:
-    s = SimpleNamespace(warteschlange=ws, opt={OPT_WARTESCHLANGE_MB: mb}, _offen_paket=None,
+    s = SimpleNamespace(warteschlange=ws, opt={OPT_WARTESCHLANGE_MB: mb}, _offen_paket=None, _lebend_gesichert=[],
                         _warteschlange_voll_gemeldet=True, stats={"verworfen_warteschlange": 0}, meldungen=[],
                         vergessen=[])
     s._fehler = s.meldungen.append
     s._attr_merker_vergessen = s.vergessen.extend
     s._verwerfen = len     # 0.1.61: hier zählt nur, was aus den Paketen fliegt (siehe test_ausfall_lang_0161)
+    s._luecke_merken = lambda *_a: None
     s._warteschlange_verworfen_offen, s._warteschlange_verworfen_gemeldet = 0, None
     return s
 
@@ -356,6 +357,7 @@ async def test_o1_gleiches_ergebnis_wie_vorher(hass: HomeAssistant, tmp_path, fa
                 zs.append(Zeile(basis + timedelta(seconds=rnd.randrange(7200)), f"sensor.e{rnd.randrange(12)}",
                                 None if wichtig and rnd.random() < 0.5 else rnd.random(), None, None, None,
                                 "mittel", "W", wichtig))
+            zs.sort(key=lambda z: z.zeit)       # 0.1.66: wie im Betrieb. Für den Rest siehe test_reihenfolge_0166
             aus.append(zs)
         return aus
 

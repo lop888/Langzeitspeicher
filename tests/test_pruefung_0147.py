@@ -165,7 +165,7 @@ async def test_ausfall_in_der_mindestdauer_endet_in_der_pause(hass: HomeAssistan
     hass.states.async_set("sensor.a", "3")
     await hass.async_block_till_done()
     assert "sensor.a" not in s._fehler_wartet
-    s._fehler_faellig(alle=True)
+    s._fehler_faellig()
     await _liefern(hass, entry)
     assert F not in db.register or db.werte(F) == []
 
@@ -251,6 +251,6 @@ async def test_ausschliessen_verwirft_ausfall_in_der_mindestdauer(hass: HomeAssi
     assert "sensor.a" in s._fehler_wartet
     await _optionen(hass, entry, exc_entities=["sensor.a"])
     assert "sensor.a" not in s._fehler_wartet
-    s._fehler_faellig(alle=True)
+    s._fehler_faellig()
     await _liefern(hass, entry)
     assert F not in db.register or db.werte(F) == []

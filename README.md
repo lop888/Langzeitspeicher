@@ -5,7 +5,7 @@ Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
 und räumt selbst auf, die Integration filtert, puffert und liefert. Alles wird über die
 HA-Oberfläche eingestellt.
 
-> **Status: Vorabversion (0.1.x, aktuell 0.1.61).** Seit Ende 2026 im täglichen Einsatz mit rund
+> **Status: Vorabversion (0.1.x, aktuell 0.1.67).** Seit Ende 2026 im täglichen Einsatz mit rund
 > 2.000 Entitäten und ~1,5 Mio. Zeilen am Tag. Schnittstellen und Skripte können sich
 > noch ändern. Vor dem Einsatz bitte [Einrichtung](#einrichtung) ganz lesen.
 
@@ -80,6 +80,8 @@ Ausführliches zu Speicherstufen, Fehlerverhalten und Altdaten: [docs/BETRIEB.md
 
 **Bedienen**
 - Ein-/Ausschluss nach Entität, Label, Gerät, Bereich, Domain und Muster, mit Vorschau.
+- **Export** in die HA-Langzeitstatistik und Import aus dem HA-Recorder, auch für eine einzelne
+  Entität und unter anderem Namen.
 - Regeln auch per Dienst (für eigene Dashboards), Erklärung „warum wird X (nicht) gespeichert?“.
 - Diagnose-Sensoren (u. a. Schema-Status, TLS-Ampel, Index-Gedächtnis), Diagnose-Download,
   Reparatur-Meldungen.
@@ -111,13 +113,17 @@ custom_components/lzs/    die Integration
   logbuch.py              Index-Gedächtnis (optional, eigene DB)
   einlesen.py             Import aus dem HA-Recorder (Ablauf, Abgleich, Fortsetzen)
   einlesen_logik.py       Import: Zonen, Filter und Nachbildung des Betriebs (ohne HA, einzeln getestet)
+  ausgeben*.py            Export in die HA-Langzeitstatistik (docs/EXPORT.md)
+  paar_logik.py           eine einzelne Entität im- oder exportieren, auch unter anderem Namen
+  hinterlassen.py         was nach dem Löschen des Eintrags noch auf Lieferung wartet
   config_flow.py          Einrichtung und Optionen
   sensor.py               Diagnose-Sensoren
 sql/                      Skripte für den Server (001–018 in Reihenfolge, Rest Werkzeuge)
 tests/                    pytest (mit und ohne PostgreSQL)
 tools/build_beta.py       baut einen parallelen Beta-Kanal (Domain lzs_beta) aus demselben Code
 server/notfall_api/       Notfall-API (optional): Dienst, Einrichtung, Anleitung
-docs/BETRIEB.md           Speicherstufen, Fehlerverhalten, Altdaten im Detail
+docs/BETRIEB.md           Speicherstufen, Fehlerverhalten, Altdaten, Updates und Sicherung im Detail
+docs/EXPORT.md            Export in die HA-Langzeitstatistik und einzelne Entität im Detail
 ```
 
 ## Voraussetzungen
@@ -162,6 +168,9 @@ Import und verhindert, dass sich Import und Job gegenseitig abbrechen. Die Ausga
 Kontrolle danach mit `997_abgleich_skripte.sql`.
 
 Optional (empfohlen): Ausfall-Liste und Board-Funktionen `842`–`845`, Job-Wächter `860`.
+Ab 0.1.65 außerdem `861` (Schutz, falls die Uhr des Servers einmal falsch geht) und `862` (Verläufe drei- bis
+neunmal so schnell lesen). Beide ändern keine Messdaten und keine Schema-Version. Wer `018` später noch einmal
+einspielt, führt danach auch `861` und `862` wieder aus.
 Notfall-API: `880` und `server/notfall_api` (siehe [Notfall-API](#notfall-api-ab-0154)).
 Index-Gedächtnis (optional, eigene DB): `logbuch_001_einrichten.sql`, danach
 `logbuch_002_ereignis_id.sql` (doppelsicheres Schreiben ab 0.1.40).
@@ -340,6 +349,19 @@ Startsperre bei jedem früheren HA-Start, Mindestdauer und Ausnahmen der Fehler-
 in kleinen Häppchen (der Betrieb hat Vorrang), wartet bei einem Ausfall des Servers und setzt nach
 einem HA-Neustart an seinem Stand fort.
 
+### Export in die HA-Langzeitstatistik (ab 0.1.62)
+
+Der Rückweg: Stundenwerte aus lzs kommen in die Langzeitstatistik von Home Assistant – etwa wenn die HA-Datenbank verloren
+ging oder Lücken hat. Danach stimmen Energie-Dashboard und Statistik-Graphen wieder. Erst `export_vorschau`, dann mit
+denselben Angaben `export_starten`; `export_abbrechen` beendet ihn. Stand: Sensor „Export“. Braucht SQL 014.
+
+- **Nur Stundenwerte.** Der Verlauf der letzten Tage, Schalter, Binärsensoren und Texte lassen sich in HA nicht zurückschreiben.
+- **In der Vorgabe nur fehlende Stunden.** Ersetzen geht mit `modus: ueberschreiben`, dann mit Sicherung der alten Werte.
+- **Von selbst läuft er nie**, und geschrieben wird nur über den offiziellen Weg des Recorders.
+- **Eine einzelne Entität** geht in beide Richtungen, auch unter anderem Namen: `quelle_entitaet` und `ziel_entitaet`.
+
+Alle Angaben, Beispiele und Grenzen: [docs/EXPORT.md](docs/EXPORT.md).
+
 ### Notfall-API (ab 0.1.54)
 
 Eine Seite auf dem DB-Server, die direkt aus dem Langzeitspeicher liest – für die Zeit, in der Home
@@ -367,15 +389,16 @@ Alle unter dem Gerät „Langzeitspeicher (<schema>)“:
 | Letzte Lieferung | Zeitpunkt der letzten bestätigten Lieferung |
 | Puffer | Zeilen im Speicher |
 | Werte in Warteschlange | alles noch nicht Gelieferte; `davon_zaehler`, `auf_platte_mb`, `pakete`, `aeltester_wert`, `verworfen_momentanwerte` |
-| Schreibfehler | Anzahl; Attribut `letzter_fehler` und die letzten Fehler |
+| Schreibfehler | Anzahl; Attribut `letzter_fehler` und die letzten Fehler; `einheit_abweichend` und `nicht_registrierbar` nennen höchstens 50 Namen, dazu die Anzahl (ab 0.1.67) |
 | Geschriebene Zeilen | seit Start |
 | Gespeicherte Entitäten | laut Regeln |
 | Quarantäne | Zeilen in abgelehnten Lieferungen |
-| DB-Jobs mit Fehler | Timescale-Jobs des Schemas mit Fehler |
+| DB-Jobs mit Fehler | Timescale-Jobs des Schemas mit Fehler oder mit „steht bis …“, wenn die Uhr des Servers falsch ging; `uhr_abweichung_s` |
 | Zeilen 24 h (DB) | was der Server in 24 h bekommen hat |
 | Regeln | aktuelle Regeln und Profile (für Dashboards) |
 | Letzte Index-Änderung | nur mit Index-Gedächtnis |
 | Import | Stand des Imports aus dem HA-Recorder (`bereit`, `laeuft`, `wartet`, `fertig`, `abgebrochen`, `fehler`); Attribute u. a. `fortschritt`, `bearbeitet_bis`, `roh_zeilen`, `archiv_stunden`, `schon_da` |
+| Export | Stand des Exports in die Langzeitstatistik (`bereit`, `laeuft`, `wartet`, `fertig`, `konflikte`, `abgebrochen`, `fehler`) mit Zählern und Protokoll |
 
 ## Dienste
 
@@ -386,6 +409,7 @@ Alle unter dem Gerät „Langzeitspeicher (<schema>)“:
 | `lzs.regel_erklaeren` | warum eine Entität (nicht) gespeichert wird, welche Art, welcher Lücken-Modus |
 | `lzs.profil_setzen` / `lzs.profil_loeschen` / `lzs.profil_ziel` / `lzs.profil_pruefen` | Profile verwalten und testen |
 | `lzs.import_vorschau` / `lzs.import_starten` / `lzs.import_abbrechen` | Import aus dem HA-Recorder: erst ansehen, dann starten (siehe [Bedienung](#import-aus-dem-ha-recorder-ab-0145)) |
+| `lzs.export_vorschau` / `lzs.export_starten` / `lzs.export_abbrechen` | Export in die HA-Langzeitstatistik (siehe [docs/EXPORT.md](docs/EXPORT.md)) |
 
 Änderungsdienste sind nur für Administratoren.
 
@@ -430,6 +454,9 @@ wie sie einen Rücksprung behandelt – am ehrlichsten als Lücke statt als nega
 | HA wird beendet | letzter Versuch (max. 15 s), Rest wird gesichert und beim Start unter fester ID geliefert; danach schließt das Index-Gedächtnis ab (auch Einträge aus dem letzten Lauf) |
 | Sicherung auf der Platte scheitert | nichts wird abgelöst oder gelöscht, bevor die Sicherung gelingt; der Start bricht deshalb nicht ab, die Sicherung wird im nächsten Takt nachgeholt |
 | HA-Platte voll oder nur noch lesbar | geliefert wird weiter; lässt sich die Datei eines schon gelieferten Pakets nicht löschen, wird es jede Minute erneut versucht (ab 0.1.61) |
+| Eintrag gelöscht (ab 0.1.67) | wartet nichts mehr, räumt die Integration ihre Dateien weg; sonst bleiben die Werte liegen, HA zeigt eine Benachrichtigung, und ein neuer Eintrag mit derselben Datenbank liefert sie nach |
+| DB aus einer Sicherung zurückgespielt (ab 0.1.65) | HA kann weiterlaufen: Die Integration wartet, bis alles eingespielt ist, erkennt den älteren Stand und lädt die Entitäten neu ([Anleitung](docs/BETRIEB.md#datenbank-aus-einer-sicherung-zurückspielen)) |
+| HA-Rechner angehalten, Absturz, Stromausfall (ab 0.1.63/0.1.65) | die Zeit ohne Aufzeichnung erscheint als Lücke, nicht als gerade Linie |
 | DB gewechselt (Reconfigure, Restore) | offene Lieferungen werden vor dem Senden gegen das aktuelle Register geprüft und über die Entitätsnamen neu zugeordnet (ab 0.1.42) |
 
 Details: [docs/BETRIEB.md](docs/BETRIEB.md).
@@ -467,8 +494,11 @@ Details: [docs/BETRIEB.md](docs/BETRIEB.md).
 | `842`–`845` | Ausfall-Liste mit Ausnahmen, Board-Funktion `fehler_board()` (alle 5 min vorausgerechnet) |
 | `846_archiv_groessen.sql` | Größen des Archivs einzeln in `groessen_mb()`. Setzt diese Board-Funktion (Skript 840) voraus, die hier nicht enthalten ist |
 | `880_notfall_api.sql`, `server/notfall_api/` | Notfall-API: Sperre, Abfrage-Funktionen und Webseite für die Zeit ohne Home Assistant |
-| `851_ausfall_schliessen.sql` | offene Ausfälle genannter Entitäten von Hand schließen, die es in HA nicht mehr gibt (Altfälle von vor 0.1.47; fügt je Name höchstens eine Zeile hinzu) |
+| `851_ausfall_schliessen.sql` | offene Ausfälle genannter Entitäten von Hand schließen, die es in HA nicht mehr gibt (ab 0.1.64 macht das die Integration selbst; fügt je Name höchstens eine Zeile hinzu) |
 | `860_job_waechter.sql` | `job_waechter()`: fehlgeschlagene, überfällige, hängende Timescale-Jobs einer DB |
+| `861_uhr_absichern.sql` | Schutz und Reparatur, wenn die Uhr des Servers falsch ging: weckt stehende Jobs, verhindert zu frühes Löschen |
+| `862_lesen_schnell.sql` | `werte()`, Lücken und `ltss_kompat` schneller; vergleicht alt und neu an den eigenen Daten und bricht bei jedem Unterschied ab |
+| `server/umstieg_stabil.sh` | hebt eine Datenbank vom Stand 0.1.22 (Schema 12) in einem Rutsch auf 18: prüfen, sichern, einspielen, kontrollieren |
 | `870_restore_test.sh` | Backup-Probe: letzten `pg_dump` in eine Wegwerf-DB, Stichproben vergleichen, wöchentlich per Cron |
 | `800` / `810` / `985` | Übernahme der LTSS-Daten (nur lesend aus LTSS) und Vergleich |
 | `logbuch_001_einrichten.sql` | eigene DB für das Index-Gedächtnis |
@@ -561,7 +591,14 @@ Lebenszeichen, Index-Gedächtnis). So kann eine zweite HA-Instanz am selben Sche
   nicht festgelegt), und nach dem Löschen der Rohdaten kommt auch der Anfangswert von dort. Bei zwei Texten hält der
   Löschwächter in `lzs_aufraeumen` ab SQL 018 nicht mehr an; steht in der Stufe ein Text, den es in den Rohdaten nicht
   gibt, hält er weiter an.
-- Entitäten, die abwechselnd Zahlen und Texte liefern, sind mit dem Zufallstest nicht geprüft.
+- Entitäten, die abwechselnd Zahlen und Texte liefern (z. B. eine Restzeit, die am Ende „fertig“ meldet): In Rastern
+  ohne eigenen Eintrag steht immer der letzte Eintrag. Ob daneben auch der ältere Eintrag der anderen Art steht (die
+  letzte Zahl neben dem Text), hängt vom Beginn der Abfrage ab. Kamen Zahl und Text in derselben Stunde und danach über
+  zehn Tage nichts mehr, weiß lzs nicht mehr, was davon zuletzt galt (die Rohdaten sind gelöscht): Das Zeitmittel, in das
+  der nächste Wert fällt, rechnet dann bis dahin mit der Zahl.
+- Nachgelieferte Werte (nach einem Ausfall, Import) stehen sofort in den Rohdaten, in den Stufen erst nach dem
+  nächsten Lauf ihrer Jobs. Bis dahin zeigt `werte()` für diese Zeit den Stand von davor.
+- Vor einem Rückweg von 0.1.67 oder 0.1.66 auf 0.1.65 oder älter sollte der Sensor „Werte in Warteschlange“ 0 zeigen.
 - Import: Daten zwischen dem Start der eigenen Aufzeichnung (`start_neu`) und den letzten 7 Tagen
   (gesperrte Zone) lassen sich nicht importieren. Was für eine Zeit als Lücke festgehalten ist
   (`keine_daten`), bleibt eine Lücke – importierte Werte darin werden angezeigt, die Zeit zwischen
@@ -600,9 +637,11 @@ entity states in **PostgreSQL + TimescaleDB** on a separate server.
   when the server is down at boot, quarantine for rejected data, schema version check with
   repair issues.
 - Include/exclude by entity, label, device, area, domain and pattern; time-based profiles;
-  15 diagnostic sensors.
+  16 diagnostic sensors.
 - Import from the HA recorder (since 0.1.45): backfills what the recorder has and lzs lacks, with a
   preview, in the background, without duplicates.
+- Export into the Home Assistant long-term statistics (since 0.1.62), also for a single entity or under a
+  different name; see [docs/EXPORT.md](docs/EXPORT.md) (German).
 - Optional emergency web page on the database server (since 0.1.54): look up values and history while Home
   Assistant is down. Locked until you enable it in the integration options.
 

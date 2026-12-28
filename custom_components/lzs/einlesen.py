@@ -40,18 +40,19 @@ from .const import (
     IMPORT_GRUPPE,
     IMPORT_LIEFERUNG_MAX,
     IMPORT_PAUSE_S,
-    IMPORT_QUELLE,
     IMPORT_ROH_FENSTER_H,
     IMPORT_ROH_MAX_TAGE,
     IMPORT_ROH_TAGE,
     IMPORT_SPEICHERN_S,
     IMPORT_STATISTIK_FENSTER_TAGE,
     IMPORT_WARTEN_S,
+    LAUF_ENDE_S,
+    MODE_NULL,
     OPT_IGNORE_ATTR_ONLY,
     OPT_STARTSPERRE,
     SIGNAL_STATS,
 )
-from .db import Lieferung, ist_datenfehler
+from .db import Lieferung, Zurueckgespielt, ist_datenfehler
 from .einlesen_logik import (
     FILTER_REGELN,
     QUELLE_AUTO,
@@ -75,7 +76,9 @@ from .einlesen_logik import (
     zeitraum,
     zonen,
 )
-from .logik import attribute_json, fehler_code, fehler_entitaet, ist_fehler_entitaet, wert_aufteilen
+from .einlesen_paar import PaarTeil
+from .logik import attribute_json, fehler_code, fehler_entitaet, ist_fehler_entitaet, plan_pruefen, wert_aufteilen
+from .paar_logik import ist_paar, paar_angaben
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,7 +90,9 @@ _RAND = timedelta(milliseconds=2)
 
 ZAEHLER = ("roh_zeilen", "fehler_zeilen", "archiv_stunden", "schon_da", "archiv_schon_da", "verworfen_datenfehler",
            "verworfen_ungueltig", "verworfen_start", "gesperrt", "nachgeholt", "nur_attribute",
-           "zu_alt_uebersprungen", "fenster")
+           "zu_alt_uebersprungen", "fenster",
+           # 0.1.62, in eine andere Entität: kein Platz, weil das Ziel dort eigene Werte hat; Lücken im Archiv
+           "ziel_belegt", "luecken")
 
 ZUSTAND_BEREIT = "bereit"
 ZUSTAND_LAEUFT = "laeuft"
@@ -246,35 +251,48 @@ def _rec_mit_zustaenden(hass: HomeAssistant, eids: list[str], bis: datetime) -> 
 
 
 def _rec_laeufe(hass: HomeAssistant, von: datetime, bis: datetime, sperre_s: float) -> list[tuple[str, str]]:
-    """Startsperren der HA-Läufe in [von, bis): Beginn des Laufs bis "HA gestartet" + Startsperre.
+    """Neustarts von HA in [von, bis): Herunterfahren bis "HA gestartet" + Startsperre.
 
-    Wie im Betrieb: lzs verwirft Ungültiges vom Laden bis Startsperre-Sekunden nach dem Start.
-    Ohne Start-Ereignis im Recorder wird mit 5 Minuten Hochlaufzeit gerechnet.
+    Wie im Betrieb: lzs verwirft Ungültiges, solange HA herunterfährt (0.1.64), und vom Laden bis Startsperre-Sekunden
+    nach dem Start. Steht im Recorder kein Herunterfahren (HA abgestürzt), beginnt die Sperre mit dem Lauf; ohne
+    Start-Ereignis wird mit 5 Minuten Hochlaufzeit gerechnet. Zwei Neustarts kurz nacheinander gelten als einer: Am
+    Ende der ersten Sperre lief HA da nicht mehr, vorher entstand dort ein Ausfall, den es nicht gab.
     """
     from homeassistant.components.recorder.db_schema import Events, EventTypes, RecorderRuns  # noqa: PLC0415
     from homeassistant.components.recorder.util import session_scope  # noqa: PLC0415
-    from sqlalchemy import select  # noqa: PLC0415
+    from sqlalchemy import func, select  # noqa: PLC0415
 
     def utc(x: datetime) -> datetime:
         return x.replace(tzinfo=UTC) if x.tzinfo is None else x.astimezone(UTC)
 
-    aus = []
+    aus: list[list[datetime]] = []
+    ab = von - timedelta(days=1)
     with session_scope(hass=hass, read_only=True) as s:
-        starts = [utc(r[0]) for r in s.execute(select(RecorderRuns.start).where(
-            RecorderRuns.start >= von - timedelta(days=1), RecorderRuns.start < bis))]
-        typ = s.execute(select(EventTypes.event_type_id).where(
-            EventTypes.event_type == "homeassistant_started")).scalar()
-        for st in sorted(starts):
-            gestartet = None
-            if typ is not None:
-                ts = s.execute(select(Events.time_fired_ts).where(
-                    Events.event_type_id == typ, Events.time_fired_ts >= st.timestamp(),
-                    Events.time_fired_ts < (st + timedelta(hours=1)).timestamp())
-                    .order_by(Events.time_fired_ts).limit(1)).scalar()
-                gestartet = _zeit(ts) if ts is not None else None
+        # auch der erste Start nach "bis": HA kann davor schon heruntergefahren sein
+        starts = sorted(utc(r[0]) for r in s.execute(select(RecorderRuns.start).where(
+            RecorderRuns.start >= ab, RecorderRuns.start < bis + timedelta(days=1))))
+        davor = s.execute(select(func.max(RecorderRuns.start)).where(RecorderRuns.start < ab)).scalar()
+        typen = {n: i for i, n in s.execute(select(EventTypes.event_type_id, EventTypes.event_type).where(
+            EventTypes.event_type.in_(("homeassistant_started", "homeassistant_stop"))))}
+
+        def ereignis(name: str, a: datetime, b: datetime, welches) -> datetime | None:
+            """Zeitpunkt des ersten (func.min) oder letzten (func.max) solchen Ereignisses in [a, b)."""
+            ts = None if name not in typen else s.execute(select(welches(Events.time_fired_ts)).where(
+                Events.event_type_id == typen[name], Events.time_fired_ts >= a.timestamp(),
+                Events.time_fired_ts < b.timestamp())).scalar()
+            return _zeit(ts) if ts is not None else None
+
+        vorher = utc(davor) if davor is not None else None
+        for st in starts:
+            beendet = ereignis("homeassistant_stop", vorher, st, func.max) if vorher is not None else None
+            gestartet = ereignis("homeassistant_started", st, st + timedelta(hours=1), func.min)
             ende = (gestartet or st + timedelta(minutes=5)) + timedelta(seconds=sperre_s)
-            aus.append((st.isoformat(), ende.isoformat()))
-    return aus
+            if aus and (beendet or st) <= aus[-1][1]:
+                aus[-1][1] = max(aus[-1][1], ende)
+            else:
+                aus.append([beendet or st, ende])
+            vorher = st
+    return [(a.isoformat(), b.isoformat()) for a, b in aus]
 
 
 def _rec_zustaende(hass: HomeAssistant, eids: list[str], a: datetime, b: datetime, mit_start: bool,
@@ -297,7 +315,7 @@ def _rec_statistik(hass: HomeAssistant, ids: list[str], a: datetime, b: datetime
 
 # ------------------------------------------------------------------ Einleser
 
-class Einleser:
+class Einleser(PaarTeil):
     """Ein Import je Eintrag; Stand fürs Board im Sensor „Import"."""
 
     def __init__(self, hass: HomeAssistant, schreiber, entry_id: str) -> None:
@@ -354,8 +372,11 @@ class Einleser:
         if not self.db.verbunden or self.s.offline:
             raise ValueError("db-server nicht erreichbar – Import erst, wenn die Verbindung steht")
         quelle = p["quelle"]
-        ueb = await inst.async_add_executor_job(_rec_uebersicht, self.hass, quelle != QUELLE_ZUSTAENDE)
+        ueb = await inst.async_add_executor_job(
+            _rec_uebersicht, self.hass, quelle != QUELLE_ZUSTAENDE or bool(p.get("quelle_entitaet")))
         jetzt = dt_util.utcnow()
+        if p.get("quelle_entitaet"):
+            self._einzeln_vorhanden(p, set(ueb["entitaeten"]) | set(ueb["statistik"]))
         aeltester = ueb["aeltester_zustand"]
         if quelle != QUELLE_ZUSTAENDE and ueb["aeltester_statistik"] is not None:
             aeltester = min(filter(None, (aeltester, ueb["aeltester_statistik"])))
@@ -393,7 +414,7 @@ class Einleser:
             e for e in eids if not rec_filter(e)]
         if nicht_aufgezeichnet:
             hinweise.append(_ohne_recorder_text(nicht_aufgezeichnet))
-        return {
+        plan = {
             "id": str(uuid.uuid4()),
             "angaben": {**p, "von": _iso(p.get("von")), "bis": _iso(p.get("bis"))},
             "von": _iso(von), "bis": _iso(bis), "erstellt": _iso(jetzt),
@@ -407,6 +428,10 @@ class Einleser:
             "nicht_aufgezeichnet": nicht_aufgezeichnet,
             "hinweise": hinweise,
         }
+        if ist_paar(p):
+            hinweise.insert(0, f"Aus {p['quelle_entitaet']} (Home Assistant) nach {p['ziel_entitaet']} (lzs)")
+            await self._paar_planen(inst, plan, ueb["statistik"], start_neu, roh_geloescht, jetzt)
+        return plan
 
     async def vorschau(self, p: dict) -> dict:
         plan = await self.planen(p)
@@ -426,12 +451,14 @@ class Einleser:
         if roh is not None:
             roh_zust, _x = await inst.async_add_executor_job(
                 _rec_zaehlen, self.hass, plan["entitaeten"], _dt(roh["von"]), _dt(roh["bis"]), None, None)
-        nummern = [self.s._register[e][0] for e in plan["entitaeten"] if e in self.s._register]
+        paar = ist_paar(p)
+        ziele = [p["ziel_entitaet"]] if paar else plan["entitaeten"]
+        nummern = [self.s._register[e][0] for e in ziele if e in self.s._register]
         roh_n, arch_n = await self.db.import_bestand(nummern, von, bis)
         # Rohzone: lzs hat Werte, der Recorder bis zu ihrem Ende keinen einzigen Zustand -> dort nichts zu holen
         ohne = set(plan["nicht_aufgezeichnet"])
         hinweise = list(plan["hinweise"])
-        if roh is not None and p["quelle"] != QUELLE_STATISTIK and nummern:
+        if roh is not None and p["quelle"] != QUELLE_STATISTIK and nummern and not paar:
             r_von, r_bis = _dt(roh["von"]), _dt(roh["bis"])
             nr_eid = {self.s._register[e][0]: e for e in plan["entitaeten"] if e in self.s._register}
             in_lzs = {nr_eid[n] for n in await self.db.roh_entitaeten(list(nr_eid), r_von, r_bis)}
@@ -447,6 +474,8 @@ class Einleser:
             "zonen": plan["zonen"],
             "entitaeten": len(plan["entitaeten"]),
             "entitaeten_liste": plan["entitaeten"][:200],
+            **{k: p[k] for k in ("quelle_entitaet", "ziel_entitaet") if p.get(k)},
+            **self._paar_vorschau(plan),
             "recorder_zustaende": zust,
             "recorder_statistik_stunden": stat,
             "recorder_aeltester_zustand": plan["horizont"],
@@ -471,6 +500,12 @@ class Einleser:
         self._startet = True
         try:
             plan = await self.planen(p)
+            for grund in ("unklar", "nichts"):
+                if (plan.get("paar") or {}).get(grund):
+                    raise ValueError(plan["paar"][grund])
+            if p.get("quelle_entitaet") and plan["zonen"] and all("grund" in z for z in plan["zonen"]):
+                # Sonst liefe der Import an und wäre ohne eine Zeile „fertig“
+                raise ValueError(f"{p['quelle_entitaet']}: In diesem Zeitraum nimmt lzs nichts an – {plan['zonen'][0]['grund']}")
             plan["stand"] = {"zone": 0, "teil": 0, "ab": None, "gruppe": 0}
             plan["zaehler"] = dict.fromkeys(ZAEHLER, 0)
             plan["zustand"] = ZUSTAND_LAEUFT
@@ -489,7 +524,7 @@ class Einleser:
         finally:
             self._startet = False
         return {"id": plan["id"], "von": plan["von"], "bis": plan["bis"], "entitaeten": len(plan["entitaeten"]),
-                "zonen": plan["zonen"], "hinweise": plan["hinweise"]}
+                "zonen": plan["zonen"], "hinweise": plan["hinweise"], **self._paar_vorschau(plan)}
 
     def _starten_task(self) -> None:
         self._abbruch = False
@@ -521,6 +556,11 @@ class Einleser:
             return
         if not plan:
             return
+        try:
+            plan_pruefen(plan, {"zone": int})
+        except ValueError as err:
+            _LOGGER.error("Gemerkter Import unbrauchbar, wird ignoriert (%s). Neu starten mit %s.import_starten", err, DOMAIN)
+            return
         self.plan = plan
         self._strom = {}
         if plan.get("zustand") == ZUSTAND_LAEUFT:
@@ -534,10 +574,7 @@ class Einleser:
         self._gestoppt = True
         if self.laeuft:
             self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+            await asyncio.wait({self._task}, timeout=LAUF_ENDE_S)     # 0.1.63: nicht länger, wenn der db-server schweigt
         if self.plan is not None:
             try:
                 await self._sofort_speichern()
@@ -553,6 +590,7 @@ class Einleser:
             "id": pl.get("id"),
             "von": pl.get("von"),
             "bis": pl.get("bis"),
+            **{k: v for k, v in (pl.get("angaben") or {}).items() if k in ("quelle_entitaet", "ziel_entitaet") and v},
             "entitaeten": len(pl.get("entitaeten") or []),
             "gestartet": pl.get("gestartet"),
             "beendet": pl.get("beendet"),
@@ -577,7 +615,8 @@ class Einleser:
         z_von, z_bis = _dt(z["von"]), _dt(z["bis"])
         if z["art"] == ZONE_ROH:
             return [("roh", z_von, z_bis, timedelta(hours=IMPORT_ROH_FENSTER_H))]
-        quelle = self.plan["angaben"]["quelle"]
+        # In eine andere Entität steht beim Planen fest, woher das Archiv kommt (Statistik, wo es sie gibt)
+        quelle = self.plan.get("archiv_aus") or self.plan["angaben"]["quelle"]
         horizont = _dt(self.plan.get("horizont"))
         grenze = z_von if quelle == QUELLE_ZUSTAENDE else (
             z_bis if quelle == QUELLE_STATISTIK or horizont is None else min(z_bis, max(z_von, stunde_auf(horizont))))
@@ -687,7 +726,8 @@ class Einleser:
             for k in ZAEHLER:
                 pl.setdefault("zaehler", {}).setdefault(k, 0)
             self._strom = {e: _strom_aus(v) for e, v in (st.pop("strom", None) or {}).items()}
-            mit_fehler = bool(pl["angaben"].get("fehler", True)) and self.s.fehler_aktiv
+            # In eine andere Entität: Ausfälle der Quelle werden dort zu Lücken, nicht zu Ausfällen des Ziels
+            mit_fehler = bool(pl["angaben"].get("fehler", True)) and self.s.fehler_aktiv and self._ziel is None
             for zi in range(st["zone"], len(pl["zonen"])):
                 z = pl["zonen"][zi]
                 if zi != st["zone"]:
@@ -730,8 +770,8 @@ class Einleser:
                 await self._sofort_speichern()
                 self._stand_setzen(ZUSTAND_ABGEBROCHEN)
                 _LOGGER.info("Import %s abgebrochen: %s", pl["id"], pl["zaehler"])
-            else:
-                # Beenden/Entladen: Stand für die Fortsetzung beim nächsten Start (wird beim
+            elif not self._gestoppt:     # sonst sichert stoppen()
+                # Beenden: Stand für die Fortsetzung beim nächsten Start (wird beim
                 # Beenden von HA noch geschrieben, auch wenn hier nicht mehr gewartet werden kann)
                 self._store.async_delay_save(self._schnappschuss, 0)
             raise
@@ -776,6 +816,8 @@ class Einleser:
                     await self._statistik_fenster(inst, eids, a, b)
 
             neu = await self._mit_wiederholung(arbeit, {e: self._strom[e] for e in eids if e in self._strom}, a)
+            for e in eids:
+                self._strom.pop(e, None)    # was der Durchlauf vergessen hat, holt der nächste neu
             self._strom.update(neu)
             st["gruppe"] = gi + 1
             self._fortschritt()
@@ -806,6 +848,8 @@ class Einleser:
                 self.plan["zaehler"], self._zaehler_stand = zaehler, None   # gescheiterter Versuch zählt nicht
                 if ist_datenfehler(err):
                     raise
+                if isinstance(err, Zurueckgespielt):
+                    self.s._datenbank_zurueckgespielt(err)      # 0.1.65: Ein Eintrag, der nicht aufzeichnet, merkt es sonst nicht
                 versuche += 1
                 if not _voruebergehend(err) and versuche >= IMPORT_VERSUCHE:
                     raise
@@ -823,10 +867,10 @@ class Einleser:
     def _attribute_noetig(self, eids: list[str]) -> bool:
         """Attribute aus dem Recorder lesen? Nur für Attributauswahl oder Entitäten ohne aktuellen Zustand
         (Einheit/Art aus der Historie)."""
-        if any(self.hass.states.get(e) is None for e in eids):
+        if self._ziel is None and any(self.hass.states.get(e) is None for e in eids):
             return True
         return bool(self.plan["angaben"].get("attribute", True)) and any(
-            self.s.import_attribute_moeglich(e) for e in eids)
+            self.s.import_attribute_moeglich(self._ziel or e) for e in eids)
 
     def _attribute_von(self, eid: str, punkte: list) -> dict:
         st = self.hass.states.get(eid)
@@ -840,18 +884,23 @@ class Einleser:
             return {"unit_of_measurement": info[0], "state_class": "total_increasing" if info[1] else "measurement"}
         return {}
 
-    def _sperren(self, a: datetime, b: datetime) -> list[tuple[datetime, datetime]]:
-        """Startsperren, die das Fenster [a, b] berühren (Ende in [a, b] oder darüber hinaus)."""
-        pl = self.plan
+    def _sperren(self, a: datetime, b: datetime, pl: dict) -> list[tuple[datetime, datetime]]:
+        """Neustarts (siehe _rec_laeufe), die das Fenster [a, b] berühren (Ende in [a, b] oder darüber hinaus)."""
         if self._sperren_fuer != pl.get("id"):
             self._sperren_liste = [(_dt(s), _dt(e)) for s, e in pl.get("sperren") or []]
             self._sperren_fuer = pl.get("id")
         return [(s, e) for s, e in self._sperren_liste if s < b and e >= a]
 
-    def _umsetzen(self, eid: str, roh: list, a: datetime, b: datetime, strom: Strom, mit_fehler: bool):
-        """Recorder-Zustände des Fensters [a, b) einer Entität -> Ausgabe von verarbeiten."""
-        pl = self.plan
+    def _umsetzen(self, eid: str, roh: list, a: datetime, b: datetime, strom: Strom, mit_fehler: bool,
+                  plan: dict | None = None):
+        """Recorder-Zustände des Fensters [a, b) einer Entität -> Ausgabe von verarbeiten.
+
+        In eine andere Entität: Was erlaubt ist, richtet sich nach dem Ziel; jede ungültige Meldung wird zur Lücke.
+        """
+        pl = plan or self.plan
         ang = pl["angaben"]
+        paar = ist_paar(ang)
+        ziel = ang["ziel_entitaet"] if paar else eid
         punkte, start = [], None
         for st in roh:
             z = dt_util.as_utc(st.last_updated)
@@ -860,15 +909,17 @@ class Einleser:
                 continue
             punkte.append(Punkt(z, st.state, st.attributes if st.attributes else None))
         s = self.s
+        ungueltig = s.ungueltig | {""} if paar else s.ungueltig     # leer: die Quelle wurde aus HA entfernt
         if start is not None and strom.zustand is None:
             strom.zustand = start.state
-            strom.gueltig = start.state not in s.ungueltig
-        f = s.fakten(eid)
-        explizit = eid in self._explizit
+            strom.gueltig = start.state not in ungueltig
+        f = s.fakten(ziel)
+        explizit = paar or eid in self._explizit
         nie = bool(ang.get("nie_beachten", True))
+        domain = eid.split(".", 1)[0]
 
         def attribute(zeit: datetime, attrs: dict):
-            if not s.import_attribute_erlaubt(eid, zeit):
+            if not s.import_attribute_erlaubt(ziel, zeit):
                 return None
             try:
                 return attribute_json(attrs)
@@ -876,13 +927,13 @@ class Einleser:
                 return None
 
         aus = verarbeiten(
-            punkte, strom, ungueltig=s.ungueltig, modus=s.modus.modus(f),
-            wert_aufteilen=lambda state: wert_aufteilen(f.domain, state, BOOL_DOMAINS),
+            punkte, strom, ungueltig=ungueltig, modus=MODE_NULL if paar else s.modus.modus(f),
+            wert_aufteilen=lambda state: wert_aufteilen(domain, state, BOOL_DOMAINS),
             nur_attribute_ignorieren=bool(s.opt.get(OPT_IGNORE_ATTR_ONLY, True)),
             attribute=attribute if ang.get("attribute", True) else None,
-            werte_erlaubt=lambda zeit: s.import_werte_erlaubt(eid, zeit, explizit, nie),
+            werte_erlaubt=lambda zeit: s.import_werte_erlaubt(ziel, zeit, explizit, nie),
             fehler=(lambda zeit: s.import_fehler(eid, zeit)) if mit_fehler else None,
-            fehler_code=fehler_code, sperren=self._sperren(a, b), bis=b)
+            fehler_code=fehler_code, sperren=self._sperren(a, b, pl), bis=b)
         return aus, punkte
 
     @property
@@ -908,6 +959,9 @@ class Einleser:
                            strom: dict, mit_fehler: bool) -> None:
         from .schreiber import Zeile  # noqa: PLC0415 – Kreisimport vermeiden
 
+        if self._ziel is not None:
+            await self._paar_roh_fenster(inst, eids[0], a, b, strom)
+            return
         # Zustand zu Beginn nur, wo die Vorgeschichte fehlt (erstes Fenster, nach dem Fortsetzen)
         mit_start = any(e not in strom for e in eids)
         roh = await inst.async_add_executor_job(_rec_zustaende, self.hass, eids, a, b, mit_start,
@@ -1079,7 +1133,8 @@ class Einleser:
 
     # ------------------------------------------------------------ Archivzone
 
-    async def _archiv_senden(self, eintraege: dict[str, tuple], stundenwerte: list[tuple]) -> None:
+    async def _archiv_senden(self, eintraege: dict[str, tuple], stundenwerte: list[tuple],
+                             zaehler: str = "archiv_stunden") -> None:
         """stundenwerte: (entity_id, Stunde, summe, anzahl, letzter, letzter_text)."""
         if not stundenwerte:
             return
@@ -1088,8 +1143,8 @@ class Einleser:
         zeilen = [(nr[e], h, su, an, le, lt) for e, h, su, an, le, lt in stundenwerte]
         neu = 0
         for teil in _gruppen(zeilen, IMPORT_LIEFERUNG_MAX):
-            neu += int(await self.db.archiv_importieren(teil, IMPORT_QUELLE) or 0)
-        self.plan["zaehler"]["archiv_stunden"] += neu
+            neu += int(await self.db.archiv_importieren(teil, self._archiv_herkunft()) or 0)
+        self.plan["zaehler"][zaehler] += neu
         self.plan["zaehler"]["archiv_schon_da"] += len(zeilen) - neu
 
     def _art_eintrag(self, eid: str, punkte: list) -> tuple[str | None, str]:
@@ -1112,6 +1167,9 @@ class Einleser:
             eintraege[eid] = self._art_eintrag(eid, punkte)
             for h, (su, an, le, lt, *_r) in stunden(aus.werte).items():
                 werte.append((eid, h, su, an, le, lt))
+        if self._ziel is not None:
+            await self._paar_archiv(werte, a, b)
+            return
         await self._archiv_senden(eintraege, werte)
 
     async def _statistik_fenster(self, inst, eids: list[str], a: datetime, b: datetime) -> None:
@@ -1124,17 +1182,21 @@ class Einleser:
         for eid, zeilen in daten.items():
             if not zeilen:
                 continue
-            einheit, art = self._art_eintrag(eid, [])
-            explizit = eid in self._explizit
+            ziel = self._ziel
+            einheit, art = self._art_eintrag(eid, []) if ziel is None else (None, self.plan["ziel"]["art"])
+            explizit = ziel is not None or eid in self._explizit
             for z in zeilen:
                 h = _zeit(z["start"])
-                if not (a <= h < b) or not self.s.import_werte_erlaubt(eid, h, explizit, nie):
+                if not (a <= h < b) or not self.s.import_werte_erlaubt(ziel or eid, h, explizit, nie):
                     continue
                 w = statistik_stunde(z, art == ART_LETZTER)
                 if w is None:
                     continue
                 eintraege[eid] = (einheit, art)
                 werte.append((eid, h, w[0], w[1], w[2], None))
+        if self._ziel is not None:
+            await self._paar_archiv(werte, a, b)
+            return
         await self._archiv_senden(eintraege, werte)
 
 
@@ -1173,15 +1235,18 @@ def angaben_pruefen(daten: dict) -> dict:
             x = [x]
         return [str(e).strip().lower() for e in x if str(e).strip()]
 
+    filter_, auswahl, ausschluss = daten.get("filter", FILTER_REGELN), liste(daten.get("auswahl")), liste(
+        daten.get("ausschluss"))
     return {
         "modus": daten.get("zeitraum", "alles"),
         "von": zeitpunkt(daten.get("von")),
         "bis": zeitpunkt(daten.get("bis")),
-        "filter": daten.get("filter", FILTER_REGELN),
-        "auswahl": liste(daten.get("auswahl")),
-        "ausschluss": liste(daten.get("ausschluss")),
+        "filter": filter_,
+        "auswahl": auswahl,
+        "ausschluss": ausschluss,
         "quelle": daten.get("quelle", QUELLE_AUTO),
         "attribute": bool(daten.get("attribute", True)),
         "fehler": bool(daten.get("fehler", True)),
         "nie_beachten": bool(daten.get("nie_beachten", True)),
+        **paar_angaben(daten, filter_, auswahl, ausschluss),
     }

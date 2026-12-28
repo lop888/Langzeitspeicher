@@ -32,6 +32,7 @@ AUFRUFE = ("liefern", "entitaeten_registrieren", "attribute_registrieren", "lebe
 @pytest.fixture
 def schema():
     h.schema_neu(DBN, SCH)
+    h.jobs_aus(DBN)
 
 
 async def _an(hass: HomeAssistant, **opt):

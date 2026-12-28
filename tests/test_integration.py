@@ -72,9 +72,19 @@ class FalscheDB:
     async def schliessen(self): ...
     async def schema_pruefen(self): return 4
     async def register_laden(self): return dict(self.register)
+    async def nach_dem_lebenszeichen(self): return None
     async def letzte_werte_laden(self):
         self._pruefen()
         return {k: (v + (None,))[:4] for k, v in self.letzte.items()}
+
+    async def zeilen_bis(self, fragen):
+        """Wie db.zeilen_bis: letzte Rohzeile bis zu einem Zeitpunkt."""
+        self._pruefen()
+        aus = []
+        for nr, zeit in fragen:
+            r = max((r for r in self.messung if r[1] == nr and r[0] <= zeit), key=lambda r: r[0], default=None)
+            aus.append(None if r is None else (r[0], r[2], r[3]))
+        return aus
 
     async def fehlende_datensaetze(self, lief):
         """Wie db.fehlende_datensaetze: jeder Datensatz einzeln, mit Anzahl."""
@@ -813,7 +823,9 @@ async def test_sensoren_und_entladen(hass: HomeAssistant, db: FalscheDB) -> None
     await hass.async_block_till_done()
     await _liefern(hass, entry)
     ids = [e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)]
-    assert len(ids) == 15  # ab 0.1.12 Regel-Sensor, 0.1.22 Version, 0.1.23 Logbuch, 0.1.30 Schema-Status, 0.1.31 Warteschlange, 0.1.38 TLS-Ampel, 0.1.45 Import
+    # ab 0.1.12 Regel-Sensor, 0.1.22 Version, 0.1.23 Logbuch, 0.1.30 Schema-Status, 0.1.31 Warteschlange, 0.1.38 TLS-Ampel,
+    # 0.1.45 Import, 0.1.62 Export
+    assert len(ids) == 16
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
@@ -1409,7 +1421,7 @@ async def test_alles_fehlerhaft_bleibt_ganz_und_begrenzt(hass: HomeAssistant, db
 
 
 async def test_verbindung_weg_beim_halbieren_nichts_doppelt(hass: HomeAssistant, db: FalscheDB) -> None:
-    """Abbruch mitten im Halbieren: Eintrag bleibt ganz; später nur das Fehlende, nichts doppelt."""
+    """Abbruch mitten im Halbieren: Eintrag bleibt ganz; später von selbst (0.1.65) nur das Fehlende, nichts doppelt."""
     entry = await _einrichten(hass, db)
     s = entry.runtime_data.schreiber
     db.register["sensor.z"] = (7, "letzter", None)
@@ -1429,11 +1441,15 @@ async def test_verbindung_weg_beim_halbieren_nichts_doppelt(hass: HomeAssistant,
         for _ in range(3):
             await _liefern(hass, entry)
     assert s.quarantaene_zeilen == 8  # ganz geblieben
+    assert s.quarantaene[0].teilen
     db.ausfall = False
     db.fehler_werte = set()
-    await s.quarantaene_wiederholen()
+    db.register["sensor.neu"] = (8, "letzter", None)
+    s.offen = Lieferung(_zeilen(8, [1]))
+    await _liefern(hass, entry)
     werte = sorted(w for w, _ in db.werte("sensor.z"))
     assert werte == [float(i) for i in range(1, 9)], werte
+    assert s.quarantaene == []
 
 
 # ------------------------------------------- 0.1.11: Attribute nur für Ausgewählte

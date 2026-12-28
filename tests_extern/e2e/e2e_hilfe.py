@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import pathlib
 import subprocess
+import time
 
 HOST = os.environ.get("LZS_PG_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LZS_PG_PORT", "5432"))
@@ -44,6 +45,20 @@ def schema_neu(db: str, schema: str, bis: str | None = None, skripte: list[str] 
             break
 
 
+def jobs_aus(db: str) -> None:
+    """Hintergrund-Jobs der Datenbank abschalten. Läuft der Job einer Stufe mitten im Test, zeigt werte() später gelieferte
+    ältere Werte erst nach seinem nächsten Lauf (15 min) – richtig so, aber der Test hinge dann vom Zufall ab."""
+    psql(db, "SELECT x.job_id FROM timescaledb_information.jobs j, LATERAL alter_job(j.job_id, scheduled => false) x "
+             "WHERE j.job_id >= 1000;")
+    for _ in range(100):
+        if psql(db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND backend_type NOT IN ('client backend', 'TimescaleDB Background Worker Scheduler') "
+                    "AND application_name ~ '\\[1[0-9]{3}\\]';") == "0":
+            return
+        time.sleep(0.1)
+    raise RuntimeError("Hintergrund-Jobs laufen noch")
+
+
 def daten(db: str, schema: str) -> dict:
     return {"host": HOST, "port": PORT, "database": db, "schema": schema,
             "username": f"{schema}_writer", "password": WPW}
@@ -53,11 +68,12 @@ def stoerungen_dulden(hass) -> None:
     """Die Tests trennen Verbindungen absichtlich und stellen die Uhr vor. asyncpg meldet dabei
     Verbindungsabbrüche an Futures, die niemand mehr abholt; die HA-Testumgebung wertet das sonst
     als Testfehler. Alles andere geht weiter an die Testumgebung."""
+    import asyncpg
     alt = hass.loop.get_exception_handler()
 
     def filter_(loop, context):
         exc = context.get("exception")
-        if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+        if isinstance(exc, (ConnectionError, TimeoutError, OSError, asyncpg.exceptions.PostgresConnectionError)):
             return
         if exc is None and str(context.get("message", "")).startswith("Resetting connection with an active transaction"):
             # 0.1.57 (Zufallswert 24, auch mit 0.1.56): Die Verbindung hängt mitten in einer Lieferung, das eigene

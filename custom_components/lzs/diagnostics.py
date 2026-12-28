@@ -76,6 +76,9 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry) -> dict
         "warteschlange": {
             "pakete": len(ws.pakete), "zeilen": ws.zeilen, "bytes": ws.groesse,
             "unlesbar": list(ws.unlesbar), "unlesbar_bytes": ws.unlesbar_groesse,
+            # 0.1.66: nicht sicher auf der Platte (stand 1: Datei da, Name nicht festgeschrieben; 2: womöglich keine Datei)
+            "nicht_festgeschrieben": [{"id": str(p.id), "zeilen": len(p.zeilen), "stand": p.stand} for p in ws.ungesichert[:20]],
+            "platte_fehler": ws.festschreiben_fehler, "platte_versuche": ws.festschreiben_versuche,
         },
         "cache": s.cache_groessen(),
         "quarantaene": [
@@ -89,6 +92,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry) -> dict
         },
         # 0.1.45: Stand des Imports aus dem Recorder (ohne Entitätenliste)
         "import": dict(lz.einleser.stand) if getattr(lz, "einleser", None) is not None else None,
+        "export": dict(lz.ausgeber.stand) if getattr(lz, "ausgeber", None) is not None else None,
     }
     geheim = [str(entry.data.get(k)) for k in ZU_SCHWAERZEN if entry.data.get(k)]
     geheim += [str(entry.options.get(OPT_LOGBUCH_DB))] if entry.options.get(OPT_LOGBUCH_DB) else []

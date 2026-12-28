@@ -10,26 +10,45 @@ Gespeichert werden die Zeilen noch mit entity_id und Attributsatz (nicht mit DB-
 Neue Entitäten und Attributsätze lassen sich während des Ausfalls nicht registrieren.
 
 Eine Datei je Paket: Das Ablegen schreibt nur das neue Paket (nicht jedes Mal die ganze
-Warteschlange), geliefert wird die Datei gelöscht. Schreiben atomar (tmp + fsync + replace).
+Warteschlange), geliefert wird die Datei gelöscht. Schreiben atomar (tmp + fsync + replace + fsync des Ordners).
+
+0.1.66: Was die Platte auch meldet, ein Paket behält seine UUID. Ab dem Versuch, die Datei umzubenennen, kann es sie geben. Dann
+gehen seine Zeilen nie mehr zurück in den Puffer, wo sie eine andere UUID bekämen, sondern das Paket bleibt in der Reihe. Steht
+seine Datei nicht sicher auf der Platte (Paket.stand), schreibt nachholen() sie noch einmal, unter demselben Namen.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import errno
 import json
 import logging
 import os
+import time
 import uuid
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .const import FESTSCHREIBEN_VERSUCHE, SICHERN_WIEDER_MAX_S, SICHERN_WIEDER_S
+
 _LOGGER = logging.getLogger(__name__)
 
 ENDUNG = ".json"
+
+# 0.1.66: Damit sagt ein Dateisystem, dass es einen Ordner nicht festschreiben kann (manche Netzlaufwerke und eingebundene Ordner,
+# Windows). Das ist kein Fehler, dort bleibt es wie ohne – dieselbe Einteilung wie in PostgreSQL. Alles andere (EIO, ENOSPC, EROFS …)
+# heißt: Der Name der Datei steht womöglich nicht auf der Platte.
+ORDNER_GEHT_NICHT = frozenset({errno.EACCES, errno.EISDIR, errno.EBADF, errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP})
+
+# 0.1.66: Wie sicher steht ein Paket auf der Platte (Paket.stand)?
+SICHER = 0           # die Datei ist da und festgeschrieben
+GESCHRIEBEN = 1      # die Datei ist da, ihr Name aber womöglich noch nicht festgeschrieben: Fiele der Strom aus, könnte sie fehlen
+OFFEN = 2            # ob es die Datei mit diesem Inhalt gibt, weiß niemand: Umbenennen gescheitert, oder HA brach das Schreiben ab
 
 
 @dataclass
@@ -39,14 +58,16 @@ class Paket:
     zeilen: list
     id: uuid.UUID = field(default_factory=uuid.uuid4)
     erstellt: datetime = field(default_factory=dt_util.utcnow)
-    groesse: int = 0   # Bytes der Datei
+    groesse: int = 0   # Bytes der Datei (0.1.66: bei OFFEN die erwarteten, 0 = unbekannt)
     # 0.1.61: wie weit gekürzt (0 = voll, 1 = ein Wert je Minute, 2 = nur noch Zählerstände und Ausfälle). Fertige
     # Pakete werden beim Kürzen übersprungen. Vorher ging jede Minute wieder jede Zeile durch die Hauptschleife –
     # bei 100 MB rund 800.000 Zeilen, bis über eine Sekunde am Stück.
     stufe: int = 0
-    # 0.1.44: (ältester Zeitpunkt, Zahl wichtiger Zeilen), einmal je Zeilenstand gerechnet.
+    # 0.1.44: (ältester Zeitpunkt, Zahl wichtiger Zeilen, 0.1.63: jüngster Zeitpunkt), einmal je Zeilenstand gerechnet.
     # Vorher liefen die Sensor-Attribute bei jeder Meldung über alle Zeilen auf der Platte.
     _kennzahlen: tuple | None = field(default=None, repr=False, compare=False)
+    stand: int = field(default=SICHER, compare=False)            # 0.1.66: SICHER, GESCHRIEBEN oder OFFEN
+    in_sicherung: bool = field(default=False, compare=False)     # 0.1.66: steht auch in .storage, und zwar bis die Datei SICHER ist
 
     @property
     def dateiname(self) -> str:
@@ -56,7 +77,8 @@ class Paket:
     def _kennzahlen_holen(self) -> tuple:
         if self._kennzahlen is None:
             self._kennzahlen = (min((z.zeit for z in self.zeilen), default=None),
-                                sum(1 for z in self.zeilen if z.wichtig))
+                                sum(1 for z in self.zeilen if z.wichtig),
+                                max((z.zeit for z in self.zeilen), default=None))
         return self._kennzahlen
 
     def zeilen_setzen(self, zeilen: list) -> None:
@@ -72,20 +94,60 @@ class Paket:
     def zaehler(self) -> int:
         return self._kennzahlen_holen()[1]
 
+    @property
+    def juengster(self) -> datetime | None:
+        return self._kennzahlen_holen()[2]
+
     def als_json(self) -> dict:
         return {"id": str(self.id), "erstellt": self.erstellt.isoformat(),
                 "zeilen": [z.als_json() for z in self.zeilen]}
 
 
-def _schreiben(pfad: str, text: str) -> int:
-    os.makedirs(os.path.dirname(pfad), exist_ok=True)
-    tmp = pfad + ".tmp"
+def paket_aus_json(d: dict, zeile_aus_json, name: str | None = None) -> Paket:
+    """Paket aus einer Datei (name) oder aus der Sicherung. Fehler, wenn etwas nicht stimmt."""
+    p = Paket(zeilen=[zeile_aus_json(z) for z in d["zeilen"]], id=uuid.UUID(d["id"]), erstellt=datetime.fromisoformat(d["erstellt"]))
+    _paket_pruefen(p, name or p.dateiname)
+    return p
+
+
+class NichtUmbenannt(OSError):
+    """0.1.66: Der fertigen Datei ließ sich ihr endgültiger Name nicht geben. Meist gibt es sie dann nicht. Auf einem Netzlaufwerk
+    kann es trotzdem geklappt haben, und nur die Antwort ging verloren."""
+
+    groesse = 0      # Bytes, die sie hat, falls es sie doch gibt
+
+
+class Geschrieben(int):
+    """Größe der Datei in Byte. 0.1.66: Es gibt sie, unter ihrem endgültigen Namen. fehler: Festgeschrieben ist er womöglich noch nicht."""
+
+    fehler: OSError | None = None
+
+
+def _schreiben(pfad: str, text: str, leise: bool = False) -> Geschrieben:
+    """Paketdatei schreiben: erst ganz unter einem vorläufigen Namen, dann umbenennen.
+
+    0.1.66: Drei Ausgänge. Ein gewöhnlicher Fehler: Es gibt die Datei (oder ihren neuen Inhalt) sicher nicht. NichtUmbenannt: offen.
+    Geschrieben: Es gibt sie, und danach scheitert hier nichts mehr, es wird nur noch gemeldet. Vorher fragte lzs nach dem Umbenennen noch
+    die Größe ab. Ging das nicht, galt das Paket als nicht geschrieben: Seine Zeilen kamen zurück in den Puffer und eine Minute später
+    unter neuer UUID in eine zweite Datei. Nach dem Ausfall standen sie doppelt in der Datenbank.
+    leise: schon gemeldet, nicht jede Minute wieder.
+    """
+    ordner = os.path.dirname(pfad)
+    os.makedirs(ordner, exist_ok=True)
+    # 0.1.66: ein eigener Name je Versuch. Bricht HA das Schreiben ab, läuft es im Hintergrund womöglich noch
+    tmp = f"{pfad}.{uuid.uuid4().hex[:8]}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, pfad)
+            erg = Geschrieben(os.fstat(f.fileno()).st_size)
+        try:
+            os.replace(tmp, pfad)
+        except OSError as err:
+            offen = NichtUmbenannt(*err.args)
+            offen.groesse = int(erg)
+            raise offen from err
     except BaseException:
         # 0.1.34: Platte voll o. ä. – keine halbe .tmp-Datei liegen lassen (belegt sonst
         # genau den Platz, der fehlt); das Original (falls da) ist unverändert
@@ -94,15 +156,61 @@ def _schreiben(pfad: str, text: str) -> int:
         except OSError:
             pass
         raise
-    return os.path.getsize(pfad)
+    # Ab hier gibt es die Datei, und nichts darf mehr scheitern, auch das Melden nicht
+    erg.fehler = _ordner_festschreiben(ordner)
+    if erg.fehler is not None and not leise:
+        with suppress(Exception):
+            _LOGGER.warning("Warteschlange: Paket geschrieben, aber noch nicht sicher auf der Platte (%s). Es wird normal geliefert. Fiele "
+                            "jetzt der Strom aus, könnte es fehlen. Neuer Versuch folgt", erg.fehler)
+    return erg
 
 
-def _paket_schreiben(pfad: str, p_id: uuid.UUID, erstellt: datetime, zeilen: list) -> int:
+def _ordner_festschreiben(ordner: str) -> OSError | None:
+    """0.1.65: Auch das Umbenennen muss auf die Platte. Bei Home Assistant OS bleibt es sonst bis zu 30 Sekunden im
+    Arbeitsspeicher: Nach einem Stromausfall lag das fertige Paket noch unter seinem vorläufigen Namen da, und der nächste Start
+    räumte es als abgebrochen weg. Netzlaufwerke können das nicht, dort bleibt es wie bisher.
+
+    0.1.66: Rückgabe ist der Fehler, wenn es wirklich scheiterte. Vorher verschwand auch ein echter Fehler der Platte (EIO) hier."""
+    try:
+        fd = os.open(ordner, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as err:
+        return None if err.errno in ORDNER_GEHT_NICHT else err
+    except Exception as err:  # noqa: BLE001 – z. B. kein Arbeitsspeicher mehr: Die Datei ist trotzdem da
+        return OSError(f"{type(err).__name__}: {err}")
+    return None
+
+
+def _paket_schreiben(pfad: str, p_id: uuid.UUID, erstellt: datetime, zeilen: list, leise: bool = False) -> Geschrieben:
     """Im Executor (0.1.35): JSON bauen und schreiben. Vorher lief json.dumps() in der
     HA-Hauptschleife – bei 20.000 Zeilen je Paket spürbar blockierend."""
     text = json.dumps({"id": str(p_id), "erstellt": erstellt.isoformat(),
                        "zeilen": [z.als_json() for z in zeilen]}, separators=(",", ":"))
-    return _schreiben(pfad, text)
+    return _schreiben(pfad, text, leise)
+
+
+def _nachschreiben(ordner: str, pakete: list[tuple[str, int, uuid.UUID, datetime, list]]) -> tuple[dict[uuid.UUID, int], Exception | None]:
+    """Im Executor (0.1.66): Jedes dieser Pakete (Pfad, Größe, UUID, erstellt, Zeilen) muss als Datei da sein, festgeschrieben.
+
+    Fehlt eine oder ist sie anders groß als zuletzt geschrieben, wird sie neu geschrieben – gleiche UUID, gleicher Name.
+    Rückgabe: die Größen der Dateien, die jetzt da sind, und woran es noch hängt (None: alles steht fest).
+    """
+    da: dict[uuid.UUID, int] = {}
+    for pfad, groesse, p_id, erstellt, zeilen in pakete:
+        try:
+            if groesse and os.path.getsize(pfad) == groesse:
+                da[p_id] = groesse
+                continue
+        except OSError:
+            pass
+        try:
+            da[p_id] = int(_paket_schreiben(pfad, p_id, erstellt, zeilen, True))
+        except Exception as err:  # noqa: BLE001 – Platte voll o. ä.: Dann geht es auch bei den übrigen nicht
+            return da, err
+    return da, _ordner_festschreiben(ordner)
 
 
 def _loeschen(pfad: str) -> None:
@@ -132,10 +240,9 @@ def _alle_laden(ordner: str, zeile_aus_json) -> list[tuple[str, Paket | Exceptio
         try:
             if isinstance(text, Exception):
                 raise text
-            d = json.loads(text)
-            p = Paket(zeilen=[zeile_aus_json(z) for z in d["zeilen"]], id=uuid.UUID(d["id"]),
-                      erstellt=datetime.fromisoformat(d["erstellt"]), groesse=groesse)
-            _paket_pruefen(p, name)
+            p = paket_aus_json(json.loads(text), zeile_aus_json, name)
+            p.groesse = groesse
+            p._kennzahlen_holen()       # hier im Executor statt später in der Hauptschleife
             aus.append((name, p, groesse))
         except Exception as err:  # noqa: BLE001
             aus.append((name, err, groesse))
@@ -191,7 +298,6 @@ def _alle_lesen(ordner: str) -> Iterator[tuple[str, str | Exception, int]]:
         try:
             with open(pfad, encoding="utf-8") as f:
                 text = f.read()
-            groesse = os.path.getsize(pfad)
         except (OSError, UnicodeDecodeError) as err:
             try:
                 groesse = os.path.getsize(pfad) if os.path.isfile(pfad) else 0
@@ -199,6 +305,10 @@ def _alle_lesen(ordner: str) -> Iterator[tuple[str, str | Exception, int]]:
                 groesse = 0
             yield name, err, groesse   # 0.1.36: Größe auch für unlesbare Dateien
             continue
+        try:
+            groesse = os.path.getsize(pfad)
+        except OSError:
+            groesse = len(text.encode())    # 0.1.66: Gelesen ist gelesen. Vorher galt das ganze Paket als unlesbar und blieb liegen
         yield name, text, groesse
 
 
@@ -214,12 +324,17 @@ class Warteschlange:
         self.unlesbar_groesse = 0   # 0.1.36: Bytes unlesbarer Dateien (liegen weiter auf der Platte)
         self.zu_loeschen: list[str] = []   # 0.1.61: Dateien erledigter Pakete, die noch auf der Platte liegen
         self._loeschen_gemeldet = False
+        # 0.1.66: Pakete, die nicht sicher auf der Platte stehen: warum, wie oft schon versucht, wann wieder (siehe nachholen)
+        self.festschreiben_fehler: str | None = None
+        self.festschreiben_versuche = 0
+        self._nachholen_ab = 0.0
 
     def _pfad(self, p: Paket) -> str:
         return os.path.join(self.ordner, p.dateiname)
 
     async def laden(self) -> int:
         """Pakete vom letzten Lauf einlesen. Unlesbare Dateien bleiben liegen (nichts löschen)."""
+        self._festschreiben_gut()
         self.pakete = []
         self.unlesbar = []
         self.unlesbar_groesse = 0
@@ -232,16 +347,64 @@ class Warteschlange:
             self.pakete.append(p)
         return sum(len(p.zeilen) for p in self.pakete)
 
-    async def ablegen(self, zeilen: list, pid: uuid.UUID | None = None) -> Paket:
-        """Neues Paket versiegeln und sicher speichern. Fehler gehen an den Aufrufer.
+    def uebernehmen(self, p: Paket) -> int:
+        """0.1.66: Paket aus der Sicherung (fuer_sicherung), nach laden(). Gibt es seine Datei doch, gilt sie: gleiche UUID, nichts doppelt.
 
-        pid (0.1.39): feste Lieferungs-ID, z. B. für beim Beenden gerettete Zeilen.
+        Rückgabe: Zahl der übernommenen Zeilen."""
+        if any(q.id == p.id for q in self.pakete):
+            return 0
+        p.stand, p.groesse, p.in_sicherung = OFFEN, 0, True
+        self.pakete = sorted([*self.pakete, p], key=lambda q: q.dateiname)       # älteste zuerst, wie beim Laden
+        return len(p.zeilen)
+
+    async def ablegen(self, zeilen: list, pid: uuid.UUID | None = None) -> Paket:
+        """Neues Paket versiegeln und speichern. Fehler gehen an den Aufrufer.
+
+        pid (0.1.39): feste Lieferungs-ID für beim Beenden gerettete Zeilen (die stehen noch in der Sicherung).
+        0.1.66: Ein Fehler (Exception) heißt: Es gibt die Datei sicher nicht, und das Paket steht nicht in der Reihe. Nur dann darf
+        der Aufrufer die Zeilen anders weiterverwenden. In jedem anderen Fall steht es mit seiner UUID darin, auch wenn HA hier
+        abbricht (CancelledError) und niemand weiß, wie weit das Schreiben kam.
         """
-        p = Paket(zeilen=zeilen, id=pid) if pid is not None else Paket(zeilen=zeilen)
-        p.groesse = await self.hass.async_add_executor_job(
-            _paket_schreiben, self._pfad(p), p.id, p.erstellt, list(zeilen))
+        p = Paket(zeilen=zeilen, id=pid, in_sicherung=True) if pid is not None else Paket(zeilen=zeilen)
         self.pakete.append(p)
+        try:
+            erg = await self._auf_die_platte(p, zeilen)
+        except NichtUmbenannt as err:
+            p.groesse = err.groesse
+            if self.festschreiben_versuche == 1:
+                _LOGGER.warning("Warteschlange: Paket womöglich noch nicht auf der Platte (%s). Es wird normal geliefert, neuer Versuch "
+                                "folgt", err)
+            return p
+        except Exception:
+            self.pakete = [q for q in self.pakete if q is not p]
+            raise
+        self._geschrieben(p, erg)       # nach dem try: Die Datei gibt es, was jetzt noch kommt, darf das Paket nicht mehr herausnehmen
         return p
+
+    async def _auf_die_platte(self, p: Paket, zeilen: list) -> Geschrieben:
+        """0.1.66: Datei des Pakets mit diesen Zeilen schreiben, unter seiner UUID. Fehler gehen an den Aufrufer (siehe _schreiben)."""
+        if not self.ungesichert:
+            self._festschreiben_gut()          # was einmal war, ist inzwischen geliefert: ein neuer Fall
+        vorher, p.stand = p.stand, OFFEN
+        try:
+            return await self.hass.async_add_executor_job(
+                _paket_schreiben, self._pfad(p), p.id, p.erstellt, list(zeilen), self.festschreiben_versuche > 0)
+        except NichtUmbenannt as err:
+            self._festschreiben_schlecht(err)
+            raise
+        except Exception:
+            p.stand = vorher                   # auf der Platte ist es sicher wie zuvor
+            raise
+
+    def _geschrieben(self, p: Paket, erg: Geschrieben) -> None:
+        """0.1.66: Die Datei des Pakets gibt es jetzt. Steht auch ihr Name fest?"""
+        fehler = getattr(erg, "fehler", None)
+        p.groesse, p.stand = int(erg), SICHER if fehler is None else GESCHRIEBEN
+        if fehler is not None:
+            self._festschreiben_schlecht(fehler)
+            return
+        self._nachholen_ab = 0.0               # die Platte geht (wieder): Was noch aussteht, gleich nachholen
+        self.festschreiben_versuche = min(self.festschreiben_versuche, 1)
 
     async def ersetzen(self, p: Paket, zeilen: list) -> None:
         """Paket nach dem Kürzen neu schreiben (gleiche UUID). Leer -> Datei weg."""
@@ -251,10 +414,66 @@ class Warteschlange:
         # 0.1.36: erst schreiben, dann den Speicherstand ändern. Vorher war p.zeilen schon
         # gekürzt, wenn das Schreiben scheiterte (Platte voll) – die Datei hatte noch alles,
         # ausgeliefert und gelöscht wurde aber das gekürzte Paket, ungezählt.
-        groesse = await self.hass.async_add_executor_job(
-            _paket_schreiben, self._pfad(p), p.id, p.erstellt, list(zeilen))
+        # 0.1.66: Danach steht der neue Stand auf der Platte, dann gilt er sofort auch hier
+        erg = await self._auf_die_platte(p, zeilen)
         p.zeilen_setzen(zeilen)
-        p.groesse = groesse
+        self._geschrieben(p, erg)
+
+    @property
+    def ungesichert(self) -> list[Paket]:
+        """0.1.66: Pakete, die nicht sicher auf der Platte stehen. Geliefert werden sie wie alle anderen."""
+        return [p for p in self.pakete if p.stand != SICHER]
+
+    @property
+    def ohne_datei(self) -> list[Paket]:
+        """0.1.66: Pakete, deren Datei es womöglich nicht gibt."""
+        return [p for p in self.pakete if p.stand == OFFEN]
+
+    @property
+    def fuer_sicherung(self) -> list[Paket]:
+        """0.1.66: Pakete, die mit ihrer UUID in die Sicherung (.storage) gehören: Es gibt sie womöglich nur im Speicher. Oder sie standen
+        schon dort, und ihre Datei ist noch nicht festgeschrieben – dann nicht gegen etwas Unsicheres tauschen."""
+        return [p for p in self.pakete if p.stand == OFFEN or (p.stand == GESCHRIEBEN and p.in_sicherung)]
+
+    @property
+    def darf_nachholen(self) -> bool:
+        """0.1.66: Steht ein Paket nicht sicher auf der Platte, und ist es Zeit für einen neuen Versuch?
+
+        Der erste kommt gleich, dann mit wachsendem Abstand, zusammen höchstens FESTSCHREIBEN_VERSUCHE. Danach zeigt erst das
+        nächste Paket, ob die Platte wieder geht (_auf_die_platte)."""
+        return (self.festschreiben_versuche < FESTSCHREIBEN_VERSUCHE and time.monotonic() >= self._nachholen_ab
+                and bool(self.ungesichert))
+
+    async def nachholen(self) -> bool:
+        """0.1.66: Ungesicherte Pakete auf die Platte bringen, mit derselben UUID. Rückgabe: Steht jetzt alles fest?"""
+        offen = self.ungesichert
+        if not offen:
+            self._festschreiben_gut()
+            return True
+        da, fehler = await self.hass.async_add_executor_job(
+            _nachschreiben, self.ordner, [(self._pfad(p), p.groesse, p.id, p.erstellt, list(p.zeilen)) for p in offen])
+        for p in offen:
+            if p.id in da:
+                p.groesse, p.stand = da[p.id], GESCHRIEBEN if fehler is not None else SICHER
+        if fehler is not None:
+            self._festschreiben_schlecht(fehler)
+            return False
+        if self.festschreiben_versuche:
+            _LOGGER.warning("Warteschlange: %d Pakete stehen jetzt sicher auf der Platte", len(offen))
+        self._festschreiben_gut()
+        return True
+
+    def _festschreiben_gut(self) -> None:
+        self.festschreiben_fehler, self.festschreiben_versuche, self._nachholen_ab = None, 0, 0.0
+
+    def _festschreiben_schlecht(self, fehler: Exception) -> None:
+        self.festschreiben_fehler = str(fehler) or type(fehler).__name__
+        self.festschreiben_versuche += 1
+        n = self.festschreiben_versuche
+        self._nachholen_ab = time.monotonic() + (0 if n == 1 else min(SICHERN_WIEDER_S * 2 ** min(n - 2, 10), SICHERN_WIEDER_MAX_S))
+        if n == FESTSCHREIBEN_VERSUCHE:
+            _LOGGER.warning("Warteschlange: %d Pakete nach %d Versuchen nicht sicher auf der Platte (%s), der nächste kommt mit dem "
+                            "nächsten Paket", len(self.ungesichert), n, self.festschreiben_fehler)
 
     async def entfernen(self, p: Paket) -> None:
         await self.hass.async_add_executor_job(_loeschen, self._pfad(p))

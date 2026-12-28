@@ -31,6 +31,8 @@ class LzsSensorBeschreibung(SensorEntityDescription):
     attribute: Callable[[Schreiber], dict] | None = None
 
 
+LISTE_MAX = 50      # Namen je Attribut, das im Recorder landet
+
 SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
     LzsSensorBeschreibung(
         key="version", name="Version",
@@ -103,6 +105,9 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
             "aeltester_wert": (lambda a: a.isoformat() if a else None)(s.warteschlange.aeltester),
             "verworfen_momentanwerte": s.stats["verworfen_warteschlange"],
             "unlesbare_dateien": s.warteschlange.unlesbar,
+            # 0.1.66: Pakete, die nicht sicher auf der Platte stehen (geliefert werden sie normal), und woran es liegt
+            "nicht_festgeschrieben": len(s.warteschlange.ungesichert),
+            "platte_fehler": s.warteschlange.festschreiben_fehler if s.warteschlange.ungesichert else None,
         },
     ),
     LzsSensorBeschreibung(
@@ -111,9 +116,12 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         wert=lambda s: s.stats["schreibfehler"],
         attribute=lambda s: {"letzter_fehler": s.stats["letzter_fehler"],
-                             "einheit_abweichend": s.stats["einheit_abweichend"],
+                             # 0.1.67: höchstens 50 Namen. Ab gut 340 wurden die Attribute größer als 16 KB, und HA zeichnete keines mehr auf
+                             "einheit_abweichend": s.stats["einheit_abweichend"][:LISTE_MAX],
+                             "einheit_abweichend_anzahl": len(s.stats["einheit_abweichend"]),
                              # 0.1.57: Entitäten, die der db-server nicht registriert (Werte zurückgestellt)
-                             "nicht_registrierbar": s.stats["nicht_registrierbar"],
+                             "nicht_registrierbar": s.stats["nicht_registrierbar"][:LISTE_MAX],
+                             "nicht_registrierbar_anzahl": len(s.stats["nicht_registrierbar"]),
                              "zurueckgestellt": s.stats["zurueckgestellt"]},
     ),
     LzsSensorBeschreibung(
@@ -161,6 +169,7 @@ SENSOREN: tuple[LzsSensorBeschreibung, ...] = (
         attribute=lambda s: {
             "jobs": s.stats["db_zustand"].get("jobs"),
             "verdichtung_rueckstand_h": s.stats["db_zustand"].get("verdichtung_rueckstand_h"),
+            "uhr_abweichung_s": s.stats["db_zustand"].get("uhr_abweichung_s"),
             "fehlerhaft": [f"{j.get('proc_name')} ({j.get('hypertable_name')}): {j.get('last_run_status')}"
                            for j in s.stats["db_zustand"].get("jobs_fehler_liste", [])],
         },
@@ -217,7 +226,40 @@ REGEL_SENSOR = LzsSensorBeschreibung(
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddEntitiesCallback) -> None:
     async_add_entities([*(LzsSensor(entry, b) for b in SENSOREN), LzsRegelSensor(entry, REGEL_SENSOR),
-                        LzsLogbuchSensor(entry), LzsImportSensor(entry)])
+                        LzsLogbuchSensor(entry), LzsImportSensor(entry), LzsExportSensor(entry)])
+
+
+class LzsExportSensor(LzsEntitaet, SensorEntity):
+    """0.1.62: Stand des Exports in die HA-Langzeitstatistik
+    (bereit/laeuft/wartet/fertig/konflikte/abgebrochen/fehler)."""
+
+    _attr_icon = "mdi:database-export-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # Ändert sich je Entität – nicht im Recorder ablegen (nur der Zustand ist von Dauer)
+    _unrecorded_attributes = frozenset({
+        "fortschritt", "entitaet_jetzt", "grund", "hinweise", "protokoll", "protokoll_eintraege",
+        "entitaeten_fertig", "entitaeten_uebersprungen", "entitaeten_ohne_daten", "entitaeten_fehler", "stunden_geschrieben",
+        "stunden_ueberschrieben", "schon_da", "gleich", "luecken", "negativ", "mit_minmax", "ohne_minmax",
+        "abweichungen", "nicht_geschrieben", "ohne_anschluss", "unveraendert_ausgelassen", "nachlauf", "unsichere_zaehler", "statistik_neu",
+        "nicht_statistikfaehig", "statistik_aus_logbuch", "statistik_nach_vorgabe",
+        "konflikte", "stunden_ungeprueft", "uebersprungen_gruende", "teil",
+    })
+
+    def __init__(self, entry) -> None:
+        super().__init__(entry, "export", "Export")
+
+    @property
+    def _stand(self) -> dict:
+        aus = getattr(self.entry.runtime_data, "ausgeber", None)
+        return aus.stand if aus is not None else {"zustand": "bereit"}
+
+    @property
+    def native_value(self):
+        return self._stand.get("zustand")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {k: v for k, v in self._stand.items() if k != "zustand"}
 
 
 class LzsImportSensor(LzsEntitaet, SensorEntity):
@@ -230,6 +272,7 @@ class LzsImportSensor(LzsEntitaet, SensorEntity):
         "fortschritt", "bearbeitet_bis", "zone", "grund", "hinweise", "roh_zeilen", "fehler_zeilen",
         "archiv_stunden", "schon_da", "archiv_schon_da", "verworfen_datenfehler", "verworfen_ungueltig",
         "gesperrt", "nur_attribute", "zu_alt_uebersprungen", "fenster", "verworfen_start", "nachgeholt",
+        "ziel_belegt", "luecken",
     })
 
     def __init__(self, entry) -> None:

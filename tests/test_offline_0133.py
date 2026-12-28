@@ -41,9 +41,9 @@ class Weg:
         return await self._orig()
 
 
-async def _offline_einrichten(hass, db) -> tuple[MockConfigEntry, Weg]:
+async def _offline_einrichten(hass, db, **optionen) -> tuple[MockConfigEntry, Weg]:
     weg = Weg(db)
-    entry = MockConfigEntry(domain=DOMAIN, data=DATEN, options={**DEFAULT_OPTIONS, "startsperre": 0},
+    entry = MockConfigEntry(domain=DOMAIN, data=DATEN, options={**DEFAULT_OPTIONS, "startsperre": 0, **optionen},
                             unique_id="db:5432/homeassistant/lzs")
     entry.add_to_hass(hass)
     with patch("custom_components.lzs.Datenbank", return_value=db):

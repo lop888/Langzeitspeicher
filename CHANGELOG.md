@@ -2,6 +2,354 @@
 
 Neueste Version oben. „SQL nnn“ = neues Skript für den Server (erst Integration, dann SQL).
 
+## 0.1.67 – 2026-12-28 (nur Integration, kein neues SQL)
+
+Neue Testfälle aus der Sammlung aller Projekte ergaben fünf Fehler. Alle sind behoben, jeder mit Test und Gegenprobe gegen 0.1.66.
+Beim normalen Aufzeichnen ging durch keinen davon etwas verloren.
+
+- **Einstellung gespeichert, während lzs lädt** (Neustart, Neuladen, ein db-server, der nicht antwortet): Sie stand im Dialog, galt aber nicht.
+  Ein ausgeschlossener Sensor wurde bis zur nächsten Änderung weiter gespeichert. Jetzt gilt sie, sobald lzs geladen ist. Dasselbe gilt für
+  eine geänderte Verbindung.
+- **Eintrag gelöscht:** Seine Dateien blieben in `.storage` liegen. Wartende Werte waren ohne Hinweis verloren, auch wenn man den Eintrag neu
+  anlegte. Jetzt räumt lzs auf, wenn nichts mehr wartet. Sonst bleiben die Werte liegen, Home Assistant sagt Bescheid, und ein neuer Eintrag
+  mit derselben Datenbank liefert sie nach.
+- **Reparatur-Meldung zum Schema** blieb nach dem Löschen des Eintrags bis zum nächsten Neustart stehen.
+- **Sensor „Schreibfehler“:** `einheit_abweichend` und `nicht_registrierbar` nennen höchstens 50 Namen, dazu die Anzahl (`…_anzahl`). Ab gut 340 Namen
+  wurden die Attribute zu groß, und Home Assistant zeichnete sie nicht mehr auf. Im Log steht weiterhin jede Entität.
+- **Zwei Änderungen zugleich:** Antwortete die Datenbank langsam, während die allererste Fehler-Ausnahme gesetzt wurde, ging ein in diesem Moment
+  gespeichertes Profil verloren.
+
+Tests: `tests/test_sammlung_0167.py`, `tests/test_hinterlassen_0167.py`.
+
+## 0.1.66 – 2026-12-28 (Integration und Board-Karte, kein neues SQL)
+
+Unabhängige Nachprüfung von 0.1.65 mit sieben Befunden. Alle trafen zu und sind behoben, dazu vier verwandte Fälle, die beim Nachstellen
+und in den Zufallstests auffielen. Jeder mit Test und Gegenprobe gegen 0.1.65. Einstellungen, Sicherungen und Pakete auf der Platte
+bleiben, wie sie sind.
+
+**Doppelte Werte nach einem Fehler der HA-Platte (W01, W02)**
+
+- **Der db-server ist weg, und die Platte von Home Assistant meldet einen Fehler, als ein Paket gerade fertig geschrieben ist:** lzs hielt es
+  für nicht geschrieben und legte dieselben Werte eine Minute später noch einmal ab, unter einer anderen Nummer. Nach dem Ausfall
+  standen sie doppelt in der Datenbank. Jetzt gilt: Sobald es die Datei geben kann, behält das Paket seine Nummer, gleich was danach
+  scheitert. Zurück in den Puffer kommen Werte nur, wenn es die Datei sicher nicht gibt.
+- **Ließ sich der Ordner nicht festschreiben,** verschwand auch ein echter Fehler der Platte. Das Paket galt als sicher, nach einem Stromausfall
+  hätte es gefehlt. Jetzt steht er im Log und am Sensor „Werte in Warteschlange“ (`nicht_festgeschrieben`, `platte_fehler`), und lzs
+  versucht es noch bis zu fünfmal, mit derselben Nummer und wachsendem Abstand, danach mit jedem neuen Paket. Netzlaufwerke, die das gar nicht
+  können, laufen weiter wie bisher, ohne Meldung.
+- **Home Assistant startet ohne db-server, und die Platte ist gerade voll:** Die beim Beenden geretteten Werte gingen eine Minute später zusammen
+  mit neuen in ein Paket mit neuer Nummer. Brach HA danach ab, kamen sie ein zweites Mal aus der Sicherung. Jetzt bleiben sie für
+  sich, mit ihrer festen Nummer.
+- **Home Assistant wird beendet, während ein Paket geschrieben wird:** Seine Werte konnten verloren gehen. Jetzt sieht lzs beim Beenden nach, ob
+  die Datei da ist, und nimmt das Paket sonst in die Sicherung.
+- **Die Warteschlange war voll, HA startete neu, und sie wurde wieder voll:** Beim Ausdünnen soll je Sensor und Minute der letzte Wert bleiben.
+  Es konnte aber ein älterer stehen bleiben, die neueren derselben Minute fielen weg, und diese Zeit galt nicht als Lücke. Jetzt entscheidet
+  die Zeit des Werts und nicht seine Stelle im Paket.
+- **Ließ sich beim Start nur die Größe einer Paketdatei nicht abfragen,** galt sie als unlesbar und blieb liegen. Jetzt wird geliefert, was sich lesen lässt.
+
+**Profile (P01, P02)**
+
+- **`profil_setzen` rundete stillschweigend:** Aus einer Mindestdauer von 0.9 wurde 0, und das heißt: Dieses Profil lässt gar keinen Fehler
+  durch. Aus `true` wurde 1, aus Prio 10.9 die 10. Jetzt wird abgelehnt, was keine ganze Zahl ist, mit Angabe des Werts, und die
+  Einstellungen bleiben unverändert. 10, 10.0 und der Text „10“ gehen weiter. Eine leere Mindestdauer heißt jetzt „nicht angegeben“
+  (vorher 0). Dieselbe Regel gilt für schon gespeicherte Profile.
+- **Ein unbrauchbares Profil im Bestand** (nur nach einer Änderung an den Speicherdateien von Hand) verhinderte jede Änderung an den anderen. Jetzt
+  steht es auf der Karte als ungültig da, mit dem Grund, und einmal im Log. Es lässt sich dort richtigstellen oder löschen, und die
+  übrigen Profile lassen sich weiter ändern. Kein Eintrag geht dabei verloren.
+
+Die Karte „Profile“ schickte schon immer ganze Zahlen. Wer Profile mit einem eigenen Skript angelegt hat, sieht einmal nach, ob dort eine
+Mindestdauer von 0 steht, die nicht gewollt war.
+
+**Karte „Ausfälle“ (B01, B02)**
+
+- **„Keine Ausfälle in den letzten 30 Tagen“** stand auch neben „3 Ausfälle“, wenn die Rangliste fehlte oder kaputt war. Jetzt steht dort, was
+  fehlt. Fehlende Zahlen zeigen „–“ statt 0, und ein kaputter Eintrag hält die anderen nicht mehr auf.
+- **Umbenannte Sensoren** erscheinen gleich unter ihrem neuen Namen, auch in der Karte „Index-Gedächtnis“.
+- Die Karten stecken in [Energie-Atlas](https://github.com/lop888/energie-atlas), dort ab 1.5.1.
+
+**Unterlagen und Tests (D01)**
+
+- Ein Test prüft jetzt, ob es die Dateien gibt, die in den Anleitungen stehen.
+- Die Zusatztests der Nachprüfung sind übernommen (`tests/test_review_lzs_0165.py`). Neu dazu: jeder einzelne Schritt
+  beim Schreiben eines Pakets scheitert (`tests/test_paket_identitaet_0166.py`), Fehler der Platte und gleich danach Stromausfall
+  (`tests/test_stromausfall_0165.py`), dasselbe gegen eine echte TimescaleDB und auf einer echten ext4-Platte
+  (`tests_extern/e2e/test_e2e_paket_identitaet.py`).
+- Die Testreihe läuft wieder ohne Zutun mit dem HA-Testpaket ab 2026.11 (neuer Name) und mit dem alten.
+
+## 0.1.65 – 2026-12-26 (Integration; SQL 861 und 862 freiwillig)
+
+Neue Prüfverfahren, nur gegen eigene Wegwerf-Datenbanken: echter Stromausfall (`tests/test_stromausfall_0165.py`), falsche Uhr am
+db-server (`tests_extern/uhr`), Update von TimescaleDB und PostgreSQL bei laufendem HA, alle 132.540 kurzen Abläufe statt zufälliger
+(`tests/test_kurze_folgen_0165.py`), derselbe Ablauf zu anderer Uhrzeit (`tests/test_andere_uhrzeit_0165.py`), ein kleiner Fehler in
+jeder Zeile, auch im SQL (`tests_extern/mutation`), Tempo in echter Größe (`tests_extern/tempo`), Umstieg an jeder Stelle abgebrochen
+(`tests_extern/umstieg`), Datenbank aus einer Sicherung zurückgespielt und volle Platte am db-server (`tests_extern/e2e`). Jeder Befund mit
+Test und Gegenprobe.
+
+**Gerade Linie statt Lücke**
+
+- **HA stürzte ab oder der Strom fiel aus, und HA blieb länger als fünf Minuten weg:** Im feinen Verlauf (bis zwei Tage) ging von jedem Sensor,
+  der sich in der letzten Minute davor noch gemeldet hatte, eine gerade Linie über die ganze Zeit ohne HA. Die Lücke begann beim letzten
+  Lebenszeichen, und das ist bis zu einer Minute alt; die Werte danach lagen hinter ihrem Beginn. Jetzt fragt lzs beim Start, bis wann der
+  abgebrochene Lauf noch geliefert hat, und die Lücke beginnt genau dort.
+- Dasselbe, nur seltener: HA beendet, kurz nachdem der db-server weg war (beide fahren herunter); HA angehalten (Sicherung der virtuellen
+  Maschine), für Sensoren, die sich in den Sekunden davor meldeten; Absturz nach einem Stillstand, während der db-server weg war.
+- **Absturz, während der Rückstand eines Ausfalls ankommt:** Die Zeit der schon gelieferten Werte stand danach als Lücke da.
+
+Für die Zeit vor dem Update bleibt es, wie es ist: Lücken von früheren Abstürzen beginnen weiter bis zu einer Minute zu früh.
+
+**Schneller lesen (SQL 862)**
+
+Gemessen an nachgebauten Datenbanken in echter Größe (2.250 Entitäten, 17,5 Mio. Rohzeilen) und mit fünf Jahren Bestand. Was die Abfragen
+liefern, bleibt gleich: Das Skript vergleicht alt und neu an den eigenen Daten und bricht ab, wenn sich etwas unterscheidet.
+
+- **`ltss_kompat` über mehr als zehn Tage** las die Werte aller Entitäten, auch wenn nur eine gefragt war: 30 Tage 1 s, bei fünf Jahren
+  Bestand ein Jahr 39 s und 12 GB Zwischendateien. Jetzt unter 0,1 s.
+- **`werte()`** (Verläufe auf den Boards) ist drei- bis neunmal so schnell, ein Board mit zwölf Verläufen über sieben Tage braucht 0,17 statt
+  1,1 s. Und sie wird nicht mehr mit jedem Jahr langsamer.
+- **Festgehaltene Lücken, die keine waren** (ein Lebenszeichen kam erst nach dem nächtlichen Lauf an, die Uhr von Home Assistant ging vor),
+  blieben für immer stehen. Der nächtliche Job berichtigt sie jetzt.
+
+**Datenbank aus einer Sicherung zurückgespielt, während Home Assistant läuft**
+
+- lzs merkte davon nichts und benutzte die alten Nummern weiter. Entitäten, die jünger sind als die Sicherung, gibt es dort nicht mehr:
+  Ihre Werte landeten zuerst in der Quarantäne und, sobald die nächste neue Entität ihre Nummer bekam, unter deren Namen. Ebenso
+  bei Attributen. Jetzt prüft lzs bei jeder Lieferung, ob die Datenbank die vorige noch kennt, und lädt sonst alles neu. Auch der heutige Stand
+  ruhiger Sensoren, laufende Ausfälle, die Ausnahmen und die Sperre der Notfall-API werden abgeglichen. Nach einem HA-Neustart
+  stimmte es schon immer.
+- **Während des Einspielens** schrieb lzs in die halb fertige Datenbank. Jetzt wartet es bis `timescaledb_post_restore()`.
+- **Eine Entität in der Datenbank gelöscht, während HA läuft:** Jeder weitere Wert von ihr ging in die Quarantäne. Jetzt legt lzs sie wieder
+  an.
+- Die Anleitung dazu steht in [docs/BETRIEB.md](docs/BETRIEB.md#datenbank-aus-einer-sicherung-zurückspielen).
+
+**Falsche Uhr in Home Assistant**
+
+- **Die Uhr ging beim Start vor und wurde dann berichtigt** (typisch: Die Rechneruhr läuft in Ortszeit): Bis die berichtigte Uhr die falsche
+  Zeit wieder erreichte, sendete lzs kein Lebenszeichen. Alle Werte kamen an, die Zeit stand aber für immer als Lücke da. Jetzt zählt
+  es ab der Berichtigung.
+- **Die Uhr wurde berichtigt, während der db-server weg war, oder ging nach einem Neustart im Ausfall nach:** Die Zeit davor stand als Lücke
+  da, obwohl alle Werte ankamen.
+
+**Umstieg der stabilen Datenbank**
+
+- **Skript 016 genau zwischen zwei Anweisungen abgebrochen** (Bruchteile einer Sekunde): Der Job für die Tageswerte des Archivs fehlte dann, und ein
+  zweiter Aufruf holte ihn nicht nach. Jetzt entsteht er mit, und `umstieg_stabil.sh` prüft am Ende, ob alle Jobs da sind.
+
+**Stromausfall**
+
+- **HA-Rechner:** Was lzs für gesichert hielt, lag bis zu 30 Sekunden nur im Arbeitsspeicher. Bei einem Stromausfall während eines
+  db-server-Ausfalls fehlte dadurch bis zu eine halbe Minute mehr als nötig, und auf manchen Dateisystemen wäre die Sicherung der
+  Quarantäne leer gewesen. Jetzt wird beides sofort festgeschrieben.
+- Geprüft mit 0.1.64 und 0.1.65 an echtem HA und echtem PostgreSQL: Es fehlt nur, was in den Sekunden vor dem Stromausfall im
+  Arbeitsspeicher stand. Nichts ist doppelt oder falsch, und jede Lücke ist zu sehen.
+
+**Unbrauchbare Zeilen**
+
+- **HA oder der db-server fällt aus, während lzs eine Lieferung mit einer unbrauchbaren Zeile teilt:** Alle brauchbaren Zeilen daraus
+  blieben in der Quarantäne, bis jemand den Dienst aufrief, und ihre Zeit galt als lückenlos. Jetzt geht es danach von selbst
+  weiter; was schon ankam, wird Zeile für Zeile erkannt.
+- **Mehrere unbrauchbare Zeilen in einer großen Lieferung:** Nach 32 Aufrufen blieb der ganze Rest liegen, auch Hunderte brauchbare.
+  Jetzt werden sie einzeln gefunden, auch vom Dienst `quarantaene_wiederholen`. Was trotzdem zusammen liegen bleibt, zeigt
+  `werte()` als Lücke.
+
+**Doppelte Zeilen**
+
+- **HA wird beendet, während noch eine Lieferung aus einem Ausfall aussteht,** und genau vor der letzten Sicherung ist die Platte voll oder HA
+  bricht ab: Die Werte der letzten Sekunden kamen beim nächsten Start ein zweites Mal. Jetzt stehen sie mit ihrer festen Nummer auf der
+  Platte, bevor sie hinausgehen (`tests/test_platte_jede_stelle_0163.py`, Beenden im Rückstand an jeder Stelle).
+
+**Ausfall über acht Tage**
+
+- Was älter ist als acht Tage, kommt nicht mehr von selbst in die Datenbank, sondern in die Quarantäne. Startete HA dabei neu, konnte dort bis zu eine
+  Minute an Werten fehlen, auch Zählerstände. Jetzt kommen sie als eigener Eintrag dazu.
+
+**Falsche Uhr am db-server**
+
+- lzs vergleicht sie mit der von Home Assistant und meldet einen Unterschied ab fünf Minuten (Log, `uhr_abweichung_s` am Sensor
+  „DB-Jobs mit Fehler“).
+- Ging sie um Tage vor, standen danach alle Jobs bis zu diesem Datum still, ohne dass es jemand meldete. Jetzt zeigt der Sensor
+  „steht bis …“.
+- **SQL 861** (freiwillig, ohne neue Schema-Version) weckt die Jobs und verhindert, dass in so einer Zeit Rohdaten zu früh gelöscht
+  werden oder eine Lücke entsteht, wo keine war. Der Umstieg der stabilen Fassung (`umstieg_stabil.sh`) spielt es mit ein.
+
+**An der Grenze eines Zeitfensters**
+
+- **Import:** Wechselte ein laufender Ausfall in einem Sperrfenster von „unbekannt“ zu „nicht verfügbar“, fehlte das danach. Der
+  Betrieb schreibt es zum Fensterende, der Import jetzt auch.
+- **lzs lädt neu, während ein Sperrfenster endet:** Der aktuelle Wert kam mit einem Zeitpunkt aus der Sperre in die Datenbank.
+
+**Kleinigkeiten**
+
+- **Kaputter Eintrag in der Liste der Profile** (nur nach einer Änderung an den Speicherdateien von Home Assistant von Hand): lzs startete
+  damit gar nicht. Jetzt wird er übergangen wie jedes andere ungültige Profil.
+- **Sensor „Letzte Index-Änderung“:** Begann HA, bevor der db-server da war, fehlten dort die Einträge aus dieser Zeit. Und die Zeit neuer
+  Einträge stand ohne Zeitzone da, also scheinbar eine oder zwei Stunden zu früh.
+- **Entität umbenannt, solange die Logbuch-Datenbank nicht erreichbar war:** Hatte sich gleichzeitig ihre Einheit geändert, fehlte das im
+  Index-Logbuch.
+- **HA-Neustart nach einem langen Ausfall des db-servers:** Die geladene Warteschlange brauchte bis zu 100 MB mehr Arbeitsspeicher als
+  nötig (gemessen mit 828.000 Zeilen: 276 statt 170 MB).
+- **Update der Datenbank:** Der geprüfte Weg steht jetzt in [docs/BETRIEB.md](docs/BETRIEB.md#timescaledb-oder-postgresql-aktualisieren).
+
+## 0.1.64 – 2026-12-25 (nur Integration – kein neues SQL)
+
+Anlass: Nach einem HA-Neustart standen gesperrte Entitäten als „läuft“ in der Ausfall-Liste. Dazu Zufallstests gegen ein eigenes
+Modell (`tests/test_fehler_zufall_0164.py`, mit Labels und Beta-Betrieb `tests/test_label_zufall_0164.py`) und der Vergleich
+„Import rechnet dasselbe aus wie der Betrieb“ (`tests/test_import_wie_betrieb_0164.py`). Jeder Befund mit Test und Gegenprobe.
+
+**Gesperrte Ausfälle bleiben draußen**
+
+- **HA fährt herunter:** Dabei trennen sich die Integrationen von ihren Geräten. Das zählte als Ausfall, bei jedem Neustart. Jetzt
+  nicht mehr – ebenso im Import, für frühere Neustarts.
+- **Sperre auf einen laufenden Ausfall:** Wer einen toten Sensor sperrte, sah ihn weiter als laufend. Jetzt endet der Ausfall
+  sofort, bei Sperr-Profil und Ausnahme genauso wie bisher schon bei Ausschluss und „Nie senden“. Was bis 0.1.63 so stehen blieb,
+  schließt der erste Start mit 0.1.64. Das gilt auch beim Ausschluss über ein Label und wenn die Ausfall-Erfassung ganz
+  abgeschaltet wird.
+- **Sperre von einem Profil in ein anderes verschoben:** Der Minutentakt trug den Ausfall dazwischen ein. Jetzt zählt ein laufender
+  Ausfall erst, wenn seine Sperre fünf Minuten weg ist. Endet nur ein Zeitfenster, zählt er wie bisher ab dem Fensterende.
+- **Mindestdauer:** Beim Beenden von HA wurde jeder Ausfall geschrieben, der seine Mindestdauer noch nicht erreicht hatte, auch
+  einer von einer Sekunde. Besteht er nach dem Start noch, wird er dann erfasst.
+- **Zeitfenster endet kurz nach dem HA-Start:** Was sich noch nicht gemeldet hatte, galt trotz Startsperre als Ausfall.
+- **HA startet vor dem db-server, ein Gerät fehlt und ist gerade gesperrt** (Stromausfall in der Nacht): War die Sperre vorbei, bis der
+  db-server kam, trug lzs den Ausfall ab dem HA-Start ein, also mitten in der Sperre. Jetzt zählt er frühestens ab ihrem Ende, auch
+  wenn die Einstellungen inzwischen geändert wurden.
+- **Beta auf „Nur Entitäten mit Test-Label“ umgestellt** (oder ein Test-Label entfernt): Laufende Ausfälle von Entitäten, die in
+  „Immer senden“ oder einem Freigabe-Profil stehen, blieben offen, obwohl die Beta sie nicht mehr aufzeichnet. Auch Im- und Export
+  „nach Regeln“ nahmen sie mit. Jetzt geht das Test-Label überall vor, wie schon immer beim Schreiben.
+
+**Ausfall-Liste und Werte stimmen auch in Sonderfällen**
+
+- **Wieder aufgenommene Entität** (Ausschluss, Sperre oder Ausnahme entfernt, Label vergeben): Bis zur nächsten Änderung galt der Wert
+  von vor dem Ausschluss, bei einem Gaszähler womöglich stundenlang. Jetzt steht der aktuelle Wert binnen einer Minute da. Ein
+  noch laufender Ausfall zählt nach fünf Minuten; bisher fehlte er bis zur nächsten Änderung oder bis zum HA-Neustart.
+- **HA-Neustart mitten in einem Sperrfenster:** Was seinen Zustand schon vor lzs hatte und ihn nicht mehr änderte, fehlte auch
+  nach dem Fensterende. War ein Sensor beim Start wieder da, blieb sein Ausfall bis zur nächsten Änderung offen.
+- **Freigabe-Profil mit Zeitfenster** für eine sonst ausgeschlossene, gesperrte oder ausgenommene Entität: Zu Beginn des Fensters
+  fehlte der aktuelle Wert bis zur nächsten Änderung, ein laufender Ausfall ganz. Jetzt steht beides zum Beginn da, wie im Import.
+- **Entität gibt es in HA nicht mehr** (z. B. aus einer YAML-Datei gelöscht, während HA aus war): Ihr offener Ausfall lief für immer
+  weiter. Jetzt endet er eine Stunde nach dem Start; `851_ausfall_schliessen.sql` braucht es dafür nicht mehr.
+- **db-server über eine Woche weg:** Begann oder endete ein Ausfall in dem Teil, der danach nur in der Quarantäne liegt, blieb die
+  Liste für immer falsch.
+- **„Unbekannt“ und „nicht verfügbar“:** Fiel die Mindestdauer weg, während ein Ausfall auf sie wartete, kam er zweimal, mit
+  vertauschten Codes. Wechselte der Code im Sperrfenster, fehlte der Wechsel. Der Import gab einem Ausfall mit Mindestdauer
+  durchgehend den letzten Code.
+- **Import:** Zwei HA-Neustarts kurz nacheinander ergaben einen Ausfall, den es nicht gab. Ebenso ein Zeitfenster, das endete,
+  während HA neu startete. Begann eines dabei, fehlte ein Ausfall, der nach dem Fenster noch lief.
+- **Lücken-Modus „null“:** War ein Sensor am Ende eines Zeitfensters noch weg, stand dort der Ausfall, bei den Werten aber keine
+  Markierung.
+- **Zeitfenster am Tag der Umstellung auf Sommerzeit:** Ein Fenster, das zwischen 2 und 3 Uhr beginnt und weniger als eine Stunde
+  später endet, war danach einen ganzen Tag lang aktiv (nächstes Mal am 28.03.2027). Andere, die in dieser Stunde beginnen oder
+  enden, und Sonnenzeiten mit großem Versatz lagen an dem Tag bis zu eine Stunde daneben.
+- **HA startet vor dem db-server:** Wurde eine beim Start ausgeschlossene Entität wieder aufgenommen, bevor er da war, kam ihr Wert
+  aus der Zeit davor mit.
+- **Attribute bei vollem Puffer:** Eine Zeile konnte einen veralteten Attributsatz bekommen, wenn der neuere schon in der
+  Warteschlange lag.
+
+**Sonstiges**
+
+- Zeitfenster mit Uhrzeiten kosten je Wert etwa halb so viel Rechenzeit. Ändert sich etwas an einem Gerät, beurteilt lzs nur noch
+  dessen Entitäten neu statt alle.
+- Logbuch: Sprang die Uhr vor (Rechner angehalten, Zeitabgleich nach dem Start), während es sich verband, begann ein zweiter Versuch,
+  und eine Verbindung blieb bis zu fünf Minuten ungenutzt offen.
+- Ein Leerzeichen vor dem Punkt am Ende des Servernamens („db-server .“) blieb stehen, und die Verbindung scheiterte.
+- Im- und Export sind jetzt auch mit MariaDB und PostgreSQL als Datenbank des HA-Recorders geprüft.
+
+## 0.1.63 – 2026-12-25 (nur Integration – kein neues SQL)
+
+Befunde aus einer Nacht mit neuen Prüfverfahren: jede Handlung an Platte und Datenbank einmal scheitern lassen oder HA genau dort
+abstürzen lassen, alle Störungen zugleich in zufälliger Reihenfolge, verdorbene Speicherdateien, ein db-server, der nur noch
+schweigt, Wochen im Zeitraffer, Zufallseingaben in alle Aktionen und Dialoge. Fast alles steckte schon in 0.1.22 bis 0.1.61.
+Jeder Befund mit Test und Gegenprobe (`tests/test_*_0163.py`, `tests_extern/e2e/test_e2e_jede_stelle.py`,
+`…_start_stoerung.py`, `…_neustart_im_ausfall.py`, `…_logbuch_zufall.py`).
+
+**Werte und Lücken**
+
+- **Neustart während eines Ausfalls.** Startete HA neu, während der db-server weg war, zeigte `werte()` die ganze Zeit vom Beginn
+  des Ausfalls bis zum Neustart als Lücke, obwohl später jeder Wert ankam. Jetzt merkt sich die Integration beim Beenden, bis wann
+  sie lief; nach einem Absturz belegen es die Pakete auf der Platte. War HA wirklich aus, bleibt genau das eine Lücke.
+- **Angehaltener Rechner** (Sicherung einer VM, Ruhezustand, vorgestellte Uhr): Die Zeit galt als „lückenlos da“, `werte()` zeigte
+  eine gerade Linie. Jetzt erscheint sie als Lücke.
+- **Uhr zurückgestellt:** lzs wartete mit allem, bis die alte Uhrzeit wieder erreicht war. Jetzt wandern die Termine mit.
+- **Start ohne db-server:** Der erste Wert einer Entität nach dem HA-Start fehlte.
+- **Volle Warteschlange:** Die Lücke beginnt jetzt am Anfang der betroffenen Minute statt an deren letztem Wert.
+- **Quarantäne:** Bleibt eine Lieferung ganz darin (z. B. bei voller Platte), erscheint ihre Zeit als Lücke statt als „lückenlos da“.
+- **Text wie „2026_12“** stand als Zahl 202612 in der Datenbank, weil Python Unterstriche in Zahlen erlaubt. Jetzt bleibt er Text
+  (ebenso in `800_uebernahme_ltss.sql`, falls jemand die LTSS-Übernahme noch vor sich hat).
+- **Ein nicht umwandelbares Attribut** kostete den ganzen Wert. Jetzt fehlt nur dieses Attribut.
+
+**Volle oder nur noch lesbare Platte**
+
+- **Gescheiterte Sicherungen fielen nie auf.** Home Assistant fängt einen Schreibfehler in `.storage` selbst ab und schreibt ihn nur
+  ins Log. Für lzs galt deshalb jede Sicherung als gelungen: Es löschte danach Paketdateien, deren unbrauchbarer oder zu alter Teil
+  nur noch im Speicher stand, und meldete beim Beenden „gesichert für den nächsten Start“, obwohl die Zeilen verloren waren.
+  Jetzt erkennt lzs den Fehler (`ablage.py`), behält die Dateien, bis es geklappt hat, und wiederholt es mit wachsendem Abstand.
+- **Verdorbene Speicherdatei** (von Hand geändert, zwei Stände gemischt): Die Integration startete nicht mehr. Jetzt wird jeder Teil
+  einzeln geprüft; Unlesbares liegt danach in `.storage/lzs_<id>_unlesbar`, der Rest gilt. Ebenso bei den Plänen von Im- und Export.
+- **Eine unbrauchbare Lieferung** hielt alle anderen auf, wenn sie schon vor dem Senden scheiterte.
+- **Absturz beim stückweisen Senden.** Eine Lieferung mit einem unbrauchbaren Wert geht in immer kleineren Teilen raus. Stürzte HA
+  mittendrin ab, konnten schon angekommene Teile nach dem Start ein zweites Mal in der Datenbank stehen. Jetzt haben die Teile feste
+  Kennungen, und der db-server erkennt sie wieder.
+
+**Starten und Beenden**
+
+- **db-server schweigt genau beim Beenden von HA** (z. B. startet der gemeinsame Host neu): HA wartete über eine Minute und brach dann
+  ab, bevor lzs sichern konnte; in der Nachstellung gingen 53 von 1.648 Werten verloren. Jetzt ist lzs nach spätestens einer halben
+  Minute fertig, und nichts fehlt.
+- **db-server bleibt beim Start stehen:** Das Einrichten dauerte bis zu drei Minuten, jetzt höchstens 31 Sekunden, dann geht es ohne
+  Verbindung weiter. Bricht HA das Einrichten ab, bleiben keine Verbindungen und kein zweiter Schreiber mehr zurück.
+
+**Logbuch**
+
+- „Entfernt“ fehlte, wenn der Stand noch nicht geladen war. Meldete sich ein Sensor zuerst als `unavailable` mit neuer Einheit, blieb
+  die Änderung bis zum nächsten HA-Start unbemerkt.
+- Nach einem Verbindungsabriss an einer bestimmten Stelle war der Schutz vor doppelten Einträgen aus, bis HA neu startete.
+- Verbindet sich nach einem Ausfall nach einer statt nach zehn Minuten wieder.
+
+**Sonstiges**
+
+- `profil_setzen` mit falsch geformten Zielen gibt eine verständliche Absage statt eines internen Fehlers.
+- `server/umstieg_stabil.sh` meldete etwa jedes 300. Mal fälschlich „NICHT IN ORDNUNG“, obwohl alles stimmte.
+- Rund ein Drittel weniger Rechenzeit je Zustandsänderung.
+
+## 0.1.62 – 2026-12-24 (nur Integration – kein neues SQL)
+
+**Neu: Export in die HA-Langzeitstatistik.** Der Rückweg zum Import: Stundenwerte aus lzs kommen in die Langzeitstatistik von
+Home Assistant, z. B. wenn die HA-Datenbank verloren ging oder Lücken hat. Anleitung: `docs/EXPORT.md`.
+
+- **Aktionen** `export_vorschau`, `export_starten`, `export_abbrechen`, dazu der Sensor „Export“. Er läuft nur, wenn ihn jemand
+  startet, und schreibt über den offiziellen Weg des Recorders. In der Vorgabe ergänzt er nur fehlende Stunden; Ersetzen geht mit
+  `modus: ueberschreiben`, dann mit Sicherung der alten Werte.
+- **Zähler:** Die fortlaufende Summe schließt an vorhandene Zeilen an, damit das Energie-Dashboard keinen falschen Verbrauch zeigt.
+- **HA kennt die Entität nicht** (frisch aufgesetzt): Die Art kommt aus dem lzs-Logbuch, wenn es eingeschaltet ist.
+- Braucht auf dem db-server mindestens SQL 014.
+
+**Neu: Eine einzelne Entität im- und exportieren, auch unter anderem Namen.** In beide Richtungen mit denselben Feldern.
+
+- `quelle_entitaet` nennt sie, dazu der übliche Zeitraum. Ohne weitere Angabe 1:1.
+- Mit `ziel_entitaet` kommen die Werte der einen Entität in eine andere, z. B. nach einem Gerätetausch oder wenn eine neu
+  eingerichtete Integration andere Namen vergibt. Geschrieben wird nur, wo das Ziel keinen eigenen Wert hat. Einheit und Art müssen
+  passen.
+- **Zähler:** Passt der Übergang nicht zum üblichen Verbrauch, wird nichts geschrieben, bis `uebergang` sagt, ob es derselbe
+  Zähler ist (`fortlaufend`) oder ein anderer (`neuer_zaehler`).
+- Geht ein Start nicht, steht der Grund gleich in der Antwort, bei Tippfehlern mit ähnlichen Namen.
+
+**Behoben**
+
+- **Import: Ein Datum, das der gewählte Zeitraum nicht beachtet, wird abgelehnt.** In der Oberfläche von HA 2026.12 ist „Zeitraum:
+  alles“ schon angehakt. Wer nur „Von“ ausfüllte, dessen Datum galt nicht, und ohne Hinweis lief der ganze Bestand. Die Meldung
+  nennt jetzt den Zeitraum, der passt.
+- **Andere Schreibweise ist keine andere Einheit.** Nach einem Update meldet eine Integration „Mbit/s“ statt „Mbps“ oder „var“
+  statt „VAr“. lzs meldete das bei jedem HA-Start für jeden Sensor als geänderte Einheit. Jetzt gelten solche Schreibweisen als gleich
+  (auch m3 und m³, die beiden Mikrozeichen, l und L). Ein echter Wechsel wie W → kW wird weiter gemeldet, umgerechnet wird nie.
+- **Log:** Statt `<UnitOfDataRate.MEGABITS_PER_SECOND: 'Mbit/s'>` steht dort „Mbit/s“.
+- **„Neu konfigurieren“** lädt den Eintrag jetzt so neu, wie Home Assistant es verlangt. Bisher stand danach im Log „Detected that
+  custom integration 'lzs' has an update listener and should use it for scheduling a reload. Please create a bug report“.
+
+**Umstieg der stabilen Fassung von 0.1.22:** `server/umstieg_stabil.sh` sichert die Datenbank `lzs`, spielt SQL 013 bis 018 samt
+Zusatz-Skripten ein und prüft das Ergebnis. Aufruf und Ablauf stehen am Anfang des Skripts.
+
+Tests: `tests/test_ausgeben_*.py`, `tests/test_paar_*.py`, `tests/test_einheiten_0162.py`,
+`tests/test_neu_konfigurieren_0162.py`; Störungen mitten im Lauf in
+`tests/test_paar_stoerung_pg.py`, viele Werte in `tests/test_paar_tempo_pg.py`.
+
 ## 0.1.61 – 2026-12-23 (nur Integration – kein neues SQL; Notfall-API-Dienst wahlweise neu kopieren)
 
 Befunde aus einer gründlichen Prüfung von 0.1.60: gesamter Code gelesen, Dauerlast, Abstürze, volle Platte, alle

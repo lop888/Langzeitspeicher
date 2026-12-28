@@ -27,14 +27,14 @@ import logging
 import uuid
 
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_STATE_CHANGED
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_change, async_track_time_interval
 from homeassistant.helpers.start import async_at_started
-from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .ablage import Ablage
 from .const import (
     BETA,
     DOMAIN,
@@ -51,7 +51,7 @@ from .const import (
     OPT_PROFILE,
     SIGNAL_STATS,
 )
-from .db import Datenbank, Lieferung
+from .db import Datenbank, Lieferung, hoechstens
 from .logik import (
     AttributRegeln,
     AusfallVerfolger,
@@ -123,6 +123,7 @@ class Schreiber(
         self._notfall_offen = True
         self._notfall_naechster: datetime | None = None
         self._notfall_gemeldet = False
+        self._uhr_gemeldet = False
         self._notfall_mit_vorher = False
         # 0.1.58: Einstellungen, die der Nutzer in diesem Eintrag geändert hat (gehen auch ohne Aufzeichnung in
         # die DB, siehe passiv)
@@ -141,6 +142,10 @@ class Schreiber(
         self._fehler_unterdrueckt: dict[str, str | None] = {}
         self._werte_gesperrt: dict[str, str | None] = {}
         self._profil_aktiv: frozenset[str] = frozenset()
+        self._karenz: dict[str, float] = {}           # 0.1.64: siehe _nach_aenderung
+        self._vor_registry: tuple[set[str], set[str]] = (set(), set())
+        self._vorschau_frist = 0.0
+        self._verschwunden_ab: float | None = None    # 0.1.64: siehe _verschwundene_schliessen
         self.profil_zaehler: dict[str, dict[str, int]] = {}
         self.profil_info: dict = {"profile": {}, "listen": {}, "konflikte": []}
         self._minute = None
@@ -159,7 +164,7 @@ class Schreiber(
         # Letzter gesendeter Attributsatz je Entität und der UTC-Tag, an dem er zuletzt
         # mitging: Er geht mindestens einmal pro Tag erneut mit, sonst verschwindet ein
         # lange unveränderter Satz mit seiner Rohzeile nach 10 Tagen aus der DB.
-        self._letzter_attr: dict[str, tuple[bytes, date]] = {}
+        self._letzter_attr: dict[str, tuple[bytes, date, datetime]] = {}   # Satz, Tag, Zeit der Zeile, die ihn trägt
         self._einheit_gewarnt: set[str] = set()
         self._puffer_voll_gemeldet: datetime | None = None
         self._puffer_verworfen_offen = 0
@@ -168,6 +173,19 @@ class Schreiber(
         # nach dem Rückstand noch mit, damit der Stand nach der Lücke stimmt).
         self._verworfen_zeiten: list[tuple[datetime, datetime]] = []
         self._verworfen_stand: dict[str, Zeile] = {}
+        # 0.1.63: letzter Takt (steht HA still, oder wurde die Uhr verstellt? siehe _uhr_pruefen) und Zeiten, in denen
+        # HA stillstand – auch die lässt das Lebenszeichen aus
+        self._takt_zuletzt: datetime | None = None
+        self._stillstand: list[tuple[datetime, datetime]] = []
+        # 0.1.63: Zeiten vor diesem Start, in denen HA während eines Ausfalls des db-servers lief (_fruehere_zeiten)
+        self._lebend_frueher: list[tuple[datetime, datetime]] = []
+        # 0.1.65: die Zeiten, die laut Sicherung auf der Platte lückenlos sind (siehe _warteschlange_begrenzen)
+        self._lebend_gesichert: list[tuple[datetime, datetime]] = []
+        self._ungueltige_profile: list[str] = []     # 0.1.66: schon gemeldet
+        self._lose_in_datei = False       # 0.1.65: Die Sicherung enthält Zeilen ohne feste ID (siehe _mit_id_sichern)
+        self._pakete_in_datei = False     # 0.1.66: Die Sicherung enthält Pakete, die noch keine Datei hatten (siehe _sichern)
+        # 0.1.63: Zustände beim Start, solange der Startbestand noch aussteht (siehe _startwerte_nachtragen)
+        self._start_staende: dict[str, State] = {}
 
         self.puffer: list[Zeile] = []
         self.offen: Lieferung | None = None
@@ -175,7 +193,7 @@ class Schreiber(
         # einzelne Lieferung bestätigt ist (Absturz vorher -> beim Start erneut)
         self.nachliefern: list[Lieferung] = []
         self.quarantaene: list[Lieferung] = []
-        self._store: Store = Store(hass, 1, f"{DOMAIN}_{entry_id}_quarantaene")
+        self._store = Ablage(hass, 1, f"{DOMAIN}_{entry_id}_quarantaene")
         # Warteschlange auf der HA-Platte (0.1.31): versiegelte Pakete bei DB-Ausfall
         self.warteschlange = Warteschlange(
             hass, hass.config.path(".storage", f"{DOMAIN}_{entry_id}_warteschlange"), Zeile.aus_json_geprueft)
@@ -192,6 +210,9 @@ class Schreiber(
         self._versiegeln_pause_bis: datetime | None = None
         # 0.1.39: eine Sicherung (Quarantäne/Nachlieferungen) ist gescheitert und steht noch aus
         self._sicherung_offen = False
+        # 0.1.63: Pakete, deren zu alter oder unbrauchbarer Teil sonst nur im Speicher steht, solange die Sicherung nicht gelingt.
+        # Nur ihre Dateien bleiben so lange liegen; alle anderen gelieferten machen auf der vollen Platte gleich wieder Platz.
+        self._nur_in_datei: set[uuid.UUID] = set()
         self._warteschlange_voll_gemeldet = False
         self._warteschlange_verworfen_gemeldet: datetime | None = None
         self._warteschlange_verworfen_offen = 0
@@ -213,12 +234,14 @@ class Schreiber(
         # verworfen wurden, weil der db-server noch keine Fehler-Entitäten kannte (siehe _fehler_nachpruefen)
         self._sperre_vorbei: datetime | None = None
         self._fehler_verpasst = False
+        self._verpasst_ab: dict[str, datetime] = {}      # 0.1.64: siehe _fehler_melden
         self._abgemeldet = False
         self._gestartet = False
         self._startbestand_offen = False
         # Lebenszeichen (0.1.35): ab wann HA nachweislich alle Änderungen erfasst
         # (Ende der Startsperre) und wann zuletzt eins bestätigt wurde
         self._lebend_bis: datetime | None = None
+        self._geliefert_bis: datetime | None = None      # 0.1.65: jüngster Wert der letzten Lieferung
         self._lebenszeichen_zuletzt: datetime | None = None
         # Gesetzt mit Beginn des letzten Lieferversuchs beim Beenden: Ab dann liefert
         # kein Takt mehr, und jede Sicherung ist eine volle Sicherung.
@@ -285,7 +308,8 @@ class Schreiber(
             if self._gestartet:
                 # wie beim HA-Start: heutigen Stand abgleichen, offene Ausfälle aus der DB übernehmen (und
                 # schließen, was wieder gültig ist), laufende Ausfälle ab jetzt nachtragen
-                self._startbestand_offen = self._fehler_verpasst = True
+                self._startbestand_ansetzen()
+                self._fehler_verpasst = True
                 if self._sperre_vorbei is not None:
                     self._sperre_vorbei = jetzt
         if self.opt and optionen.get(OPT_FEHLER_AUSNAHMEN) != self.opt.get(OPT_FEHLER_AUSNAHMEN):
@@ -304,6 +328,7 @@ class Schreiber(
         self.attr_regeln = AttributRegeln.aus_optionen(optionen)
         self.ungueltig = frozenset(str(s) for s in optionen.get(OPT_INVALID_STATES) or [])
         self.profile = profile_laden(optionen.get(OPT_PROFILE))
+        self._ungueltige_profile_melden()
         self._immer = [z for z in optionen.get(OPT_IMMER) or [] if ziel_gueltig(z)]
         self._nie = [z for z in optionen.get(OPT_NIE) or [] if ziel_gueltig(z)]
         bekannt = {p.id for p in self.profile}
@@ -338,13 +363,17 @@ class Schreiber(
     async def optionen_anwenden(self, optionen: dict) -> None:
         art_vorher = [self.opt.get(k) for k in (OPT_ART_LETZTER, OPT_ART_MITTEL)]
         war_passiv = self.passiv
+        vorher = ([], []) if war_passiv else self._nicht_erfasst()    # eben eingeschaltet: siehe optionen_setzen
         self.optionen_setzen(optionen)
+        self._nach_aenderung(*vorher)        # gleich, ohne await davor: Dazwischen könnte der Minutentakt laufen
         if war_passiv and not self.passiv:
             art_vorher = None    # 0.1.58: beim Start ausgelassen, jetzt nachholen
+            jetzt = dt_util.utcnow()     # laufende Ausfälle zählen ab jetzt, auch wenn der db-server erst später da ist
+            self._verpasst_ab = {st.entity_id: jetzt for st in self.hass.states.async_all()
+                                 if st.state in self.ungueltig and self._ausfall_erlaubt(st.entity_id)}
         # Arten nur an die DB geben, wenn sie sich geändert haben (nicht bei jeder Board-Änderung)
         if [self.opt.get(k) for k in (OPT_ART_LETZTER, OPT_ART_MITTEL)] != art_vorher:
             await self._art_uebernehmen()
-        self._ausfaelle_ohne_aufzeichnung_schliessen()
         self.vorschau_aktualisieren()
 
     async def starten(self, offline_grund: str | None = None) -> None:
@@ -359,9 +388,9 @@ class Schreiber(
             self._register = await self.db.register_laden()
             self._art_fest = await self.db.art_fest_laden()
             self._alias = await self.db.alias_laden()
-        gespeichert = await self._store.async_load() or {}
-        self.quarantaene = [Lieferung.aus_json(d) for d in gespeichert.get("lieferungen", [])]
-        ziel_vorher = gespeichert.get("ziel")
+        gespeichert = await self._gespeichertes_lesen()
+        self.quarantaene = gespeichert["lieferungen"]
+        ziel_vorher = gespeichert["ziel"]
         if self.quarantaene:
             _LOGGER.warning("%d Lieferungen in Quarantäne (Dienst %s.quarantaene_wiederholen)",
                             len(self.quarantaene), DOMAIN)
@@ -369,15 +398,22 @@ class Schreiber(
         # Lieferungen mit fester ID, die gespeichert bleiben, bis jede einzeln
         # bestätigt ist: Ein Absturz vorher verliert nichts, und eine schon
         # angekommene Lieferung erkennt die DB an ihrer ID (kein Doppelschreiben).
-        self.nachliefern = [Lieferung.aus_json(d) for d in gespeichert.get("nachliefern", [])]
+        self.nachliefern = gespeichert["nachliefern"]
         ws = await self.warteschlange.laden()
+        pakete = gespeichert.get("pakete") or []        # 0.1.66
+        ws += sum(self.warteschlange.uebernehmen(p) for p in pakete)
+        self._pakete_in_datei = bool(pakete)
         if ws:
             _LOGGER.warning("%d Zeilen in der Warteschlange auf der Platte (%d Pakete), werden nachgeliefert",
                             ws, len(self.warteschlange.pakete))
-        if gespeichert.get("offen"):
-            self.nachliefern.append(Lieferung.aus_json(gespeichert["offen"]))
+        if gespeichert["offen"]:
+            self.nachliefern += gespeichert["offen"]
         self._zielwechsel_sperren(ziel_vorher)
-        rest = [Zeile.aus_json(d) for d in gespeichert.get("puffer", [])]
+        self._lebend_gesichert = gespeichert["lebend"]
+        self._lebend_frueher = self._fruehere_zeiten(gespeichert["lebend"], ziel_vorher)
+        if not offline:
+            await self._abgebrochenes_ende()
+        rest = gespeichert["puffer"]
         rest_id = None
         if rest:
             rest_id = _rest_id(rest, self.entry_id)
@@ -412,7 +448,7 @@ class Schreiber(
         if n:
             self.stats["wiederhergestellt"] = n
             _LOGGER.warning("%d Zeilen vom letzten Beenden wiederhergestellt, werden nachgeliefert", n)
-            if rest or gespeichert.get("offen"):
+            if rest or gespeichert["offen"]:
                 # Puffer -> feste Lieferungen; offline bleibt der Puffer lose und gesichert
                 try:
                     await self._sichern(mit_puffer=offline)
@@ -432,7 +468,7 @@ class Schreiber(
             self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._entity_registry_geaendert)
         )
         self._abmelden.append(
-            self.hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, self._registry_geaendert)
+            self.hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, self._device_registry_geaendert)
         )
         self._abmelden.append(
             self.hass.bus.async_listen(EVENT_HOMEASSISTANT_FINAL_WRITE, self._beim_beenden)
@@ -466,7 +502,7 @@ class Schreiber(
 
     async def stoppen(self) -> None:
         self.abmelden()
-        self._fehler_faellig(alle=True)
+        self._fehler_faellig()
         await self._letzter_versuch()
 
     async def _beim_beenden(self, _event: Event) -> None:
@@ -474,9 +510,10 @@ class Schreiber(
         # sonst liefert ein Takt nach der Sicherung weiter (Audit Runde 5, Befund 2)
         self.abmelden()
         try:
-            # Fehler in der Wartezeit (Mindestdauer) nicht verlieren: Ob er kurz geblieben
-            # wäre, weiß niemand mehr – lieber ein kurzer Ausfall zu viel als ein echter zu wenig
-            self._fehler_faellig(alle=True)
+            # 0.1.64: Was die Mindestdauer noch nicht erreicht hat, wird nicht mehr geschrieben (vorher schon: Damit stand
+            # nach einem Neustart genau das in der Liste, was das Profil heraushalten soll). Verloren geht dabei kein
+            # echter Ausfall: Besteht er nach dem Start noch, erfasst ihn die Prüfung am Ende der Startsperre.
+            self._fehler_faellig()
             await self._letzter_versuch()
         finally:
             # 0.1.40: Index-Logbuch erst NACH dem letzten Lieferlauf abschließen (der kann noch eine
@@ -498,11 +535,22 @@ class Schreiber(
         self._startbestand_offen = False  # nicht beim Beenden; läuft beim nächsten Start
         self._beendet = True  # wartende oder laufende Takte liefern nicht mehr (Schleife in leeren)
         try:
-            await asyncio.wait_for(self.leeren(letzter=True), timeout=LETZTER_VERSUCH_SEKUNDEN)
+            # 0.1.63: aufgeben, ohne zu warten, bis sich der Versuch abbrechen lässt – sonst blieb bei einem db-server, der nur
+            # noch schweigt, vor dem Ende von HA keine Zeit zum Sichern. Was unterwegs ist, steht in _in_arbeit bzw. offen.
+            await hoechstens(self.hass.async_create_background_task(
+                self.leeren(letzter=True), f"{DOMAIN}_letzter_versuch"), LETZTER_VERSUCH_SEKUNDEN)
         except TimeoutError:
             _LOGGER.warning("Letzter Lieferversuch nach %d s abgebrochen", LETZTER_VERSUCH_SEKUNDEN)
         except Exception as err:  # noqa: BLE001 – Sichern geht vor
             _LOGGER.warning("Letzter Lieferversuch fehlgeschlagen: %s", err)
+        if self.warteschlange.ungesichert:
+            # 0.1.66: z. B. brach HA beim Beenden einen Takt ab, der gerade ein Paket schrieb: Gibt es dessen Datei? Was dann noch offen ist,
+            # steht mit seiner ID in der Sicherung – für die muss Zeit bleiben, auch wenn die Platte klemmt
+            try:
+                await hoechstens(self.hass.async_create_background_task(
+                    self._platte_nachholen(), f"{DOMAIN}_platte_nachholen"), LETZTER_VERSUCH_SEKUNDEN)
+            except TimeoutError:
+                _LOGGER.warning("Warteschlange: Platte antwortet seit %d s nicht", LETZTER_VERSUCH_SEKUNDEN)
         # Immer sichern: Auch "alles ausgeliefert" muss eine ältere Sicherung ersetzen,
         # sonst käme deren Puffer beim nächsten Start ein zweites Mal
         try:
@@ -510,8 +558,11 @@ class Schreiber(
         except Exception as err:  # noqa: BLE001
             # 0.1.61: Platte voll o. ä. Vorher galt das Entladen damit als gescheitert: Die Verbindung zur Datenbank blieb
             # offen, und HA lud den Eintrag bis zu seinem Neustart nicht wieder – so lange wurde nichts aufgezeichnet.
-            _LOGGER.error("Beim Beenden nicht gesichert (%s): bis zu %d noch nicht gelieferte Zeilen gehen verloren",
-                          err, self.puffer_laenge)
+            n = self.puffer_laenge + sum(q.zeilen for q in self.quarantaene)
+            if n:
+                _LOGGER.error("Beim Beenden nicht gesichert (%s): bis zu %d noch nicht gelieferte Zeilen gehen verloren", err, n)
+            else:
+                _LOGGER.warning("Beim Beenden nicht gesichert (%s). Es stand nichts aus, verloren geht nichts", err)
             return
         if self.puffer or self._in_arbeit or self._verworfen_stand or self.offen is not None or self.nachliefern:
             _LOGGER.warning("%d Zeilen nicht ausgeliefert, gesichert für den nächsten Start",

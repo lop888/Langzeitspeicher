@@ -8,8 +8,8 @@ NAME = "Langzeitspeicher"
 BETA = False
 
 # Version der Integration und Tag, an dem sie erstellt wurde (seit 0.1.22, fürs Board)
-VERSION = "0.1.61"
-VERSION_ERSTELLT = "2026-12-23"
+VERSION = "0.1.67"
+VERSION_ERSTELLT = "2026-12-28"
 
 # Schema-Versionen (Nummer des zuletzt eingespielten SQL-Skripts), mit denen
 # diese Version arbeiten kann. Ab 5 wird zusätzlich "ausfall_seit" gepflegt.
@@ -22,6 +22,8 @@ SCHEMA_VERSION_RUECKSTAND = 6
 SCHEMA_VERSION_FEHLER = 13
 # Ab 16 (016_import.sql): Import aus dem HA-Recorder ins Archiv (Rohdaten gehen auch vorher)
 SCHEMA_VERSION_IMPORT = 16
+# Ab 14 (014_werte_luecken.sql) darf der Writer werte() aufrufen – daraus liest der Export.
+SCHEMA_VERSION_WERTE = 14
 # 17 (017_korrekturen.sql, 0.1.49): nur Korrekturen in drei Server-Funktionen (Zeitmittel, Lücken,
 # werte) – für die Integration ändert sich nichts, sie muss die Nummer nur kennen.
 # 18 (018_markierungen.sql, 0.1.50): der Server hält Ausfall-Markierungen fest, bevor er Rohdaten löscht,
@@ -144,6 +146,14 @@ OPT_FEHLER_ENTITAETEN = "fehler_entitaeten"
 # fehler_ausnahme gespiegelt. None = noch nie in HA gesetzt -> einmalig aus der DB übernehmen.
 OPT_FEHLER_AUSNAHMEN = "fehler_ausnahmen"
 FEHLER_AUSNAHMEN_WIEDERHOLEN_S = 600
+# 0.1.64: Fällt die Sperre einer Entität durch eine geänderte Einstellung weg, zählt ihr laufender Ausfall erst nach so
+# vielen Sekunden (siehe AusfallTeil._nach_aenderung)
+SPERRE_KARENZ_S = 300
+# 0.1.64: So lange nach dem Start enden offene Ausfälle von Entitäten, die es in HA nicht mehr gibt
+VERSCHWUNDEN_S = 3600
+# Geänderte Labels, Geräte und Bereiche: so lange warten, bis Ruhe ist – aber höchstens so lange
+VORSCHAU_RUHE_S = 10
+VORSCHAU_SPAETESTENS_S = 60
 # Profile (ab 0.1.29, Aufbau und Auflösung in logik.py): Liste von Profilen mit Prio,
 # Art (Sperre/Freigabe), Bereich (Werte/Attribute/Fehler), Zeitfenster, Mindestdauer, Zielen.
 # Dazu zwei feste Listen über allen Profilen: "Immer senden" und "Nie senden".
@@ -198,6 +208,7 @@ DATENFEHLER_VERSUCHE = 3
 # höchstens so viele DB-Aufrufe je Lieferung. Lehnt die DB alles ab (z. B. Schemafehler),
 # bleibt die Lieferung ganz, statt in viele Einzelteile zu zerfallen.
 HALBIEREN_MAX_AUFRUFE = 32
+HALBIEREN_REST_AUFRUFE = 400    # 0.1.65: dazu so viele, wenn ein Teil durchging (wie beim Import)
 # Merker Attributsatz-Hash -> DB-Nummer: höchstens so viele, dann leeren (sonst
 # wächst er bis zum Neustart; Härtetest: >100.000 neue Sätze am Tag)
 ATTR_CACHE_MAX = 20_000
@@ -237,13 +248,29 @@ LEBENSZEICHEN_S = 60
 # 0.1.61: Verworfene Zeitspannen (Puffer oder Warteschlange voll) mit höchstens so viel Abstand gelten als eine.
 # Gleich der Lückengrenze in _luecken(): Sonst zerfiele eine lange Lücke in lauter kurze, die werte() nicht zeigt.
 LUECKE_ABSTAND_S = 300
+# 0.1.63: Ab so vielen Sekunden zurück gilt die Uhr als verstellt (kleiner stellt die Zeitsynchronisation laufend nach)
+UHR_SPRUNG_S = 5
+# 0.1.65: Ab so viel Unterschied zwischen der Uhr des db-servers und der von Home Assistant gibt es eine Meldung
+UHR_ABWEICHUNG_S = 300
 # 0.1.61: Meldung „Momentanwerte verworfen“ höchstens so oft (vorher bei voller Warteschlange jede Minute)
 VERWORFEN_MELDEN_S = 900
+# 0.1.63: so viele unlesbare Teile alter Sicherungen höchstens aufheben
+UNLESBAR_MAX = 1000
 # 0.1.61: Datei eines gelieferten Pakets nicht löschbar, Art nicht übernommen: so oft ein neuer Versuch
 AUFRAEUMEN_S = 60
+SICHERN_WIEDER_S = 60          # 0.1.63: gescheiterte Sicherung in .storage erneut versuchen, danach doppelt so lange warten …
+SICHERN_WIEDER_MAX_S = 900      # … bis höchstens so lange
+# 0.1.66: Paketdatei geschrieben, aber nicht sicher auf der Platte (Ordner nicht festzuschreiben): so oft nachholen, Abstände wie
+# bei der Sicherung (gleich, dann 1, 2, 4 … Minuten)
+FESTSCHREIBEN_VERSUCHE = 6
 ART_WIEDERHOLEN_S = 600
 # Letzter Lieferversuch beim Beenden: so lange höchstens warten
 LETZTER_VERSUCH_SEKUNDEN = 15
+# 0.1.63: So lange darf der db-server beim Einrichten brauchen, dann startet lzs ohne ihn und puffert. Home Assistant gibt
+# allen Integrationen zusammen 300 s. Bleibt der db-server mitten in einer Antwort stehen, dauerte es vorher bis zu drei Minuten.
+START_ZEITLIMIT_S = 30
+LAUF_ENDE_S = 5           # so lange wartet das Entladen, bis ein laufender Im- oder Export abgebrochen ist
+START_ZUSTAND_S = 5       # auf die Anzeigewerte wartet das Einrichten nur kurz, sie kommen sonst nach
 SERVICE_QUARANTAENE = "quarantaene_wiederholen"
 SERVICE_REGEL_AENDERN = "regel_aendern"
 SERVICE_REGEL_SETZEN = "regel_setzen"
@@ -277,6 +304,36 @@ ZURUECK_VERSUCH_S = 600
 ZURUECK_MAX_ZEILEN = 100_000
 IMPORT_WARTEN_S = 30            # db-server weg / Schema gesperrt: so lange warten, dann erneut
 IMPORT_QUELLE = "ha_import"
+IMPORT_WERTE_FENSTER_TAGE = 92  # in eine andere Entität: Stundenwerte des Ziels je werte()-Aufruf
+
+# 0.1.62: Export in die HA-Langzeitstatistik, siehe ausgeben.py / ausgeben_logik.py
+SERVICE_EXPORT_VORSCHAU = "export_vorschau"
+SERVICE_EXPORT_STARTEN = "export_starten"
+SERVICE_EXPORT_ABBRECHEN = "export_abbrechen"
+EXPORT_ABSTAND_H = 1             # die laufende Stunde und so viele davor bleiben HA überlassen
+EXPORT_FENSTER_TAGE = 92         # Stundenwerte je werte()-Aufruf
+EXPORT_SUCHE_JAHRE_LEER = 2      # "alles": so viele leere Jahre in Folge, dann endet die Suche nach dem Beginn
+EXPORT_SUCHE_JAHRE_MAX = 30      # ... und nie weiter zurück als so viele Jahre
+EXPORT_ROH_FENSTER_H = 24        # Rohdaten für Minimum/Maximum: Zeitfenster je Abfrage
+EXPORT_SCHREIB_MAX = 1000        # Statistik-Zeilen je Auftrag an den Recorder
+EXPORT_SCHREIB_WARTEN_S = 300    # so lange höchstens auf den Recorder warten, bis ein Auftrag abgearbeitet ist
+EXPORT_NACHLESEN_S = 1.0         # Nachlesen: Abstand der Versuche, solange eine geschriebene Stunde noch fehlt
+EXPORT_NACHLESEN_VERSUCHE = 30   # ... und so oft, dann gilt das Schreiben als gescheitert
+EXPORT_PAUSE_S = 0.05            # Pause zwischen den Abfragen (Betrieb hat Vorrang)
+EXPORT_SPEICHERN_S = 5           # übersprungene Entitäten: Fortschritt höchstens so oft speichern
+EXPORT_WARTEN_S = 30             # db-server oder Recorder nicht bereit: so lange warten, dann erneut
+EXPORT_VERSUCHE = 5              # andere als Verbindungsfehler: so oft je Entität, dann wird sie ausgelassen
+EXPORT_FEHLER_FOLGE = 3          # so viele Entitäten nacheinander gescheitert: Der Fehler liegt nicht an ihnen, Abbruch
+EXPORT_VORSCHAU_MAX = 25         # Vorschau rechnet so viele Entitäten vollständig durch
+EXPORT_VORSCHAU_S = 20           # ... und beginnt nach so vielen Sekunden keine weitere mehr
+EXPORT_PROTOKOLL_MAX = 500       # so viele Einträge (übersprungen, Abweichungen) höchstens im Stand
+EXPORT_SICHERUNG_ORDNER = "lzs_export_sicherung"
+EXPORT_NEUPLANEN_MAX = 3         # ändert sich die HA-Statistik während des Exports: so oft neu planen, dann Konflikt
+EXPORT_LOGBUCH_WARTEN_S = 180    # Lauf: so lange darauf warten, dass das lzs-Logbuch seinen Stand geladen hat
+EXPORT_LOGBUCH_TAKT_S = 5        # ... in diesem Abstand nachsehen
+EXPORT_LUECKEN_ALTER_MIN = 5     # Datenlücken und Rohdatengrenze (für alle Entitäten dieselben) so lange wiederverwenden
+EXPORT_ROH_VORLAUF_H = 24        # Zähler: Rohdaten so weit vor der ersten Stunde lesen (Stand zu Stundenbeginn)
+EXPORT_UEBERSPRUNGEN_BEISPIELE = 5   # je Grund so viele übersprungene Entitäten namentlich im Stand
 
 # Vom Board aus bearbeitbare Listen (Dienst regel_aendern)
 LISTEN_EDITIERBAR = (

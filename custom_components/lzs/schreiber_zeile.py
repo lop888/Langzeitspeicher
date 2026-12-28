@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import math
+import sys
 import uuid
 
 from .const import ART_LETZTER, ART_MITTEL
@@ -39,6 +40,9 @@ class Zeile:
     art: str
     einheit: str | None
     zaehler: bool = False
+    # 0.1.64: Zeit der Zeile, an der der Attributsatz dieser Zeile steht (sie selbst, wenn sie ihn trägt). Nur im Speicher;
+    # None nach dem Laden aus einer Datei oder ohne Attribute
+    attr_ab: datetime | None = field(default=None, compare=False, repr=False)
 
     @property
     def ist_null(self) -> bool:
@@ -59,10 +63,13 @@ class Zeile:
         # 0.1.57: Textwert und Einheit so bereinigen wie beim Erfassen. Eine Sicherung oder ein Paket aus
         # einer älteren Version kann eine Zahl als Einheit oder ein halbes Unicode-Zeichen enthalten (damit
         # stand die Lieferung dort still) – diese Zeilen sollen nach dem Update ankommen, nicht liegen bleiben.
-        return cls(datetime.fromisoformat(d[0]), d[1], d[2],
+        # 0.1.65: Name, Art und Einheit nur einmal im Speicher, wie beim Erfassen. Nach einem langen Ausfall sind es Hunderttausende
+        # Zeilen von ein paar Tausend Entitäten, und jede brachte ihre eigene Kopie mit
+        eid, art, einheit = d[1], d[6], d[7] if isinstance(d[7], (list, dict)) else merkmal_text(d[7])
+        return cls(datetime.fromisoformat(d[0]), sys.intern(eid) if type(eid) is str else eid, d[2],
                    text_bereinigen(d[3]) if isinstance(d[3], str) else d[3],
-                   bytes.fromhex(d[4]) if d[4] else None, d[5], d[6],
-                   d[7] if isinstance(d[7], (list, dict)) else merkmal_text(d[7]), d[8])
+                   bytes.fromhex(d[4]) if d[4] else None, d[5], sys.intern(art) if type(art) is str else art,
+                   sys.intern(einheit) if type(einheit) is str else einheit, d[8])
 
     @classmethod
     def aus_json_geprueft(cls, d: list) -> Zeile:
@@ -96,6 +103,8 @@ class Zeile:
         if not isinstance(zaehler, bool):
             raise ValueError(f"Zähler-Angabe von {eid} ist weder true noch false")
         z = cls.aus_json(d)           # bereinigt Textwert und Einheit
+        if z.zeit.utcoffset() is None:
+            raise ValueError(f"Zeit von {eid} ohne Zeitzone")
         for s in (z.entity_id, z.attr_json):
             if s is not None:
                 s.encode("utf-8")     # halbe Unicode-Zeichen: UnicodeEncodeError ist ein ValueError

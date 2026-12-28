@@ -5,13 +5,15 @@ Sie werden beiseitegelegt, damit alles andere weiterläuft; verworfen wird nicht
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+import hashlib
 import logging
+import uuid
 
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, HALBIEREN_MAX_AUFRUFE, ROHDATEN_MIN_TAGE
-from .db import Lieferung, ist_datenfehler
+from .const import DOMAIN, HALBIEREN_MAX_AUFRUFE, HALBIEREN_REST_AUFRUFE, ROHDATEN_MIN_TAGE
+from .db import Lieferung, ist_eingabefehler, ist_verbindungsfehler
 
 # derselbe Name wie bisher: Meldungen und Log-Einstellungen zu „schreiber“ gelten für alle Teile
 _LOGGER = logging.getLogger(f"{__package__}.schreiber")
@@ -22,8 +24,8 @@ class QuarantaeneTeil:
 
     async def _in_quarantaene(self, lief: Lieferung) -> None:
         """Nicht schreibbare Lieferung beiseitelegen statt alles zu blockieren. Nichts geht verloren."""
-        if not any(q.id == lief.id for q in self.quarantaene):   # 0.1.41: bei Wiederholung nicht mehrfach
-            self.quarantaene.append(lief)
+        # 0.1.41: bei Wiederholung nicht mehrfach. 0.1.65: dann gilt die jetzige – sie wird gleich geteilt (_isolieren)
+        self.quarantaene = [*(q for q in self.quarantaene if q.id != lief.id), lief]
         await self._quarantaene_speichern()
         self.stats["schreibfehler"] += 1
         self._fehler(
@@ -35,43 +37,101 @@ class QuarantaeneTeil:
 
     def _alt_vermerken(self, lief: Lieferung) -> None:
         """0.1.61: Zu alte Werte liegen nur in der Quarantäne. In der DB fehlen sie: Das Lebenszeichen lässt ihre
-        Zeit aus, und der heutige Stand wird nach dem Rückstand mit der DB abgeglichen (wie beim Start)."""
+        Zeit aus, und der heutige Stand wird nach dem Rückstand mit der DB abgeglichen (wie beim Start).
+        0.1.63: ebenso eine Lieferung, die wegen eines einzigen unbrauchbaren Werts ganz dort liegt (_senden)."""
         self._luecke_merken(lief.von, lief.bis)
         self._startbestand_offen = True
 
     async def _alt_in_quarantaene(self, lief_alt: Lieferung) -> None:
         self._alt_vermerken(lief_alt)
         if any(q.id == lief_alt.id for q in self.quarantaene):
-            # Paket nach Absturz erneut gebildet: Teil liegt schon in der Quarantäne. 0.1.41: aber
-            # erst dann wirklich sicher, wenn die Quarantäne auch auf der Platte steht
-            if self._sicherung_offen:
-                await self._sichern(mit_puffer=False)
-            return
+            von, bis = lief_alt.von, lief_alt.bis
+            schon = {d[:4] for q in self.quarantaene if q.datensaetze and q.von <= bis and von <= q.bis for d in q.datensaetze}
+            mehr = [d for d in lief_alt.datensaetze if d[:4] not in schon]
+            if not mehr:
+                # Paket nach Absturz erneut gebildet: Teil liegt schon in der Quarantäne. 0.1.41: aber
+                # erst dann wirklich sicher, wenn die Quarantäne auch auf der Platte steht
+                if self._sicherung_offen and self._store.darf_wieder:
+                    await self._quarantaene_speichern()
+                return
+            # 0.1.65: Seit dem letzten Mal (HA startete neu) ist mehr aus diesem Paket zu alt geworden. Vorher galt es als erledigt,
+            # und was dazugekommen war, ging mit der Datei verloren. Als eigener Eintrag: Die Nummern im anderen können inzwischen
+            # zu einer anderen Datenbank gehören
+            lief_alt = Lieferung(datensaetze=mehr, namen=lief_alt.namen, attr=lief_alt.attr)
         lief_alt.letzter_fehler = (f"zu alt (Daten ab {lief_alt.von:%d.%m.%Y %H:%M} UTC), getrennt von "
                                    "den frischen Zeilen und nicht automatisch gesendet – siehe README, "
                                    "Abschnitt Quarantäne")
         self.stats["zu_alt_abgetrennt"] += lief_alt.zeilen
         await self._in_quarantaene(lief_alt)
 
-    async def _isolieren(self, lief: Lieferung) -> None:
-        """Quarantäne-Eintrag halbieren: gute Datensätze liefern, nur fehlerhafte behalten."""
+    async def _isolieren(self, lief: Lieferung) -> bool:
+        """Quarantäne-Eintrag halbieren: gute Datensätze liefern, nur fehlerhafte behalten.
+
+        Rückgabe: False, wenn der db-server mittendrin weg war. Der Eintrag bleibt dann vorgemerkt (teilen), ebenso, wenn HA
+        mittendrin beendet wird (0.1.65, _angefangene_teilen). Vorher blieben alle brauchbaren Zeilen in der Quarantäne,
+        bis jemand den Dienst aufrief, und ihre Zeit galt als lückenlos.
+        """
         if lief.zeilen <= 1:
-            return
+            return True
         try:
-            teile = await self._halbierend_liefern(lief, [HALBIEREN_MAX_AUFRUFE], erst_ganz=False)
-        except Exception as err:  # noqa: BLE001 – Eintrag bleibt ganz, Dienst holt den Rest nach
-            self._fehler(f"Halbieren von {lief.id} abgebrochen, bleibt ganz in der Quarantäne: {err}")
-            return
-        if teile == [lief]:
-            return
-        for i, q in enumerate(self.quarantaene):
-            if q is lief:
-                self.quarantaene[i:i + 1] = teile
-                break
+            teile = await self._einkreisen(lief, erst_ganz=False)
+        except Exception as err:  # noqa: BLE001
+            return await self._teilen_gescheitert(lief, err)
+        await self._geteilt(lief, teile)
+        return True
+
+    async def _angefangene_teilen(self) -> None:
+        """0.1.65: HA oder der db-server war weg, während die unbrauchbaren Zeilen einer Lieferung gesucht wurden: fortsetzen.
+
+        Was schon ankam, wird Zeile für Zeile erkannt (wie beim Dienst). Die ID allein reicht hier nicht: Nimmt der db-server
+        inzwischen alles an, käme ein Teil sonst doppelt.
+        """
+        for lief in [q for q in self.quarantaene if q.teilen]:
+            teile = [lief]
+            if not self._zu_alt(lief):
+                try:
+                    await self._ziel_pruefen(lief)
+                    fehlend = await self.db.fehlende_datensaetze(lief)
+                    offen = lief if len(fehlend) == lief.zeilen else Lieferung(
+                        datensaetze=fehlend, datenfehler=lief.datenfehler, letzter_fehler=lief.letzter_fehler).mit_meta(lief)
+                    teile = await self._einkreisen(offen, erst_ganz=True) if fehlend else []
+                except Exception as err:  # noqa: BLE001
+                    if await self._teilen_gescheitert(lief, err):
+                        continue
+                    return
+            await self._geteilt(lief, teile)
+
+    async def _teilen_gescheitert(self, lief: Lieferung, err: Exception) -> bool:
+        """Rückgabe: False, wenn nur der db-server weg ist – dann geht es später weiter."""
+        if ist_verbindungsfehler(err):
+            self._fehlschlag(f"db-server weg, während die unbrauchbaren Zeilen von {lief.id} gesucht wurden: {err}", err)
+            return False
+        self._fehler(f"Halbieren von {lief.id} abgebrochen, bleibt ganz in der Quarantäne: {err}")
+        await self._geteilt(lief, [lief])     # Dienst holt den Rest nach
+        return True
+
+    async def _geteilt(self, lief: Lieferung, teile: list[Lieferung]) -> None:
+        """Den Quarantäne-Eintrag durch das ersetzen, was der db-server nicht annimmt."""
+        for t in teile:
+            t.teilen = False
+            if t.zeilen > 1:
+                self._alt_vermerken(t)     # 0.1.65: darunter können brauchbare sein, die in der DB fehlen: als Lücke zeigen
+        self.quarantaene = [x for q in self.quarantaene for x in (teile if q is lief else [q])]
         await self._quarantaene_speichern()
-        geliefert = lief.zeilen - sum(t.zeilen for t in teile)
-        _LOGGER.warning("Quarantäne %s: %d Datensätze geliefert, %d mit Datenfehler bleiben",
-                        lief.id, geliefert, lief.zeilen - geliefert)
+        rest = sum(t.zeilen for t in teile)
+        if rest < lief.zeilen:
+            _LOGGER.warning("Quarantäne %s: %d Datensätze geliefert, %d mit Datenfehler bleiben", lief.id, lief.zeilen - rest, rest)
+
+    async def _einkreisen(self, lief: Lieferung, erst_ganz: bool) -> list[Lieferung]:
+        """0.1.65: Halbierend liefern, bis nur unbrauchbare Zeilen übrig sind. Geht etwas durch, liegt es nur an einzelnen Zeilen:
+        Dann noch einmal mehr Aufrufe für den Rest. Vorher konnten zwei unbrauchbare Zeilen Hunderte brauchbare mitnehmen."""
+        teile = await self._halbierend_liefern(lief, [HALBIEREN_MAX_AUFRUFE], erst_ganz)
+        if sum(t.zeilen for t in teile) == lief.zeilen:
+            return teile
+        budget, aus = [HALBIEREN_REST_AUFRUFE], []
+        for t in teile:
+            aus += await self._halbierend_liefern(t, budget) if t.zeilen > 1 else [t]
+        return aus
 
     async def _halbierend_liefern(self, lief: Lieferung, budget: list[int],
                                   erst_ganz: bool = True) -> list[Lieferung]:
@@ -90,7 +150,7 @@ class QuarantaeneTeil:
                 await self.db.liefern(lief)
                 return []
             except Exception as err:  # noqa: BLE001
-                if not ist_datenfehler(err):
+                if not ist_eingabefehler(err):
                     raise
                 lief.letzter_fehler = f"{type(err).__name__}: {err}"
                 if lief.zeilen <= 1:
@@ -98,15 +158,30 @@ class QuarantaeneTeil:
         mitte = lief.zeilen // 2
         teile: list[Lieferung] = []
         for haelfte in (lief.datensaetze[:mitte], lief.datensaetze[mitte:]):
-            teil = Lieferung(datensaetze=haelfte, datenfehler=lief.datenfehler,
+            teil = Lieferung(datensaetze=haelfte, id=self._teil_id(lief, haelfte), datenfehler=lief.datenfehler,
                              letzter_fehler=lief.letzter_fehler).mit_meta(lief)
             teile += await self._halbierend_liefern(teil, budget)
         if sum(t.zeilen for t in teile) == lief.zeilen:
             return [lief]  # nichts ging durch: zusammenlassen
         return teile
 
+    @staticmethod
+    def _teil_id(lief: Lieferung, datensaetze: list) -> uuid.UUID:
+        """0.1.63: Feste ID eines Teils, aus der Lieferung und seinem Inhalt. Kommt dieselbe Lieferung nach einem Absturz noch
+        einmal, erkennt der db-server die Teile, die schon da sind. Vorher bekam jeder Teil eine neue ID und stand dann doppelt da."""
+        h = hashlib.sha256()
+        for zeit, *rest in datensaetze:
+            h.update(repr((zeit.astimezone(UTC).isoformat(), *rest)).encode("utf-8", "surrogatepass"))
+        return uuid.uuid5(lief.id, h.hexdigest())
+
     async def _quarantaene_speichern(self) -> None:
-        await self._sichern(mit_puffer=False)
+        """0.1.63: Wirft nicht. Geht es nicht (Platte voll), steht die Quarantäne vorerst nur im Speicher, wird nachgeholt
+        (_sicherung_offen), und bis dahin bleibt die Datei des Pakets, aus dem die Zeilen kommen. Früher hielt eine einzige
+        solche Lieferung alles dahinter auf – fiel nur nicht auf, weil HA den Fehler verschwieg (siehe ablage.py)."""
+        try:
+            await self._sichern(mit_puffer=False)
+        except Exception as err:  # noqa: BLE001
+            self._fehler(f"Quarantäne nicht auf die Platte gesichert ({err}), wird nachgeholt")
 
     async def quarantaene_wiederholen(self, auch_alte: bool = False) -> dict:
         """Lieferungen aus der Quarantäne erneut senden.
@@ -164,7 +239,7 @@ class QuarantaeneTeil:
                     kandidat = arbeit if len(fehlend) == arbeit.zeilen else Lieferung(
                         datensaetze=fehlend, datenfehler=lief.datenfehler).mit_meta(arbeit)
                     # Bei Datenfehler halbieren: Gutes geht in die DB, nur Fehlerhaftes bleibt
-                    uebrig = await self._halbierend_liefern(kandidat, [HALBIEREN_MAX_AUFRUFE])
+                    uebrig = await self._einkreisen(kandidat, erst_ganz=True)
                     if uebrig:
                         rest.extend(uebrig)
                         fehlerhaft += sum(t.zeilen for t in uebrig)

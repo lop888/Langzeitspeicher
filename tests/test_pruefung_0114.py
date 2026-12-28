@@ -104,7 +104,7 @@ async def test_2a_start_mit_nur_alten_geretteten_zeilen(hass: HomeAssistant, db:
     """Gesicherter Puffer beim Start besteht nur aus alten Zeilen: Start klappt trotzdem."""
     alt = _zeile("sensor.alt", dt_util.utcnow() - timedelta(days=9), 5.0)
     gespeichert = {"lieferungen": [], "nachliefern": [], "offen": None, "puffer": [alt.als_json()]}
-    with patch("custom_components.lzs.schreiber.Store.async_load", return_value=gespeichert):
+    with patch("homeassistant.helpers.storage.Store.async_load", return_value=gespeichert):
         entry = await _einrichten(hass, db)
     s = entry.runtime_data.schreiber
     assert s.nachliefern == [] and [l.zeilen for l in s.quarantaene] == [1]

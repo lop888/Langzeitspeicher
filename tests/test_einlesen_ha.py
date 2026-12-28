@@ -651,7 +651,8 @@ async def test_abbruch_waehrend_des_wartens_auf_den_start_meldet_ab(recorder_moc
     hass.set_state(CoreState.running)
 
 
-async def test_beta_nur_mit_test_label(recorder_mock, hass: HomeAssistant, db: ImportDB) -> None:
+@pytest.mark.parametrize("immer", [False, True])
+async def test_beta_nur_mit_test_label(recorder_mock, hass: HomeAssistant, db: ImportDB, immer) -> None:
     """Im Beta-Kanal (Modus nur_label) nimmt der Filter "regeln" nur Entitäten mit dem Test-Label."""
     from homeassistant.helpers import entity_registry as er, label_registry as lr
 
@@ -666,7 +667,9 @@ async def test_beta_nur_mit_test_label(recorder_mock, hass: HomeAssistant, db: I
         _setze(hass, eid, "2", t0 + H)
     await async_wait_recording_done(hass)
     with im_schreiber("BETA", True):
-        entry = await _einrichten(hass, db, beta_aktiv=True, beta_modus="nur_label", beta_label=lab)
+        # 0.1.64: „Immer senden“ hebelt das Label nicht aus, wie im laufenden Betrieb
+        entry = await _einrichten(hass, db, beta_aktiv=True, beta_modus="nur_label", beta_label=lab,
+                                  immer_senden=[ohne] if immer else [])
         v = await hass.services.async_call(DOMAIN, "import_vorschau", {"zeitraum": "seit", "von": t0 - H},
                                            blocking=True, return_response=True)
     assert mit in v["entitaeten_liste"] and ohne not in v["entitaeten_liste"]

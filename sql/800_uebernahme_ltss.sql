@@ -90,17 +90,16 @@ BEGIN
         wert_num := p_state::double precision;
         RETURN;
     END IF;
-    m := regexp_match(p_state,
-        '^\s*([-+]?)([0-9](?:_?[0-9])*\.(?:[0-9](?:_?[0-9])*)?|\.[0-9](?:_?[0-9])*|[0-9](?:_?[0-9])*)'
-        '(?:[eE]([-+]?[0-9](?:_?[0-9])*))?\s*$');
+    -- Text mit Unterstrich („2026_12“) ist keine Zahl, wie in der Integration ab 0.1.63
+    m := regexp_match(p_state, '^\s*([-+]?)([0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE]([-+]?[0-9]+))?\s*$');
     IF m IS NULL THEN
         wert_text := p_state;          -- Text, auch nan/inf
         RETURN;
     END IF;
-    e := coalesce(replace(m[3], '_', '')::numeric, 0);
+    e := coalesce(m[3]::numeric, 0);
     -- Zustände haben höchstens 255 Zeichen: jenseits ±2000 ist das Ergebnis sicher
     -- unendlich bzw. 0 (Mantisse zwischen 1e-255 und 1e255, sofern nicht 0)
-    v := (replace(m[2], '_', '') || 'e' || greatest(-2000, least(2000, e))::text)::numeric;
+    v := (m[2] || 'e' || greatest(-2000, least(2000, e))::text)::numeric;
     IF v = 0 OR e < -2000 THEN
         wert_num := CASE WHEN m[1] = '-' THEN '-0'::double precision ELSE 0 END;
     ELSIF e > 2000 OR v >= power(2::numeric, 1024) - power(2::numeric, 970) THEN

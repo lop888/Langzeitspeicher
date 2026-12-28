@@ -7,6 +7,7 @@ entfernen, das letzte Label einer Liste nicht herausnehmen und nicht in eine and
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -44,7 +45,7 @@ async def _aendern(hass: HomeAssistant, **mehr):
     with patch("custom_components.lzs.config_flow._pruefen", return_value=None), \
          patch("custom_components.lzs.async_setup_entry", return_value=True):
         r = await entry.start_reconfigure_flow(hass)
-        assert _gezeigt(r)["ssl_ca"] == "/config/ca.pem", "der Dialog zeigt den bisherigen Pfad"
+        assert _gezeigt(r)["ssl_ca"] == DATEN["ssl_ca"], "der Dialog zeigt den bisherigen Pfad"
         r = await hass.config_entries.flow.async_configure(
             r["flow_id"], {"host": "db", "port": 5432, "username": "u", "password": "p", "ssl": "pruefen_ca", **mehr})
         await hass.async_block_till_done()
@@ -57,7 +58,9 @@ async def test_geleertes_ca_feld_entfernt_die_datei(hass: HomeAssistant) -> None
 
 
 async def test_ca_feld_unveraendert_bleibt(hass: HomeAssistant) -> None:
-    assert (await _aendern(hass, ssl_ca="/config/ca.pem")).data["ssl_ca"] == "/config/ca.pem"
+    # 0.1.66: ganzer Pfad, wie ihn HA auf diesem Betriebssystem schreibt (unter Windows mit Laufwerk davor)
+    soll = hass.config.path(DATEN["ssl_ca"])
+    assert (await _aendern(hass, ssl_ca=DATEN["ssl_ca"])).data["ssl_ca"] == soll and Path(soll).name == "ca.pem"
 
 
 # ------------------------------------------------------------------ Optionen

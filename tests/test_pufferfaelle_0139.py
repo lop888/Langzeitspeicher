@@ -59,7 +59,7 @@ async def _start(hass, db, gespeichert, offline: bool, entry_id: str | None = No
     entry = MockConfigEntry(domain=DOMAIN, data=DATEN, options={**DEFAULT_OPTIONS, "startsperre": 0}, **extra)
     entry.add_to_hass(hass)
     with patch("custom_components.lzs.Datenbank", return_value=db), \
-            patch("custom_components.lzs.schreiber.Store.async_load", return_value=gespeichert):
+            patch("homeassistant.helpers.storage.Store.async_load", return_value=gespeichert):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     return entry, weg

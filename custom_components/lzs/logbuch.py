@@ -26,11 +26,11 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, LOGBUCH_FELDER, LOGBUCH_MAX_OFFEN, LOGBUCH_TAKT_S, SIGNAL_STATS
-from .db import Datenbank, Verbindungsdaten
+from .ablage import Ablage
+from .const import DOMAIN, LOGBUCH_FELDER, LOGBUCH_MAX_OFFEN, LOGBUCH_TAKT_S, SIGNAL_STATS, UHR_SPRUNG_S
+from .db import Datenbank, Verbindungsdaten, hoechstens
 from .logik import merkmal_text
 
 _LOGGER = logging.getLogger(__name__)
@@ -40,8 +40,10 @@ ART_NEU = "neu"
 ART_UMBENANNT = "umbenannt"
 ART_ENTFERNT = "entfernt"
 ART_ART = "art"
-NEU_VERBINDEN_S = 600
+NEU_VERBINDEN_S = 600      # Tabellen fehlen
+VERBINDUNG_WEG_S = 60      # 0.1.63: db-server nicht erreichbar – vorher wartete das Logbuch auch dann zehn Minuten
 EINSCHWING_S = 180   # nach dem HA-Start warten, bis alle Integrationen ihre Attribute gesetzt haben
+ABSCHLUSS_S = 10     # so lange darf der letzte Schreibversuch beim Beenden dauern
 STABIL_S = 60        # eine Änderung zählt erst, wenn sie so lange unverändert besteht
 WARTET = "verbunden, wartet auf vollständigen HA-Start"
 NUR_LESEN = "nur lesen (dieser Eintrag zeichnet nicht auf)"
@@ -98,16 +100,19 @@ class Logbuch:
         self._stand: dict[str, dict[str, str | None]] = {}
         self._offen: list[dict] = []                    # noch nicht geschriebene Einträge
         self._stand_offen: dict[str, dict | None] = {}  # None = Stand löschen
+        # 0.1.65: umbenannt, bevor der Stand geladen war: neuer Name -> der, unter dem er in der Datenbank steht
+        self._umbenannt: dict[str, str] = {}
         self._bereit = False                            # Stand geladen und Erstabgleich gemacht
         self._leer = False                              # DB-Stand leer -> Ausgangsstand anlegen
         self._ruhig_ab: datetime | None = None          # seit wann HA vollständig läuft
         # Kandidaten: entity_id -> {"m": Merkmale, "seit": seit wann so, "notiz": ...}
         self._kandidaten: dict[str, dict] = {}
         self._naechster_versuch: datetime | None = None
+        self._verbindet = False
         self._lock = asyncio.Lock()
         self._gestoppt = False   # nach stoppen(): keine neue Verbindung mehr anhängen
         self._abmelden: list = []
-        self._store = Store(hass, 1, f"{DOMAIN}_{entry_id}_logbuch")
+        self._store = Ablage(hass, 1, f"{DOMAIN}_{entry_id}_logbuch")
         self.status = "startet"
         self.letzte: list[dict] = []
         self.letzte_aenderung: datetime | None = None
@@ -119,6 +124,7 @@ class Logbuch:
         self._ungesichert = False         # offline gesammelt, noch nicht in .storage
         self._lesend = False              # 0.1.58: zuletzt nur gelesen (siehe nur_lesen)
         self._stopp_task: asyncio.Task | None = None
+        self._takt_zuletzt: datetime | None = None   # 0.1.63: siehe _uhr_pruefen
 
     @property
     def nur_lesen(self) -> bool:
@@ -132,6 +138,7 @@ class Logbuch:
             gespeichert = await self._store.async_load() or {}
             self._offen = [_mit_id(e) for e in gespeichert.get("offen", [])]
             self._stand_offen = dict(gespeichert.get("stand_offen", {}))
+            self._umbenannt = dict(gespeichert.get("umbenannt", {}))
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Logbuch: gespeicherte Einträge nicht lesbar: %s", err)
         self._abmelden.append(self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._zustand))
@@ -160,7 +167,7 @@ class Logbuch:
         self._abmelden.clear()
         try:
             try:
-                await asyncio.wait_for(self._schreiben(), timeout=10)
+                await hoechstens(self.hass.async_create_background_task(self._schreiben(), f"{DOMAIN}_logbuch_ende"), ABSCHLUSS_S)
             except Exception:  # noqa: BLE001 – Rest bleibt in .storage
                 pass
         finally:
@@ -177,7 +184,8 @@ class Logbuch:
 
     async def _sichern(self) -> None:
         try:
-            await self._store.async_save({"offen": list(self._offen), "stand_offen": dict(self._stand_offen)})
+            await self._store.async_save({"offen": list(self._offen), "stand_offen": dict(self._stand_offen),
+                                          **({"umbenannt": dict(self._umbenannt)} if self._umbenannt else {})})
             self._ungesichert = False
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Logbuch: offene Einträge nicht gesichert: %s", err)
@@ -185,9 +193,17 @@ class Logbuch:
     async def _takt(self, _now=None) -> None:
         if self._gestoppt:
             return
-        if self._db is None and (self._naechster_versuch is None or dt_util.utcnow() >= self._naechster_versuch):
-            await self._verbinden()
-        if self._db is None and self._ungesichert and (self._offen or self._stand_offen):
+        self._uhr_pruefen()
+        if self._db is None and not self._verbindet and (
+                self._naechster_versuch is None or dt_util.utcnow() >= self._naechster_versuch):
+            # 0.1.64: immer nur ein Versuch zugleich. Sprang die Uhr vor, während einer lief, begann im nächsten Takt ein
+            # zweiter; gelangen beide, blieb die erste Verbindung stehen, ohne dass sie noch jemand benutzte oder schloss
+            self._verbindet = True
+            try:
+                await self._verbinden()
+            finally:
+                self._verbindet = False
+        if self._db is None and self._ungesichert and (self._offen or self._stand_offen) and self._store.darf_wieder:
             # 0.1.40: offline jeden Takt sichern, nicht nur beim fälligen Verbindungsversuch –
             # vorher ging ein Eintrag aus der 600-s-Wartezeit bei einem Neustart verloren
             await self._sichern()
@@ -208,6 +224,18 @@ class Logbuch:
         if self._bereit:
             self._kandidaten_pruefen()
         await self._schreiben()
+
+    def _uhr_pruefen(self) -> None:
+        """0.1.63: Wurde die Uhr zurückgestellt, wandern alle Wartezeiten mit (wie Schreiber._uhr_pruefen)."""
+        jetzt = dt_util.utcnow()
+        vor, self._takt_zuletzt = self._takt_zuletzt, jetzt
+        if vor is None or (jetzt - vor).total_seconds() >= -UHR_SPRUNG_S:
+            return
+        for name in ("_naechster_versuch", "_ruhig_ab"):
+            if getattr(self, name) is not None:
+                setattr(self, name, getattr(self, name) + (jetzt - vor))
+        for k in self._kandidaten.values():
+            k["seit"] += jetzt - vor
 
     def _eingeschwungen(self) -> bool:
         jetzt = dt_util.utcnow()
@@ -238,12 +266,11 @@ class Logbuch:
                 await db.schliessen()
                 self._status(f"Tabellen fehlen in {self.datenbank_name}/{self._daten.schema} – Skript logbuch_001 einspielen")
                 return
-            try:   # 0.1.40: Ereignis-ID (logbuch_002) – ohne sie wie bisher, nur ohne Doppelschutz
-                self._mit_ereignis = bool(await db.pool.fetchval(
-                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = $1 "
-                    "AND table_name = 'index_logbuch' AND column_name = 'ereignis')", self._daten.schema))
-            except Exception:  # noqa: BLE001
-                self._mit_ereignis = False
+            # 0.1.40: Ereignis-ID (logbuch_002) – ohne sie wie bisher, nur ohne Doppelschutz. 0.1.63: Scheitert die Frage,
+            # gilt das als „nicht erreichbar“. Vorher schrieb lzs dann ohne den Schutz weiter, obwohl es die Spalte gab.
+            self._mit_ereignis = bool(await db.pool.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = $1 "
+                "AND table_name = 'index_logbuch' AND column_name = 'ereignis')", self._daten.schema))
             stand = await self._stand_lesen(db)
             await self._kopf_laden(db)
         except asyncio.CancelledError:
@@ -251,6 +278,7 @@ class Logbuch:
             raise
         except Exception as err:  # noqa: BLE001
             await db.schliessen()
+            self._naechster_versuch = dt_util.utcnow() + timedelta(seconds=VERBINDUNG_WEG_S)
             self._status(f"nicht erreichbar: {err}")
             return
         if self._gestoppt:
@@ -259,15 +287,17 @@ class Logbuch:
             await db.schliessen()
             return
         self._db = db
+        self._naechster_versuch = None      # reißt die Verbindung später, geht es im nächsten Takt weiter
         if not self._bereit:
             # Ausgangsstand, solange das Logbuch noch keinen einzigen Eintrag hat
             self._leer = not self.gesamt and not any(e["art"] == ART_BASIS for e in self._offen)
-        # Noch nicht geschriebene Stand-Änderungen gelten vor dem DB-Stand
-        for eid, s in self._stand_offen.items():
-            if s is None:
-                stand.pop(eid, None)
-            else:
-                stand[eid] = s
+        # 0.1.65: Der Stand geht beim Umbenennen mit, auch wenn er da noch nicht geladen war. Vorher begann er unter dem neuen Namen
+        # neu, und eine Änderung aus der Zeit davor fehlte
+        for neu, alt in self._umbenannt.items():
+            if alt in stand and self._stand_offen.get(neu) is None:
+                self._stand_offen[neu] = stand[alt]
+        self._umbenannt.clear()
+        self._offenen_stand_anwenden(stand)
         if self._bereit:
             # Wiederverbindung: Was seit dem Start beobachtet wurde, gilt
             stand.update(self._stand)
@@ -283,12 +313,16 @@ class Logbuch:
         except Exception as err:  # noqa: BLE001 – der bisherige Stand gilt weiter
             _LOGGER.debug("Logbuch: Stand nicht aufgefrischt: %s", err)
             return
+        self._offenen_stand_anwenden(stand)
+        self._stand = stand
+
+    def _offenen_stand_anwenden(self, stand: dict[str, dict[str, str | None]]) -> None:
+        """Noch nicht geschriebene Stand-Änderungen gelten vor dem DB-Stand."""
         for eid, s in self._stand_offen.items():
             if s is None:
                 stand.pop(eid, None)
             else:
                 stand[eid] = s
-        self._stand = stand
 
     @staticmethod
     async def _stand_lesen(db: Datenbank) -> dict[str, dict[str, str | None]]:
@@ -298,12 +332,23 @@ class Logbuch:
 
     async def _kopf_laden(self, db: Datenbank) -> None:
         zeile = await db.pool.fetchrow("SELECT count(*) AS n, max(zeit) AS zuletzt FROM index_logbuch")
-        self.gesamt = zeile["n"]
-        self.letzte_aenderung = zeile["zuletzt"]
         rows = await db.pool.fetch(
             "SELECT zeit, entity_id, art, alt, neu, notiz FROM index_logbuch ORDER BY zeit DESC, id DESC LIMIT 10")
-        self.letzte = [{"zeit": r["zeit"].isoformat(timespec="seconds"), "entity_id": r["entity_id"], "art": r["art"],
-                        "alt": r["alt"], "neu": r["neu"], "notiz": r["notiz"]} for r in rows]
+        self.gesamt = zeile["n"]
+        self.letzte_aenderung, self.letzte = zeile["zuletzt"], []
+        for r in reversed(rows):
+            self._zeigen(r["zeit"], dict(r))
+        # 0.1.65: Was noch zu schreiben ist, gehört dazu. Vorher fehlte am Sensor, was sich vor dem Verbinden geändert hatte
+        for e in self._offen:
+            self._zeigen(dt_util.parse_datetime(e["zeit"]), e)
+
+    def _zeigen(self, zeit: datetime, e: dict) -> None:
+        """Einen Eintrag in die Anzeige am Sensor: die zehn neuesten nach ihrer Zeit, jeder einmal."""
+        z = {"zeit": zeit.isoformat(timespec="seconds"), **{k: e[k] for k in ("entity_id", "art", "alt", "neu", "notiz")}}
+        if z not in self.letzte:
+            self.letzte = sorted([z, *self.letzte], key=lambda x: x["zeit"], reverse=True)[:10]
+        if self.letzte_aenderung is None or zeit > self.letzte_aenderung:
+            self.letzte_aenderung = zeit
 
     # -------------------------------------------------------------- Erkennen
 
@@ -375,7 +420,9 @@ class Logbuch:
             return
         eid = neu.entity_id
         alt = event.data.get("old_state")
-        if alt is not None and alt.attributes is neu.attributes:
+        if alt is not None and alt.attributes is neu.attributes and _gueltig(alt):
+            # 0.1.63: nur, wenn schon der vorige Zustand zählte. Meldet sich ein Sensor zuerst als „unavailable“ mit neuer
+            # Einheit und dann mit einem Wert, sind die Attribute dieselben – die Änderung fehlte bis zum nächsten HA-Start.
             return
         k = self._kandidaten.get(eid)
         if eid in self._stand:
@@ -400,18 +447,23 @@ class Logbuch:
             alt = d["old_entity_id"]
             if alt in self._stand or alt in self._im_index():
                 self._eintrag(eid, ART_UMBENANNT, alt, eid)
-                m = self._stand.pop(alt, None)
+                m = self._stand.pop(alt, None) or self._stand_offen.get(alt)
                 self._stand_offen[alt] = None
-                if m is None and _gueltig(st := self.hass.states.get(eid)):
+                if m is None and not self.stand_geladen:
+                    self._umbenannt[eid] = self._umbenannt.pop(alt, alt)
+                elif m is None and _gueltig(st := self.hass.states.get(eid)):
                     m = _merkmale(st)
                 if m is not None:
                     self._stand[eid] = m
                     self._stand_offen[eid] = m
                 if (k := self._kandidaten.pop(alt, None)) is not None:
                     self._kandidaten[eid] = k
-        elif aktion == "remove" and eid in self._stand:
+        elif aktion == "remove" and (eid in self._stand or eid in self._im_index()):
+            # 0.1.63: auch, solange der Stand noch nicht geladen ist (nach dem HA-Start, Logbuch-DB nicht erreichbar).
+            # Vorher fehlte dann der Eintrag, und die entfernte Entität blieb für immer im Stand.
             self._eintrag(eid, ART_ENTFERNT, None, None)
             self._stand.pop(eid, None)
+            self._umbenannt.pop(eid, None)
             self._kandidaten.pop(eid, None)
             self._stand_offen[eid] = None
 
@@ -461,10 +513,7 @@ class Logbuch:
         self._offen.append(e)
         self._ungesichert = True
         self._begrenzen()
-        self.letzte = [{**e, "zeit": e["zeit"][:19]}, *self.letzte][:10]
-        z = dt_util.parse_datetime(e["zeit"])
-        if self.letzte_aenderung is None or z > self.letzte_aenderung:
-            self.letzte_aenderung = z
+        self._zeigen(dt_util.parse_datetime(e["zeit"]), e)
         _LOGGER.info("Logbuch: %s %s %s -> %s", eid, art, alt, neu)
         self._melden()
 

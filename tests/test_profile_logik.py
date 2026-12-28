@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -80,6 +80,36 @@ def test_fenster_zeitumstellung() -> None:
     # Nacht der Umstellung auf Sommerzeit (29.03.2026): 05:30 Ortszeit noch im Fenster
     assert fenster_aktiv(nacht, datetime(2026, 3, 29, 5, 30, tzinfo=TZ), sonne)
     assert not fenster_aktiv(nacht, datetime(2026, 3, 29, 6, 30, tzinfo=TZ), sonne)
+
+
+@pytest.mark.parametrize("tag", [date(2026, 3, 29), date(2026, 10, 25), date(2026, 12, 7)])
+def test_fenster_wie_die_uhr_an_der_wand(tag) -> None:
+    """0.1.64: Alle Fenster im Viertelstundenraster um 2 und 3 Uhr, Minute für Minute gegen die Uhr an der Wand verglichen.
+
+    Am 29.3. gibt es 2 bis 3 Uhr nicht: Ein Fenster darin war danach einen ganzen Tag lang aktiv. Am 25.10. gibt es die
+    Stunde zweimal: Ob ein Fenster darin beim zweiten Mal gilt, ist Ansichtssache und wird hier nicht geprüft.
+    """
+    raster = [f"{m // 60:02d}:{m % 60:02d}" for m in range(60, 300, 15)] + ["00:00", "12:00", "22:00", "23:45"]
+    start = datetime.combine(tag, datetime.min.time(), tzinfo=TZ).astimezone(UTC)
+    zeiten = [(start + timedelta(minutes=5 * i)).astimezone(TZ) for i in range(-24, 12 * 26)]
+    zeiten = [z for z in zeiten if not (z.fold or z.date() == tag and z.hour == 2 and tag.month == 10)]
+    for a in raster:
+        for b in raster:
+            w = {"typ": "fenster", "beginn": {"bezug": "uhr", "zeit": a}, "ende": {"bezug": "uhr", "zeit": b}}
+            for z in zeiten:
+                uhr = f"{z:%H:%M}"
+                soll = a <= uhr < b if a < b else uhr >= a or uhr < b
+                assert fenster_aktiv(w, z, sonne) is soll, (a, b, z)
+
+
+def test_versatz_ueber_die_zeitumstellung() -> None:
+    """Aufgang − 5 h am 29.3.: fünf echte Stunden davor, nicht fünf auf der Uhr."""
+    auf = datetime(2026, 3, 29, 5, 5, tzinfo=UTC)          # 07:05 Sommerzeit
+    w = {"typ": "fenster", "beginn": {"bezug": "aufgang", "versatz": -300}, "ende": {"bezug": "aufgang", "versatz": 0}}
+    s = lambda ereignis, tag: (auf + timedelta(days=(tag - date(2026, 3, 29)).days)).astimezone(TZ)  # noqa: E731
+    assert not fenster_aktiv(w, datetime(2026, 3, 29, 1, 4, tzinfo=TZ), s)
+    assert fenster_aktiv(w, datetime(2026, 3, 29, 1, 5, tzinfo=TZ), s) and fenster_aktiv(w, datetime(2026, 3, 29, 7, 4, tzinfo=TZ), s)
+    assert not fenster_aktiv(w, datetime(2026, 3, 29, 7, 5, tzinfo=TZ), s)
 
 
 def test_entscheiden_reihenfolge() -> None:

@@ -289,7 +289,7 @@
         },
         "profil": {
           "name": "פרופיל",
-          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+          "description": "id, name, prio (מספר שלם 1–99), art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer (שניות שלמות, 0–3600), ziele"
         }
       }
     },
@@ -359,6 +359,18 @@
           "name": "רשומה",
           "description": "נדרש רק כשנטענו כמה רשומות."
         },
+        "quelle_entitaet": {
+          "name": "ישות מקור",
+          "description": "ישות אחת מ-Home Assistant, למשל sensor.strom1 – גם כזו שכבר נמחקה שם. בלי ישות יעד היא עוברת ל-lzs באותו שם (1:1). במקרה זה להשאיר ריקים את המסנן, הבחירה וההחרגה"
+        },
+        "ziel_entitaet": {
+          "name": "ישות יעד",
+          "description": "לכתוב לישות הזו ב-lzs במקום לאותו שם – רק היכן שאין לה ערך משלה. היחידה והסוג חייבים להתאים"
+        },
+        "uebergang": {
+          "name": "מעבר (מונים בלבד)",
+          "description": "pruefen: כותב רק אם קריאת המקור מתחברת באופן סביר לקריאת היעד; fortlaufend: אותו מונה בשם חדש; neuer_zaehler: מונה אחר, הקריאה קופצת אז"
+        },
         "zeitraum": {
           "name": "תקופה",
           "description": "von_bis, bis (הכול עד זמן מסוים), seit (מזמן מסוים עד עכשיו) או alles (הכול)"
@@ -409,6 +421,18 @@
           "name": "רשומה",
           "description": "נדרש רק כשנטענו כמה רשומות."
         },
+        "quelle_entitaet": {
+          "name": "ישות מקור",
+          "description": "ישות אחת מ-Home Assistant, למשל sensor.strom1 – גם כזו שכבר נמחקה שם. בלי ישות יעד היא עוברת ל-lzs באותו שם (1:1). במקרה זה להשאיר ריקים את המסנן, הבחירה וההחרגה"
+        },
+        "ziel_entitaet": {
+          "name": "ישות יעד",
+          "description": "לכתוב לישות הזו ב-lzs במקום לאותו שם – רק היכן שאין לה ערך משלה. היחידה והסוג חייבים להתאים"
+        },
+        "uebergang": {
+          "name": "מעבר (מונים בלבד)",
+          "description": "pruefen: כותב רק אם קריאת המקור מתחברת באופן סביר לקריאת היעד; fortlaufend: אותו מונה בשם חדש; neuer_zaehler: מונה אחר, הקריאה קופצת אז"
+        },
         "zeitraum": {
           "name": "תקופה",
           "description": "von_bis, bis (הכול עד זמן מסוים), seit (מזמן מסוים עד עכשיו) או alles (הכול)"
@@ -454,6 +478,156 @@
     "import_abbrechen": {
       "name": "ייבוא: ביטול",
       "description": "עוצר את הייבוא הפעיל; מה שיובא נשאר.",
+      "fields": {
+        "entry_id": {
+          "name": "רשומה",
+          "description": "נדרש רק כשנטענו כמה רשומות."
+        }
+      }
+    },
+    "export_vorschau": {
+      "name": "ייצוא: תצוגה מקדימה",
+      "description": "מתכנן ייצוא של ערכים שעתיים מ-lzs לסטטיסטיקה ארוכת הטווח של HA וסופר מה היה נכתב – לא כותב דבר.",
+      "fields": {
+        "entry_id": {
+          "name": "רשומה",
+          "description": "נדרש רק כשנטענו כמה רשומות."
+        },
+        "quelle_entitaet": {
+          "name": "ישות מקור",
+          "description": "ישות אחת מ-lzs. בלי ישות יעד היא עוברת ל-Home Assistant באותו שם (1:1). במקרה זה להשאיר ריקים את המסנן, הבחירה וההחרגה"
+        },
+        "ziel_entitaet": {
+          "name": "ישות יעד",
+          "description": "לכתוב לישות הזו ב-Home Assistant במקום לאותו שם. היחידה והסוג חייבים להתאים"
+        },
+        "uebergang": {
+          "name": "מעבר (מונים בלבד)",
+          "description": "pruefen: כותב רק אם קריאת המקור מתחברת באופן סביר לקריאת היעד; fortlaufend: אותו מונה בשם חדש; neuer_zaehler: מונה אחר, הקפיצה לא נחשבת כצריכה"
+        },
+        "zeitraum": {
+          "name": "תקופה",
+          "description": "von_bis (מ-/עד), bis (הכול עד זמן מסוים), seit (מזמן מסוים והלאה) או alles (הכול) – רק שעות שלמות שהסתיימו"
+        },
+        "von": {
+          "name": "מ-",
+          "description": "התחלה (עבור von_bis ו-seit)"
+        },
+        "bis": {
+          "name": "עד",
+          "description": "סוף (עבור von_bis ו-bis)"
+        },
+        "filter": {
+          "name": "מסנן",
+          "description": "regeln: מה ש-lzs שומר לפי הכללים והפרופילים שלו (בתוספת הבחירה); alle: כל המרשם של lzs; nur_auswahl: רק הבחירה"
+        },
+        "auswahl": {
+          "name": "בחירה",
+          "description": "ישויות או תבניות עם * (לדוגמה sensor.gas*), בנוסף עם regeln"
+        },
+        "ausschluss": {
+          "name": "החרגה",
+          "description": "ישויות או תבניות שלעולם אינן מיוצאות"
+        },
+        "modus": {
+          "name": "מצב כתיבה",
+          "description": "fehlende: רק שעות שחסרות בסטטיסטיקה של HA (הקיימות נשארות); ueberschreiben: מחליף שעות קיימות, הערכים הישנים נשמרים קודם"
+        },
+        "bei_abweichung": {
+          "name": "בסכום לא תואם",
+          "description": "מונים: אם פער שמולא אינו מתחבר לשורה הקיימת הבאה – ueberspringen (רק לדווח) או schreiben (נשארת שם קפיצה)"
+        },
+        "minmax": {
+          "name": "מינימום/מקסימום",
+          "description": "לקבוע מינימום ומקסימום מהנתונים הגולמיים כל עוד הם קיימים; אחרת הם נשארים ריקים"
+        },
+        "unveraendert": {
+          "name": "שעות ללא ערך חדש",
+          "description": "לכתוב גם שעות שבהן לא הגיע ערך חדש (lzs ממשיך את האחרון). כבוי כברירת מחדל: lzs יודע אם החיישן היה זמין באותו זמן רק בעזרת ישויות שגיאה או סימוני תקלה; במונים, השמטתן אינה משנה את הצריכה"
+        },
+        "neu_anlegen": {
+          "name": "יצירת סטטיסטיקה",
+          "description": "לכתוב גם ישויות ש-Home Assistant עדיין לא מנהל עבורן סטטיסטיקה ארוכת טווח. הסוג לפי ה-state_class של הישות; אם Home Assistant אינו מכיר את הישות, לפי היומן של lzs (ה-state_class והיחידה האחרונים הידועים)"
+        },
+        "art_unbekannt": {
+          "name": "סוג של ישויות לא מוכרות",
+          "description": "לישויות ש-Home Assistant אינו מכיר וגם היומן של lzs אינו מכיר את ה-state_class שלהן: ueberspringen (דילוג, ברירת מחדל), messwert (ממוצע שעתי) או zaehler (מצב וסכום, כמו total_increasing). מכריע גם מונים סותרים (zaehler). רק עם filter nur_auswahl וישויות שצוינו אחת אחת, ללא תבניות – אף פעם לא מנחשים"
+        }
+      }
+    },
+    "export_starten": {
+      "name": "ייצוא: התחלה",
+      "description": "כותב ערכים שעתיים מ-lzs לסטטיסטיקה ארוכת הטווח של HA (ברקע, ישות אחר ישות). ברירת מחדל: רק שעות חסרות.",
+      "fields": {
+        "entry_id": {
+          "name": "רשומה",
+          "description": "נדרש רק כשנטענו כמה רשומות."
+        },
+        "quelle_entitaet": {
+          "name": "ישות מקור",
+          "description": "ישות אחת מ-lzs. בלי ישות יעד היא עוברת ל-Home Assistant באותו שם (1:1). במקרה זה להשאיר ריקים את המסנן, הבחירה וההחרגה"
+        },
+        "ziel_entitaet": {
+          "name": "ישות יעד",
+          "description": "לכתוב לישות הזו ב-Home Assistant במקום לאותו שם. היחידה והסוג חייבים להתאים"
+        },
+        "uebergang": {
+          "name": "מעבר (מונים בלבד)",
+          "description": "pruefen: כותב רק אם קריאת המקור מתחברת באופן סביר לקריאת היעד; fortlaufend: אותו מונה בשם חדש; neuer_zaehler: מונה אחר, הקפיצה לא נחשבת כצריכה"
+        },
+        "zeitraum": {
+          "name": "תקופה",
+          "description": "von_bis (מ-/עד), bis (הכול עד זמן מסוים), seit (מזמן מסוים והלאה) או alles (הכול) – רק שעות שלמות שהסתיימו"
+        },
+        "von": {
+          "name": "מ-",
+          "description": "התחלה (עבור von_bis ו-seit)"
+        },
+        "bis": {
+          "name": "עד",
+          "description": "סוף (עבור von_bis ו-bis)"
+        },
+        "filter": {
+          "name": "מסנן",
+          "description": "regeln: מה ש-lzs שומר לפי הכללים והפרופילים שלו (בתוספת הבחירה); alle: כל המרשם של lzs; nur_auswahl: רק הבחירה"
+        },
+        "auswahl": {
+          "name": "בחירה",
+          "description": "ישויות או תבניות עם * (לדוגמה sensor.gas*), בנוסף עם regeln"
+        },
+        "ausschluss": {
+          "name": "החרגה",
+          "description": "ישויות או תבניות שלעולם אינן מיוצאות"
+        },
+        "modus": {
+          "name": "מצב כתיבה",
+          "description": "fehlende: רק שעות שחסרות בסטטיסטיקה של HA (הקיימות נשארות); ueberschreiben: מחליף שעות קיימות, הערכים הישנים נשמרים קודם"
+        },
+        "bei_abweichung": {
+          "name": "בסכום לא תואם",
+          "description": "מונים: אם פער שמולא אינו מתחבר לשורה הקיימת הבאה – ueberspringen (רק לדווח) או schreiben (נשארת שם קפיצה)"
+        },
+        "minmax": {
+          "name": "מינימום/מקסימום",
+          "description": "לקבוע מינימום ומקסימום מהנתונים הגולמיים כל עוד הם קיימים; אחרת הם נשארים ריקים"
+        },
+        "unveraendert": {
+          "name": "שעות ללא ערך חדש",
+          "description": "לכתוב גם שעות שבהן לא הגיע ערך חדש (lzs ממשיך את האחרון). כבוי כברירת מחדל: lzs יודע אם החיישן היה זמין באותו זמן רק בעזרת ישויות שגיאה או סימוני תקלה; במונים, השמטתן אינה משנה את הצריכה"
+        },
+        "neu_anlegen": {
+          "name": "יצירת סטטיסטיקה",
+          "description": "לכתוב גם ישויות ש-Home Assistant עדיין לא מנהל עבורן סטטיסטיקה ארוכת טווח. הסוג לפי ה-state_class של הישות; אם Home Assistant אינו מכיר את הישות, לפי היומן של lzs (ה-state_class והיחידה האחרונים הידועים)"
+        },
+        "art_unbekannt": {
+          "name": "סוג של ישויות לא מוכרות",
+          "description": "לישויות ש-Home Assistant אינו מכיר וגם היומן של lzs אינו מכיר את ה-state_class שלהן: ueberspringen (דילוג, ברירת מחדל), messwert (ממוצע שעתי) או zaehler (מצב וסכום, כמו total_increasing). מכריע גם מונים סותרים (zaehler). רק עם filter nur_auswahl וישויות שצוינו אחת אחת, ללא תבניות – אף פעם לא מנחשים"
+        }
+      }
+    },
+    "export_abbrechen": {
+      "name": "ייצוא: ביטול",
+      "description": "עוצר את הייצוא הפעיל; מה שנכתב נשאר.",
       "fields": {
         "entry_id": {
           "name": "רשומה",

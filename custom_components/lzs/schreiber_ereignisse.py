@@ -13,15 +13,14 @@ from homeassistant.util import dt as dt_util
 
 from .const import ART_LETZTER, ART_MITTEL, BOOL_DOMAINS, LUECKE_ABSTAND_S, OPT_BUFFER_MAX, OPT_IGNORE_ATTR_ONLY
 from .logik import (
-    AKTION_NULL,
-    AKTION_VERWERFEN,
     FEHLER_OK,
     Fakten,
     art_ermitteln,
     attribute_json,
-    fehler_code,
+    einheit_gleich,
     ist_zaehler,
     merkmal_text,
+    ohne_spannen,
     puffer_kuerzen,
     spanne_aufnehmen,
     wert_aufteilen,
@@ -47,7 +46,7 @@ class EreignisTeil:
             # damit nach der Pause keine verspätete Lücke markiert wird.
             self.verfolger.vergessen(eid)
             if (neu.state not in self.ungueltig and (self.fehler.offen(eid) or eid in self._fehler_wartet
-                                                    or eid in self._fehler_unterdrueckt)):
+                                                    or eid in self._fehler_unterdrueckt or eid in self._verpasst_ab)):
                 # 0.1.47: "Eine 0 geht immer durch" gilt auch hier. Vorher blieb ein Ausfall von vor
                 # der Pause (Sperr-Profil, Ausschluss, „Nie senden“) offen, obwohl der Sensor längst
                 # wieder da war – bei einem Ausschluss für immer. Ein Ausfall in der Mindestdauer,
@@ -64,30 +63,26 @@ class EreignisTeil:
             # und wirklich neuem Satz (z. B. Thermostat-Sollwert bei gleichbleibend "heat")
             return
         if neu.state in self.ungueltig:
-            if self._in_startsperre():
+            if self._in_startsperre() or self.hass.is_stopping:
                 # Ausfälle der Startsperre zählen nicht (jeder Neustart wäre sonst einer),
                 # auch nicht als Fehler-Entität. Der Fehler-Stand bleibt unverändert.
+                # 0.1.64: ebenso, während HA herunterfährt – da trennen sich die Integrationen von ihren Geräten.
                 self.verfolger.vergessen(eid)
                 self.stats["verworfen_start"] += 1
-                _LOGGER.debug("Startsperre: %s = %r verworfen", eid, neu.state)
+                _LOGGER.debug("Start oder Ende von HA: %s = %r verworfen", eid, neu.state)
                 return
-            self._fehler_melden(neu, fehler_code(neu.state))
-            aktion = self.verfolger.behandeln(eid, self.modus.modus(f), True)
-        else:
-            self._fehler_melden(neu, FEHLER_OK)
-            aktion = self.verfolger.behandeln(eid, self.modus.modus(f), False)
-
-        if aktion == AKTION_VERWERFEN:
-            self.stats["verworfen_ungueltig"] += 1
-            _LOGGER.debug("Ungültig verworfen: %s = %r", eid, neu.state)
+            if self._ausfall_erfassen(neu):
+                _LOGGER.debug("Ausfall markiert: %s = %r", eid, neu.state)
+            else:
+                self.stats["verworfen_ungueltig"] += 1
+                _LOGGER.debug("Ungültig verworfen: %s = %r", eid, neu.state)
             return
-        if aktion == AKTION_NULL:
-            self.stats["null_markiert"] += 1
-            _LOGGER.debug("Ausfall markiert: %s = %r", eid, neu.state)
-            self._zeile_anhaengen(neu, f, None, None)
-            return
+        self._fehler_melden(neu, FEHLER_OK)
+        self.verfolger.gueltig_merken(eid)      # 0.1.63: der Modus für ungültige Werte wird hier nicht gebraucht
         wert_num, wert_text = wert_aufteilen(f.domain, neu.state, BOOL_DOMAINS)
         self._zeile_anhaengen(neu, f, wert_num, wert_text)
+        if self._werte_gesperrt:
+            self._werte_gesperrt.pop(eid, None)     # 0.1.64: Der jetzige Wert steht damit da, _profil_minute muss ihn nicht nachholen
 
     def _neuer_attributsatz(self, st: State, f: Fakten) -> bool:
         """Trägt der Zustand einen Attributsatz, der gespeichert würde und neu ist?
@@ -99,7 +94,7 @@ class EreignisTeil:
             return False
         try:
             _json, h = attribute_json(st.attributes)
-        except (TypeError, ValueError):
+        except Exception:  # noqa: BLE001 – 0.1.63: auch RecursionError und Fehler fremder Objekte (siehe _zeile_anhaengen)
             return False
         return self._letzter_attr.get(st.entity_id, (None,))[0] != h
 
@@ -108,19 +103,22 @@ class EreignisTeil:
         """zeit: abweichender Zeitstempel (nur Startbestand), sonst last_updated."""
         eid = st.entity_id
         zeit = zeit or st.last_updated
-        attr_hash = attr_json = None
+        attr_hash = attr_json = attr_ab = None
         if (wert_num is not None or wert_text is not None) and st.attributes \
                 and self._attribute_erlaubt(f):
             try:
                 attr_json, attr_hash = attribute_json(st.attributes)
-            except (TypeError, ValueError) as err:
-                self._fehler(f"Attribute von {eid} nicht serialisierbar: {err}")
+            except Exception as err:  # noqa: BLE001
+                # 0.1.63: Der Wert kommt immer an, auch wenn sich ein Attribut nicht umwandeln lässt (zu tief verschachtelt,
+                # fremdes Objekt mit eigenem Fehler). Vorher ging dabei auch der Wert verloren.
+                self._fehler(f"Attribute von {eid} nicht serialisierbar: {type(err).__name__}: {err}")
             else:
                 tag = dt_util.as_utc(zeit).date()
-                if self._letzter_attr.get(eid) == (attr_hash, tag):
-                    attr_hash = attr_json = None
+                if (letzter := self._letzter_attr.get(eid)) is not None and letzter[:2] == (attr_hash, tag):
+                    attr_hash, attr_json, attr_ab = None, None, letzter[2]
                 else:
-                    self._letzter_attr[eid] = (attr_hash, tag)
+                    self._letzter_attr[eid] = (attr_hash, tag, zeit)
+                    attr_ab = zeit
 
         # 0.1.57: Einheit und Klassen nur als bereinigter Text (siehe merkmal_text)
         state_class = merkmal_text(st.attributes.get("state_class"))
@@ -137,6 +135,7 @@ class EreignisTeil:
             art=art,
             einheit=einheit,
             zaehler=ist_zaehler(state_class),
+            attr_ab=attr_ab,
         ))
         self._puffer_begrenzen()
 
@@ -163,7 +162,7 @@ class EreignisTeil:
     def _einheit_pruefen(self, eid: str, einheit: str | None) -> None:
         """Einheitenwechsel (z. B. W -> kW) verfälscht Mittelwerte: melden, nicht umrechnen."""
         reg = self._register.get(eid)
-        if reg is None or reg[2] is None or einheit is None or einheit == reg[2]:
+        if reg is None or reg[2] is None or einheit is None or einheit_gleich(einheit, reg[2]):
             return
         if eid in self._einheit_gewarnt:
             return
@@ -211,17 +210,36 @@ class EreignisTeil:
             alt = self._verworfen_stand.get(z.entity_id)
             if alt is not None:
                 verloren += 1
-                if z.zeit < alt.zeit:
+                aelter, neuer = (z, alt) if z.zeit < alt.zeit else (alt, z)
+                if neuer.attr_hash is None and not neuer.ist_null and self._satz_gilt_weiter(aelter, neuer, neuer is z):
+                    neuer.attr_hash, neuer.attr_json = aelter.attr_hash, aelter.attr_json
+                if neuer is alt:
                     continue
-                if z.attr_hash is None and not z.ist_null:
-                    z.attr_hash, z.attr_json = alt.attr_hash, alt.attr_json
             self._verworfen_stand[z.entity_id] = z
         self._luecke_merken(min(z.zeit for z in weg), max(z.zeit for z in weg))
         return verloren
 
-    def _luecke_merken(self, von: datetime, bis: datetime) -> None:
-        """0.1.61: Aus dieser Zeit fehlen Werte in der DB – das Lebenszeichen darf sie nicht abdecken."""
+    def _satz_gilt_weiter(self, aelter: Zeile, neuer: Zeile, sonst: bool) -> bool:
+        """0.1.64: Steht der Attributsatz, der für neuer gilt, an der verworfenen Zeile aelter?
+
+        Dazwischen kann eine Zeile mit einem anderen Satz liegen, die schon unterwegs ist. Vorher bekam neuer trotzdem den
+        älteren. sonst: auch ohne sicheres Wissen (Zeilen aus einer Datei) nach dem zuletzt gesendeten Satz entscheiden.
+        """
+        if neuer.attr_ab is not None:
+            return neuer.attr_ab == (aelter.attr_ab or aelter.zeit)
+        merker = self._letzter_attr.get(neuer.entity_id)
+        return sonst and (merker is None or merker[0] == aelter.attr_hash or merker[2] > neuer.zeit)
+
+    def _luecke_merken(self, von: datetime, bis: datetime) -> bool:
+        """0.1.61: Aus dieser Zeit fehlen Werte in der DB – das Lebenszeichen darf sie nicht abdecken.
+
+        0.1.63: ebenso aus der Zeit vor dem Start streichen. Rückgabe: Ist das geschehen und gehört auf die Platte?"""
         self._verworfen_zeiten = spanne_aufnehmen(self._verworfen_zeiten, von, bis, timedelta(seconds=LUECKE_ABSTAND_S))
+        if not any(a < bis and b > von for a, b in self._lebend_frueher):
+            return False
+        self._lebend_frueher = [rest for a, b in self._lebend_frueher for rest in ohne_spannen(a, b, [(von, bis)])]
+        self._sicherung_offen = True
+        return True
 
     def _attribute_retten(self, verworfen: list[Zeile]) -> None:
         """Attributsätze verworfener Zeilen dürfen nicht verloren gehen.

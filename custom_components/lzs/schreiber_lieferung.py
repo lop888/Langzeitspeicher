@@ -20,28 +20,95 @@ from .const import (
     DATENFEHLER_VERSUCHE,
     LEBENSZEICHEN_S,
     LIEFERUNG_MAX_ALTER_TAGE,
+    LUECKE_ABSTAND_S,
     NACHSENDEN_MAX_LIEFERUNGEN,
     NACHSENDEN_MAX_S,
     OPT_INTERVAL,
+    UHR_SPRUNG_S,
+    VERSIEGELN_S,
     WARTEZEIT_VERBINDUNG_S,
 )
-from .db import Lieferung, ist_datenfehler, ist_eingabefehler, ist_verbindungsfehler
-from .logik import ohne_spannen, wartezeit
+from .db import Lieferung, Zurueckgespielt, ist_eingabefehler, ist_unbekannte_nummer, ist_verbindungsfehler
+from .logik import ohne_spannen, spanne_aufnehmen, wartezeit
 
 # derselbe Name wie bisher: Meldungen und Log-Einstellungen zu „schreiber“ gelten für alle Teile
 _LOGGER = logging.getLogger(f"{__package__}.schreiber")
+
+# Alles im Schreiber, was sich nach der Uhr richtet (Zeitpunkte von Werten gehören nicht dazu)
+_TERMINE = ("_naechster_versuch", "_art_naechster", "_ausnahmen_naechster", "_notfall_naechster", "_zurueck_versuch",
+            "_versiegeln_pause_bis", "_zuletzt_versiegelt", "_zuletzt_gemeldet", "_lebenszeichen_zuletzt", "_aufgeraeumt",
+            "_puffer_voll_gemeldet", "_warteschlange_verworfen_gemeldet", "_start_bis", "_sperre_vorbei")
+
+# Eine Lücke, die mit einem Wert beginnt, beginnt eine Spur danach: Beim selben Zeitpunkt stünde sie im Verlauf vor ihm
+NACH_DEM_WERT = timedelta(milliseconds=1)
 
 
 class LieferTeil:
     """Teil des Schreibers (siehe schreiber.py). Kein eigener Zustand: Alle Felder legt Schreiber.__init__ an."""
 
     async def _takt(self, _now: datetime) -> None:
+        self._uhr_pruefen()
         self._fehler_faellig()
         if self._lock.locked():
             # 0.1.44: läuft noch ein Lieferlauf (z. B. DB hängt bis zum Zeitlimit), nicht alle 5 s
             # einen weiteren dahinter einreihen – der nächste freie Takt erledigt es
             return
         await self.leeren()
+
+    def _uhr_pruefen(self) -> None:
+        """0.1.63: Stand HA still, oder wurde die Uhr verstellt? Das zeigt der Abstand zum vorigen Takt.
+
+        Sprung nach vorn (virtuelle Maschine fürs Backup angehalten, Rechner im Ruhezustand, Uhr gestellt): Aus dieser
+        Zeit kann es keine Werte geben. Vorher deckte das nächste Lebenszeichen sie mit ab, und werte() zeigte den letzten
+        Wert davor als gerade Linie statt einer Lücke.
+        Sprung zurück (Uhr ging beim Start vor und wurde berichtigt): Alle Termine stammen von der alten Uhrzeit. Vorher
+        wartete lzs, bis die Uhr dort wieder ankam. Bei zwei Stunden kam zwei Stunden lang nichts an, und bei einem Ausfall
+        des db-servers ging auch nichts auf die Platte. Jetzt wandern sie mit.
+        0.1.65: Auch „bis hierhin lückenlos aufgezeichnet“ lag in der Zukunft. Bis die Uhr dort ankam, sendete lzs kein
+        Lebenszeichen, und die ganze Zeit stand als Lücke da, obwohl jeder Wert ankam. Jetzt zählt es ab der Berichtigung. Die
+        Minuten mit der falschen Uhr bleiben eine Lücke: Was da kam, trägt eine andere Uhrzeit.
+        """
+        jetzt = dt_util.utcnow()
+        vor, self._takt_zuletzt = self._takt_zuletzt, jetzt
+        if vor is None:
+            return
+        sprung = jetzt - vor
+
+        def raender() -> tuple[datetime, datetime]:
+            """0.1.65: Was seit dem Takt davor kam, liegt schon im Puffer – oder der Takt nahm es noch mit. Die Lücke beginnt nach
+            dem letzten Wert vor dem Sprung und endet mit dem ersten danach. Bis dahin galten die Takte: Dann lag der letzte Wert
+            hinter dem Beginn der Lücke, und der feine Verlauf zog von ihm eine gerade Linie über die ganze Zeit."""
+            takt = timedelta(seconds=int(self.opt.get(OPT_INTERVAL, 5)) + 5)
+            zeiten = [z.zeit for z in (*self._in_arbeit, *self.puffer)]
+            davor = [*zeiten, *(t for t in (self._geliefert_bis, self.offen and self.offen.bis) if t)]
+            return (max([vor, *(t + NACH_DEM_WERT for t in davor if vor <= t < vor + takt)]),
+                    min([jetzt, *(t for t in zeiten if jetzt - takt < t)]))
+
+        if sprung < -timedelta(seconds=UHR_SPRUNG_S):
+            ende, weiter = raender()
+            for name in _TERMINE:
+                wann = getattr(self, name)
+                if wann is not None:
+                    setattr(self, name, wann + sprung)
+            for w in self._fehler_wartet.values():
+                w[2] += sprung
+            if self._lebend_bis is not None:
+                if not self.passiv:
+                    # Was bis dahin noch nicht gemeldet ist: sonst eine Minute, während eines Ausfalls alles
+                    rest = ohne_spannen(self._lebend_bis, ende, sorted(self._verworfen_zeiten + self._stillstand))
+                    self._lebend_frueher = sorted([*self._lebend_frueher, *rest])
+                # in der Startsperre ab ihrem Ende, sonst ab dem ersten Wert nach dem Sprung
+                self._lebend_bis = max(self._lebend_bis + sprung, weiter) if self._lebend_bis > vor else weiter
+            self._stillstand = [(a, min(b, weiter)) for a, b in self._stillstand if a < weiter]
+            self._verworfen_zeiten = [(a, min(b, weiter)) for a, b in self._verworfen_zeiten if a < weiter]
+            _LOGGER.warning("Die Uhr wurde um %d s zurückgestellt, alle Wartezeiten laufen von jetzt an weiter",
+                            -sprung.total_seconds())
+        elif (sprung > timedelta(seconds=LUECKE_ABSTAND_S + int(self.opt.get(OPT_INTERVAL, 5)))
+              and self._lebend_bis is not None and self._lebend_bis < jetzt and not self.passiv):
+            self._stillstand = spanne_aufnehmen(self._stillstand, *raender(), timedelta(0))
+            self._fehler(f"Home Assistant stand von {dt_util.as_local(vor):%d.%m. %H:%M} bis "
+                         f"{dt_util.as_local(jetzt):%d.%m. %H:%M} still (Rechner angehalten oder Uhr verstellt). "
+                         "Aus dieser Zeit gibt es keine Werte, sie erscheint als Lücke")
 
     async def leeren(self, letzter: bool = False) -> None:
         """Offene Lieferung wiederholen, dann den Puffer als neue Lieferung senden.
@@ -66,19 +133,23 @@ class LieferTeil:
                     if not self._fehler_in_folge:
                         _LOGGER.exception("Unerwarteter Fehler beim Liefern")
                     self._fehlschlag(f"Unerwarteter Fehler beim Liefern ({type(err).__name__}: {err})")
+            if self._pakete_in_datei and not self.warteschlange.fuer_sicherung:
+                self._sicherung_offen = True      # 0.1.66: Sie haben inzwischen ihre Datei oder sind geliefert: aus der Sicherung streichen
             # DB nicht erreichbar oder Schema gesperrt: Puffer auf die Platte (0.1.31)
             if (self._fehler_in_folge > 0 or self.schema_sperre is not None) and not self._beendet:
                 await self._versiegeln(jetzt)
-            elif self._sicherung_offen and not self._beendet:
+            elif self._sicherung_offen and not self._beendet and self._store.darf_wieder:
                 # 0.1.39: eine gescheiterte Sicherung (z. B. Quarantäne) im nächsten Takt nachholen
                 try:
                     await self._sichern(mit_puffer=False)
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.debug("Sicherung weiter nicht möglich: %s", err)
-            if (self.warteschlange.zu_loeschen and not self._sicherung_offen and not self._beendet
+            if (self.warteschlange.zu_loeschen and not self._nur_in_datei and not self._beendet
                     and (self._aufgeraeumt is None or (jetzt - self._aufgeraeumt).total_seconds() >= AUFRAEUMEN_S)):
                 self._aufgeraeumt = jetzt
                 await self.warteschlange.aufraeumen()
+            if self.warteschlange.darf_nachholen and not self._beendet:
+                await self._platte_nachholen()      # 0.1.66
             # Sensoren höchstens einmal pro Minute aktualisieren, damit sie
             # nicht selbst alle paar Sekunden neue Zeilen erzeugen
             if self._zuletzt_gemeldet is None or (jetzt - self._zuletzt_gemeldet).total_seconds() >= 60:
@@ -112,8 +183,17 @@ class LieferTeil:
                     # stehen dann schon als Puffer in der Sicherung – hier nicht mehr senden, sonst
                     # kämen sie nach dem Neustart unter anderer ID ein zweites Mal.
                     break
+            if (letzter and self._lose_in_datei and self._offen_paket is None and not self._ist_nachlieferung(self.offen)
+                    and not await self._mit_id_sichern()):
+                break
             if not await self._senden():
                 break
+        if self.offline:
+            return      # 0.1.65: eben gemerkt, dass die Datenbank zurückgespielt wurde – erst die Nummern neu laden
+        if (self._fehler_in_folge == 0 and not self.passiv and self.offen is None and not self.nachliefern
+                and not self.warteschlange.pakete and not self._sicherung_offen and not self.warteschlange.zu_loeschen):
+            # Die beiden letzten wie in _senden: Solange die Platte noch die ganze Lieferung hat, nichts daraus einzeln senden
+            await self._angefangene_teilen()
         if (self._art_offen and self._fehler_in_folge == 0
                 and (self._art_naechster is None or jetzt >= self._art_naechster)):
             await self._art_uebernehmen()
@@ -128,7 +208,123 @@ class LieferTeil:
         if (self._startbestand_offen and self._gestartet and self._fehler_in_folge == 0
                 and not self.nachliefern and not self.warteschlange.pakete):
             await self._startbestand_versuchen()
+        await self._fruehere_zeiten_melden()
         await self._lebenszeichen_senden(jetzt, letzter)
+
+    async def _mit_id_sichern(self) -> bool:
+        """0.1.65: Beim Beenden, vor der letzten Lieferung aus dem Puffer.
+
+        Kam dabei noch der Rückstand eines Ausfalls an, hat jede Sicherung danach auch den Puffer mitgenommen, aber ohne die ID, unter
+        der er jetzt hinausgeht. Brach HA vor der letzten Sicherung ab, oder war da die Platte voll, kam er beim nächsten Start
+        unter anderer ID ein zweites Mal. Darum steht er zuerst mit seiner ID auf der Platte. Geht das nicht, bleibt er liegen:
+        Die Sicherung von eben hat ihn ja, und der nächste Start liefert ihn.
+        """
+        try:
+            await self._sichern(mit_puffer=True)
+        except Exception as err:  # noqa: BLE001
+            self._fehler(f"Beim Beenden nicht gesichert ({err}), der Rest kommt mit dem nächsten Start")
+            return False
+        return True
+
+    def _fruehere_zeiten(self, gesichert: list[tuple[datetime, datetime]], ziel_vorher: str | None) -> list[tuple[datetime, datetime]]:
+        """0.1.63: Wann lief HA vor diesem Start nachweislich, während der db-server weg war?
+
+        Vorher ging dieses Wissen mit dem Neustart verloren: werte() zeigte für die ganze Zeit vom Beginn des Ausfalls bis zum
+        Neustart eine Lücke, obwohl jeder Wert ankam. gesichert: vom letzten Beenden (_sichern). Nach einem Absturz fehlt
+        das, dann zeigen es die Pakete auf der Platte: Sie entstehen im Ausfall jede Minute. Liegen Pakete mehr als
+        LUECKE_ABSTAND_S auseinander, stand HA dazwischen still; das bleibt eine Lücke. Ebenso die Zeit von Paketen, in
+        denen nur noch Zählerstände und Ausfälle stehen: Sie können gekürzt sein (volle Warteschlange).
+        """
+        if ziel_vorher and self._ziel and ziel_vorher != self._ziel:
+            return []            # eine andere Datenbank: Was sie aus dieser Zeit hat, weiß niemand
+        abstand = timedelta(seconds=LUECKE_ABSTAND_S)
+        spannen: list[tuple[datetime, datetime]] = []
+        gekuerzt: list[tuple[datetime, datetime]] = []
+        vorher: datetime | None = None
+        for p in self.warteschlange.pakete:
+            if not p.zeilen:
+                continue
+            # Ende: Zeilen, die erst ein späterer Start versiegelt hat (Rest beim Beenden), sagen nichts über die Zeit danach
+            bis = min(p.erstellt, p.juengster + timedelta(seconds=VERSIEGELN_S))
+            von = bis - timedelta(seconds=VERSIEGELN_S)
+            if bis == p.juengster:
+                bis += NACH_DEM_WERT
+            if p.zaehler == len(p.zeilen):
+                gekuerzt.append((min(vorher or von, von), bis))      # alles seit dem Paket davor
+            else:
+                von = max(p.aeltester, von)
+                anschluss = vorher is not None and p.aeltester - vorher <= abstand
+                weiter, schritt = (vorher, abstand) if anschluss else (p.aeltester, timedelta(seconds=VERSIEGELN_S))
+                if von - weiter > schritt:
+                    # 0.1.65: Stand HA still, nachdem das Paket davor zu war, sind die Werte bis dahin erst in diesem. Oder es
+                    # ließ sich länger keines schreiben (Platte voll). Ohne das lagen sie hinter dem Beginn der Lücke
+                    beginn, zeiten = weiter, sorted(z.zeit for z in p.zeilen)
+                    von = next(t for t in zeiten if t >= von)
+                    for t in zeiten:
+                        if t - weiter > schritt:
+                            break
+                        weiter = max(weiter, t)
+                    if weiter > beginn or not anschluss:
+                        spannen = spanne_aufnehmen(spannen, beginn, weiter + NACH_DEM_WERT, abstand)
+                else:
+                    von = min(von, weiter)
+                if von < bis:          # nicht, wenn alles darin von einer Uhr stammt, die inzwischen zurückgestellt wurde
+                    spannen = spanne_aufnehmen(spannen, von, bis, abstand)
+            vorher = max(vorher or bis, bis)
+        gekuerzt.sort()
+        spannen = [rest for von, bis in spannen for rest in ohne_spannen(von, bis, gekuerzt)]
+        for von, bis in gesichert:
+            spannen = spanne_aufnehmen(spannen, von, bis, timedelta(0))
+        # 0.1.65: auch, was in der Zukunft liegt. Bis dahin fiel es weg – ging aber die Uhr nach diesem Start nach und wurde erst
+        # später berichtigt, fehlte damit die ganze Zeit des Ausfalls davor. Ein Zeichen in der Zukunft schadet nicht
+        return spannen
+
+    async def _abgebrochenes_ende(self) -> None:
+        """0.1.65: Brach HA beim letzten Mal ab (Absturz, Stromausfall)? Dann bis zum letzten Wert, der noch ankam, ein Lebenszeichen.
+
+        Das letzte ist bis zu einer Minute älter als dieser Wert. Ohne das begann die Lücke davor, und was in dieser Minute noch
+        kam, lag dahinter: Der feine Verlauf zog von dort eine gerade Linie über die ganze Zeit ohne HA.
+        """
+        if self.passiv:
+            return
+        try:
+            spanne = await self.db.nach_dem_lebenszeichen()
+        except Exception as err:  # noqa: BLE001 – dann beginnt die Lücke wie bisher eine Minute früher
+            _LOGGER.debug("Ende der letzten Aufzeichnung nicht ermittelt: %s", err)
+            return
+        if spanne is not None and not any(a <= spanne[0] and spanne[1] < b for a, b in self._lebend_frueher):
+            self._lebend_frueher = sorted([*self._lebend_frueher, (spanne[0], spanne[1] + NACH_DEM_WERT)])
+
+    async def _fruehere_zeiten_melden(self) -> None:
+        """Lebenszeichen für die Zeiten aus _fruehere_zeiten, sobald alles aus dieser Zeit angekommen ist."""
+        if (not self._lebend_frueher or self.passiv or self._fehler_in_folge or self.offen is not None or self.nachliefern
+                or self.warteschlange.pakete):
+            return
+        ende = max(b for _a, b in self._lebend_frueher)       # 0.1.65: ging die Uhr zurück, endet nicht die letzte am spätesten
+        if any(z.zeit <= ende for z in self.puffer) or self._teilen_abwarten():
+            return
+        try:
+            while self._lebend_frueher:
+                await self.db.lebenszeichen(*self._lebend_frueher[0])
+                self._lebend_frueher.pop(0)
+                self._sicherung_offen = True      # auch auf der Platte streichen
+        except Zurueckgespielt as err:
+            self._datenbank_zurueckgespielt(err)
+        except Exception as err:  # noqa: BLE001 – im nächsten Takt noch einmal
+            _LOGGER.debug("Lebenszeichen für die Zeit vor dem Start nicht geschrieben: %s", err)
+            if ist_eingabefehler(err):
+                self._lebend_frueher.pop(0)       # nimmt der db-server nie: dann bleibt es eine Lücke
+
+    def _teilen_abwarten(self) -> bool:
+        """0.1.65: Stehen aus der Quarantäne noch brauchbare Zeilen aus (_angefangene_teilen)? Dann wartet das Lebenszeichen.
+
+        Ist die Platte voll, geht das vorerst nicht, vielleicht tagelang. Dann ist nur ihre Zeit eine Lücke und nicht alles danach."""
+        offen = [q for q in self.quarantaene if q.teilen]
+        if offen and (self._store.gestoert or self.warteschlange.zu_loeschen):
+            for q in offen:
+                self._luecke_merken(q.von, q.bis)
+            return False
+        return bool(offen)
 
     async def _lebenszeichen_senden(self, jetzt: datetime, letzter: bool = False) -> None:
         """Höchstens alle LEBENSZEICHEN_S (beim Beenden immer) ein Lebenszeichen senden.
@@ -139,40 +335,51 @@ class LieferTeil:
         als Lücke, und das nächste deckt sie ab, solange HA nicht neu gestartet wurde.
         0.1.61: Zeiten, aus denen Werte verworfen wurden (_verwerfen) oder als zu alt in der Quarantäne liegen,
         lässt es aus – nach einem Ausfall über die Größe der Warteschlange hinaus sind es dann mehrere Stücke.
+        0.1.63: ebenso Zeiten, in denen HA stillstand (_uhr_pruefen).
         """
-        if (self._lebend_bis is None or self._fehler_in_folge or self.offen is not None or self._verworfen_stand
-                or self.nachliefern or self.warteschlange.pakete or jetzt <= self._lebend_bis):
+        if (self._lebend_bis is None or self._fehler_in_folge or self.offline or self.offen is not None or self._verworfen_stand
+                or self.nachliefern or self.warteschlange.pakete or jetzt <= self._lebend_bis
+                or self._teilen_abwarten()):
             return
         if self.passiv:
             # 0.1.58: Er zeichnet nichts auf, also ist auch nichts „lückenlos da“
             self._lebend_bis = jetzt
             return
+        if self._lebend_frueher:
+            # 0.1.63: erst die Zeit vor dem Start, dann das hier. Andersherum stünde dazwischen eine Lücke, und der
+            # nächtliche Job auf dem db-server hält Lücken für immer fest.
+            return
         if (not letzter and self._lebenszeichen_zuletzt is not None
                 and (jetzt - self._lebenszeichen_zuletzt).total_seconds() < LEBENSZEICHEN_S):
             return
-        if not letzter and any(z.zeit <= jetzt for z in self.puffer):
+        if any(z.zeit <= jetzt for z in self.puffer):
             # 0.1.44: Zeilen bis "jetzt" liegen noch im Puffer (z. B. nach einem Ausfall: die Schleife
             # in leeren endet nach dem letzten Paket, der Puffer geht erst im nächsten Takt raus).
             # Sonst sagte das Lebenszeichen "bis hier ist alles da", und ein Absturz in diesen
-            # Sekunden verlöre Daten ohne sichtbare Lücke. Beim Beenden wird der Puffer gesichert.
+            # Sekunden verlöre Daten ohne sichtbare Lücke. 0.1.65: auch beim Beenden. Dort sichert _sichern den Puffer samt
+            # dieser Zeit, und nach dem Start kommt das Lebenszeichen, sobald alles angekommen ist.
             return
         fehlt = [s for s in self._verworfen_zeiten if s[1] > self._lebend_bis and s[0] < jetzt]
         try:
-            for von, bis in ohne_spannen(self._lebend_bis, jetzt, self._verworfen_zeiten):
+            for von, bis in ohne_spannen(self._lebend_bis, jetzt, sorted(self._verworfen_zeiten + self._stillstand)):
                 await self.db.lebenszeichen(von, bis)
                 self._lebend_bis = bis   # bricht es zwischen zwei Stücken ab, geht es beim nächsten Mal hier weiter
+        except Zurueckgespielt as err:
+            self._datenbank_zurueckgespielt(err)
+            return
         except Exception as err:  # noqa: BLE001 – die nächste Lieferung zeigt einen echten DB-Fehler
             _LOGGER.debug("Lebenszeichen nicht geschrieben: %s", err)
             return
         self._lebend_bis = jetzt
         self._lebenszeichen_zuletzt = jetzt
         self._verworfen_zeiten = [s for s in self._verworfen_zeiten if s[1] > jetzt]
+        self._stillstand = [s for s in self._stillstand if s[1] > jetzt]
         if fehlt:
             self._warteschlange_verworfen_offen = 0
             zeiten = ", ".join(f"{dt_util.as_local(a):%d.%m. %H:%M} bis {dt_util.as_local(b):%d.%m. %H:%M}"
                                for a, b in fehlt[-10:])
-            self._fehler(f"Nach dem Ausfall wieder vollständig. Lücken (Puffer oder Warteschlange war voll bzw. "
-                         f"Werte zu alt): {zeiten}")
+            self._fehler(f"Nach dem Ausfall wieder vollständig. Lücken (Puffer oder Warteschlange war voll, oder "
+                         f"Werte liegen in der Quarantäne): {zeiten}")
 
     async def _lieferung_bilden(self) -> bool:
         if (len(self._attr_ids) > ATTR_CACHE_MAX
@@ -255,13 +462,7 @@ class LieferTeil:
         if alt:
             lief_alt = (Lieferung(datensaetze=alt, id=uuid.uuid5(rid, "zu_alt"), namen=namen, attr=attr) if rid
                         else Lieferung(datensaetze=alt, namen=namen, attr=attr))
-            try:
-                await self._alt_in_quarantaene(lief_alt)
-            except Exception as err:  # noqa: BLE001 – Platte: in der Quarantäne im Speicher halten
-                if not any(q is lief_alt for q in self.quarantaene):
-                    self.quarantaene.append(lief_alt)
-                self._sicherung_offen = True
-                self._fehler(f"Quarantäne nicht auf die Platte gesichert ({err}), wird nachgeholt")
+            await self._alt_in_quarantaene(lief_alt)
         return True
 
     async def _senden(self) -> bool:
@@ -272,41 +473,48 @@ class LieferTeil:
             # und nach 30 Tagen schützt das Lieferprotokoll nicht mehr vor Doppelschreiben.
             lief.letzter_fehler = (f"zu alt (Daten ab {lief.von:%d.%m.%Y %H:%M} UTC), nicht automatisch "
                                    "gesendet – siehe README, Abschnitt Quarantäne")
-            try:
-                await self._in_quarantaene(lief)
-            except Exception as err:  # noqa: BLE001
-                # 0.1.41: offen bleibt (Nachlieferung bleibt in der alten Sicherung), nächster Takt
-                self._fehler(f"Quarantäne nicht gesichert ({err}), wird erneut versucht")
-                return False
-            self._alt_vermerken(lief)
             self._aus_nachliefern(lief)
             self.offen = None
+            await self._in_quarantaene(lief)
+            self._datei_noetig()
+            self._alt_vermerken(lief)
             await self._paket_erledigt(lief)
             return True
         lief.versuche += 1
+        nummern_stimmen = False
         try:
             await self._ziel_pruefen(lief)
+            nummern_stimmen = True
             ergebnis = await self.db.liefern(lief)
         except Exception as err:  # noqa: BLE001
             lief.letzter_fehler = f"{type(err).__name__}: {err}"
-            if ist_datenfehler(err):
+            if ist_unbekannte_nummer(err) and not lief.datenfehler:
+                # 0.1.65: Jemand hat eine Entität in der Datenbank gelöscht, während HA lief. Vorher ging jeder weitere Wert von ihr
+                # in die Quarantäne, bis HA neu startete. Hilft das Neuladen nicht, zählt es ab jetzt wie jeder andere Datenfehler
+                lief.datenfehler += 1
+                self._nummern_neu_laden(f"Eine Entität gibt es in der Datenbank nicht mehr, lzs lädt die Entitäten neu und legt sie wieder an ({err})")
+                return False
+            # 0.1.63: auch, was schon vor dem Senden an der Lieferung scheitert (unbrauchbare Angaben zu den Nummern).
+            # Vorher galt das als Verbindungsproblem: Diese eine Lieferung hielt alle anderen für immer auf.
+            if ist_eingabefehler(err):
                 lief.datenfehler += 1
                 if lief.datenfehler >= DATENFEHLER_VERSUCHE:
                     # Erst ganz sichern, dann halbieren: Bricht das Halbieren ab, holt der
                     # Dienst später per Einzelabgleich nur das Fehlende nach (kein Doppel).
-                    try:
-                        await self._in_quarantaene(lief)
-                    except Exception as err2:  # noqa: BLE001
-                        # 0.1.44: Platte voll o. ä. – wie beim Zu-alt-Pfad: offen und als
-                        # Nachlieferung bleibt sie, wo sie ist; nächster Takt mit Wartezeit
-                        # (vorher brach jeder Takt mit einer Ausnahme ab, ohne Versiegeln)
-                        self._fehlschlag(f"Quarantäne für Lieferung {lief.id} nicht gesichert ({err2}), "
-                                         "wird erneut versucht")
-                        return False
+                    # 0.1.63: vorher aus den Nachlieferungen nehmen. Sonst stand sie in der Sicherung an beiden Stellen, und
+                    # stürzte HA beim Halbieren ab, ging sie nach dem Start noch einmal raus.
                     self._aus_nachliefern(lief)
                     self.offen = None
+                    lief.teilen = nummern_stimmen and lief.zeilen > 1     # 0.1.65: ist HA gleich weg, geht es nach dem Start weiter
+                    await self._in_quarantaene(lief)
+                    self._datei_noetig()
                     await self._paket_erledigt(lief)
-                    await self._isolieren(lief)
+                    # nummern_stimmen: sonst ist offen, zu welcher Entität die Werte gehören – nicht stückweise senden.
+                    # 0.1.63: und nicht, solange die Platte noch die ganze Lieferung hat (als Paket oder in einer alten Sicherung):
+                    # Beim nächsten Start käme sie von dort noch einmal, und der schon gesendete Teil stünde doppelt in der DB.
+                    if nummern_stimmen and not self._sicherung_offen and not self.warteschlange.zu_loeschen:
+                        return await self._isolieren(lief)
+                    self._alt_vermerken(lief)      # auch das Brauchbare daraus fehlt in der DB: als Lücke zeigen
                     # weitermachen: die nächste Lieferung darf nicht blockiert werden
                     return True
             self._fehlschlag(f"Lieferung {lief.id} (Versuch {lief.versuche}) fehlgeschlagen: {lief.letzter_fehler}", err)
@@ -317,6 +525,7 @@ class LieferTeil:
             self.stats["zeilen_gesamt"] += lief.zeilen
         self.stats["lieferungen"] += 1
         self.stats["letzte_lieferung"] = dt_util.utcnow()
+        self._geliefert_bis = lief.bis
         self.offen = None
         if self._rest is not None and lief.id == self._rest[0]:
             self._rest = None
@@ -329,8 +538,16 @@ class LieferTeil:
         self._erfolg()
         return True
 
+    def _datei_noetig(self) -> None:
+        """Die offene Lieferung liegt in der Quarantäne, aber noch nicht auf der Platte: Die Datei ihres Pakets muss bleiben."""
+        if self._sicherung_offen and self._offen_paket is not None:
+            self._nur_in_datei.add(self._offen_paket.id)
+
     def _fehlschlag(self, text: str, err: BaseException | None = None) -> None:
         """Fehler zählen, Wartezeit verlängern, Log nicht fluten. err: Liegt es nur an der Verbindung?"""
+        if isinstance(err, Zurueckgespielt):
+            self._datenbank_zurueckgespielt(err)      # 0.1.65: kein Fehler, gleich weiter mit neuen Nummern
+            return
         self.stats["schreibfehler"] += 1
         self._fehler_in_folge += 1
         nur_weg = err is not None and ist_verbindungsfehler(err)
@@ -345,6 +562,8 @@ class LieferTeil:
     def _erfolg(self) -> None:
         if self._fehler_in_folge:
             _LOGGER.warning("Lieferung wieder erfolgreich nach %d Fehlern in Folge", self._fehler_in_folge)
+            if self.warteschlange.pakete:
+                self._sicherung_offen = True      # 0.1.65: samt der Zeit, in der HA lief – siehe _sichern
         self._fehler_in_folge = 0
         self._naechster_versuch = None
         self._zuletzt_versiegelt = None

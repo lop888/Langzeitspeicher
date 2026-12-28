@@ -18,6 +18,7 @@ async def test_host_nicht_in_fehlertexten(hass: HomeAssistant, db: FalscheDB) ->
     s = entry.runtime_data.schreiber
     host = DATEN["host"] + "-server.lan"
     entry_data = {**entry.data, "host": host}
+    entry.runtime_data.daten_stand = entry_data      # sonst lädt sich der Eintrag mit der neuen Verbindung neu (0.1.62)
     hass.config_entries.async_update_entry(entry, data=entry_data)
     s._fehler(f"Connect call failed ('{host}', 5432)")
     diag = await async_get_config_entry_diagnostics(hass, entry)

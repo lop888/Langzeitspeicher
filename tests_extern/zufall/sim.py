@@ -37,6 +37,7 @@ import asyncpg
 
 sys.path.insert(0, str(Path(__file__).parent))
 import pruefung  # noqa: E402
+import pruefung_board  # noqa: E402
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -80,6 +81,35 @@ def einrichten(port: int, db: str, zone: str, sql_bis: int = 999) -> None:
         if int(f.name[:3]) > sql_bis:          # Gegenprobe: Stand vor einem Korrektur-Skript
             continue
         psql(port, db, "-v", f"schema={SCHEMA}", "-v", "writer_pw=pw1", "-v", "reader_pw=pw2", "-f", str(f))
+
+
+def schnell_einrichten(port: int, db: str) -> None:
+    """--schnell (0.1.65): 862 einspielen und die Fassungen von vorher daneben stehen lassen (_luecken_018, werte_018, ltss_kompat_018)."""
+    psql(port, db, "-c", f"""SET search_path TO {SCHEMA}, public;
+        DO $$ BEGIN
+            EXECUTE regexp_replace(pg_get_functiondef('_luecken(int, text, timestamptz, timestamptz)'::regprocedure), 'FUNCTION [^(]*\\(', 'FUNCTION {SCHEMA}._luecken_018(');
+            EXECUTE regexp_replace(replace(pg_get_functiondef('werte(text, timestamptz, timestamptz, text, int)'::regprocedure), '_luecken(', '_luecken_018('),
+                                   'FUNCTION [^(]*\\(', 'FUNCTION {SCHEMA}.werte_018(');
+            EXECUTE 'CREATE VIEW {SCHEMA}.ltss_kompat_018 AS ' || pg_get_viewdef('ltss_kompat'::regclass);
+        END $$""")
+    psql(port, db, "-v", f"schema={SCHEMA}", "-f", str(next(PROJEKT_SQL.glob("862_*.sql"))))
+
+
+def board_einrichten(port: int, db: str) -> None:
+    """--board (0.1.65): dazu die Skripte für Ausfall-Board, falsche Uhr, Notfall-Seite und die Rechnung der Kennzahlen."""
+    psql(port, "postgres", "-c", "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yaml') THEN CREATE ROLE yaml LOGIN; END IF; END $$")
+    for n in ("842", "843", "844", "845", "861", "880"):
+        psql(port, db, "-v", f"schema={SCHEMA}", "-f", str(next(PROJEKT_SQL.glob(f"{n}_*.sql"))))
+    psql(port, db, "-c", f"SELECT {SCHEMA}_notfall.notfall_sperre_setzen(true, 'zufall')")
+    # 831 rechnet fest im Schema lzs der stabilen Datenbank; von dort nur die Funktionen, auf das Schema der Simulation umgeschrieben
+    if (skript := next(PROJEKT_SQL.glob("831_*.sql"), None)) is None:
+        return                                      # gehört nicht zum öffentlichen Projekt, dann ohne die Kennzahlen
+    text = skript.read_text(encoding="utf-8").replace("lzs.", SCHEMA + ".").replace("public, lzs", f"public, {SCHEMA}")
+    funktionen = text[text.index("CREATE OR REPLACE FUNCTION public._kz_reihe"):text.index("-- Vergleich: alte Rechnung")]
+    r = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", db, "-f", "-"],
+                       input=funktionen, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"831: {r.stderr[-600:]}")
 
 
 def nachspielen(port: int, db: str, nach: int, protokoll: dict | None = None) -> list[str]:
@@ -139,7 +169,7 @@ def nachzuegler_waehlen(rs: random.Random, welt: dict, t1: datetime) -> None:
 
 
 def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichstand: bool = False,
-            ohne_marker: bool = False, nachzuegler: bool = False, roh_behalten: bool = False) -> dict:
+            ohne_marker: bool = False, nachzuegler: bool = False, roh_behalten: bool = False, gemischt: bool = False) -> dict:
     """Die ganze Wahrheit eines Laufs: Entitäten, Ereignisse, Ausfälle, Zeiten ohne HA und ohne db-server."""
     dauer = (t1 - t0).total_seconds()
 
@@ -189,8 +219,11 @@ def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichst
         return t
 
     ents, ereignisse = [], []                       # ereignisse: (zeit, name, zahl, text)
-    for i in range(rng.randint(7, 11)):
+    anzahl = rng.randint(7, 11)
+    for i in range(anzahl + (4 if gemischt else 0)):
         typ = rng.choice(["mess", "mess", "mess", "zaehler", "text"])
+        if i >= anzahl:
+            typ = "misch"                           # 0.1.63: meldet abwechselnd Zahlen und Texte (z. B. „12.5“ und „low“)
         art = "letzter" if typ in ("zaehler", "text") or rng.random() < 0.15 else "mittel"
         if typ == "text" and rng.random() < 0.25:
             art = "mittel"
@@ -211,10 +244,12 @@ def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichst
             tt = raster_nah(t)
             # Zwei VERSCHIEDENE Texte in derselben Mikrosekunde kann Home Assistant nicht liefern;
             # sie entstehen hier nur durch das Verschieben auf Rastergrenzen (nur mit --gleichstand).
-            doppelt = typ == "text" and not gleichstand and tt in belegt
+            doppelt = typ in ("text", "misch") and not gleichstand and tt in belegt
             if t0 <= tt < t1 and not in_fenster(tt, ha_aus) and not in_fenster(tt, aus) and not doppelt:
                 belegt.add(tt)
-                if typ == "mess":
+                if typ == "misch" and rng.random() < 0.35:
+                    ereignisse.append((tt, e["name"], None, rng.choice(["low", "Fehler 7", "aus"])))
+                elif typ in ("mess", "misch"):
                     wert = round(wert + rng.gauss(0, 30), 3)
                     if rng.random() < 0.01:
                         wert = rng.choice([0.0, -0.0, 1e9, -12345.678, 1e-7])
@@ -225,7 +260,7 @@ def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichst
                 else:
                     ereignisse.append((tt, e["name"], None, rng.choice(["on", "off", "heat", "idle", "Störung <b>"])))
                 if rng.random() < 0.004:            # zweiter Eintrag zum selben Zeitstempel (bei Text: dieselbe Zeile doppelt)
-                    ereignisse.append((tt, e["name"], round(rng.uniform(-5, 5), 3), None) if typ != "text" else ereignisse[-1])
+                    ereignisse.append((tt, e["name"], round(rng.uniform(-5, 5), 3), None) if typ not in ("text", "misch") else ereignisse[-1])
             t += timedelta(seconds=max(0.001, rng.expovariate(1 / e["takt"])))
         for a, b in aus:                            # Ausfall: Fehler-Entität, wahlweise Markierung, Rückkehr mit Wert
             if in_fenster(a, ha_aus) or in_fenster(b, ha_aus):
@@ -250,7 +285,7 @@ def erzeuge(rng: random.Random, t0: datetime, t1: datetime, lang: bool, gleichst
                     # kommt von ihr nicht (und ist eine bekannte Grenze, siehe README).
                     if gleichstand and not e["fehler"] and rng.random() < 0.15:
                         ereignisse.append((tm, e["name"], None, "idle") if typ == "text" else (tm, e["name"], round(rng.uniform(0, 500), 3), None))
-            if typ == "text":
+            if typ == "text" or typ == "misch" and rng.random() < 0.3:
                 if gleichstand or b not in belegt:
                     ereignisse.append((b, e["name"], None, "on"))
             else:
@@ -295,12 +330,13 @@ def erzeuge_archiv(rng: random.Random, ents: list, t0: datetime, dauer: float) -
             if k > tage * 24 - beginn or k <= ende or rng.random() > dichte:
                 continue
             z = h0 - timedelta(hours=k)
-            if e["typ"] == "text":
+            if e["typ"] == "text" or e["typ"] == "misch" and rng.random() < 0.3:
                 zeile = (e["name"], z, None, 0, None, rng.choice(["on", "off", "heat", "idle"]))
             else:
                 n = rng.randint(1, 40)
                 wert = round(abs(wert) + rng.uniform(0, 5), 3) if e["typ"] == "zaehler" else round(wert + rng.gauss(0, 30), 3)
-                zeile = (e["name"], z, round(wert * n + rng.uniform(-n, n), 3), n, wert, None)
+                zeile = (e["name"], z, round(wert * n + rng.uniform(-n, n), 3), n, wert,
+                         rng.choice(["low", "aus"]) if e["typ"] == "misch" and rng.random() < 0.4 else None)
             importe[rng.randrange(n_imp)].append(zeile)
     out = []
     frueher: list = []
@@ -358,7 +394,11 @@ class Lauf:
                 await self.con.execute(f"CALL {SCHEMA}.{name}(0, '{{\"schema\": \"{SCHEMA}\"}}'::jsonb)")
         except asyncpg.PostgresError as e:
             self.befund("job_abbruch", f"{name}: {e}", job=name)
+        zuletzt = self.geliefert[-1][0] if getattr(self, "geliefert", None) else None
         for m in self.meldungen[vorher:]:
+            if "Der jüngste Wert ist von" in m and zuletzt is not None and zuletzt < self.uhr.jetzt - timedelta(days=1):
+                self.zaehler["aufraeumen_wartet"] = self.zaehler.get("aufraeumen_wartet", 0) + 1       # 861: genau dafür gedacht
+                continue
             if "WARNING" in m and "noch leer" not in m and "noch nicht berechnet" not in m:
                 self.befund("job_warnung", f"{name}: {m}", job=name)
 
@@ -366,6 +406,11 @@ class Lauf:
         a = self.a
         self.uhr.setze(self.t0)
         einrichten(a.port, self.db, a.zone, a.sql_bis)
+        self.schema = SCHEMA
+        if getattr(a, "board", False):
+            board_einrichten(a.port, self.db)
+        if getattr(a, "schnell", False):
+            schnell_einrichten(a.port, self.db)
         self.con = await asyncpg.connect(host="127.0.0.1", port=a.port, user="postgres", database=self.db,
                                          server_settings={"search_path": f"{SCHEMA},public"})
         self.con.add_log_listener(lambda c, m: self.meldungen.append(f"{m.severity}: {m.message}"))
@@ -383,12 +428,21 @@ class Lauf:
             raise RuntimeError(f"Jobs nicht gefunden: {sorted(fehlt)} (vorhanden {sorted(self.jobs)})")
         self.welt = self.welt_fest or erzeuge(self.rng, self.t0, self.t1, a.lang, a.gleichstand,
                                               getattr(a, "ohne_marker", False) or self.stabil, getattr(a, "nachzuegler", False),
-                                              getattr(a, "roh_behalten", False))
+                                              getattr(a, "roh_behalten", False), getattr(a, "gemischt", False))
         self.ids = {}
         for e in self.welt["ents"]:
             self.ids[e["name"]] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, $2, $3)", e["name"], "W", e["art"]))["e_id"]
             if e["fehler"] and not self.stabil:   # stabil: Fehler-Entitäten gibt es erst nach dem Umstieg
                 self.ids[e["name"] + "#f1g"] = (await self.con.fetchrow("SELECT * FROM register_entitaet($1, NULL, NULL)", e["name"] + "#f1g"))["e_id"]
+        self.echt = None
+        if getattr(a, "echt", False):
+            # 0.1.65: liefern wie die Integration (db.py: Anmelden, Kontrolle, letzter_wert, Ausfall-Beginn) statt mit COPY
+            sys.path.insert(0, str(PROJEKT_SQL.parent))
+            from custom_components.lzs import db as lzs_db
+            self.lzs_db = lzs_db
+            self.echt = lzs_db.Datenbank(lzs_db.Verbindungsdaten("127.0.0.1", a.port, self.db, "postgres", "", SCHEMA, "aus"), "zufall")
+            await self.echt.verbinden()
+            await self.echt.schema_pruefen()
         await self._start_rest()
 
     async def jobs_lesen(self) -> None:
@@ -502,13 +556,20 @@ class Lauf:
         ha_laeuft = not self._in(jetzt, self.welt["ha_aus"])
         if self.stau:
             zeilen = [(t, self.ids[n], z, tx, None) for t, n, z, tx in self.stau]
-            async with self.con.transaction():
-                await self.con.execute(
-                    "INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, zeilen_ist, summe_ist, quelle) VALUES ($1,$2,$3,$4,$5,$4,$5,'zufall')",
-                    uuid.UUID(int=self.rng.getrandbits(128)), min(z[0] for z in zeilen), max(z[0] for z in zeilen), len(zeilen),
-                    float(sum(z[2] or 0 for z in zeilen)))
-                await self.con.copy_records_to_table("messung", schema_name=SCHEMA, records=zeilen,
-                                                     columns=["zeit", "entitaet_id", "wert_num", "wert_text", "attribut_id"])
+            if self.echt is not None:
+                # in Stücken wie aus der Warteschlange (dort je Minute ein Paket), zeitlich sortiert
+                zeilen.sort(key=lambda z: z[0])
+                stueck = self.rng.choice([50, 400, 3000, 20000])
+                for i in range(0, len(zeilen), stueck):
+                    await self.echt.liefern(self.lzs_db.Lieferung(zeilen[i:i + stueck], id=uuid.UUID(int=self.rng.getrandbits(128))))
+            else:
+                async with self.con.transaction():
+                    await self.con.execute(
+                        "INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, zeilen_ist, summe_ist, quelle) VALUES ($1,$2,$3,$4,$5,$4,$5,'zufall')",
+                        uuid.UUID(int=self.rng.getrandbits(128)), min(z[0] for z in zeilen), max(z[0] for z in zeilen), len(zeilen),
+                        float(sum(z[2] or 0 for z in zeilen)))
+                    await self.con.copy_records_to_table("messung", schema_name=SCHEMA, records=zeilen,
+                                                         columns=["zeit", "entitaet_id", "wert_num", "wert_text", "attribut_id"])
             self.geliefert.extend(self.stau)
             self.zaehler["zeilen"] += len(zeilen)
             self.zaehler["lieferungen"] += 1
@@ -622,6 +683,10 @@ class Lauf:
                 elif not self._in(jetzt, self.welt["db_aus"]):
                     await self.einschwingen()
                     await pruefung.pruefpunkt(self, jetzt)
+                    if getattr(self.a, "board", False):
+                        await pruefung_board.pruefpunkt(self, pruefung.Wahrheit(self), jetzt)
+                    if getattr(self.a, "schnell", False):
+                        await pruefung_board.alt_gegen_neu(self, jetzt)
                     self.zaehler["pruefpunkte"] += 1
             # gezielte Fälle: eigene Prüfung mitten im Lauf (welt["punkte"] = [(Zeit, async Funktion(lauf))])
             while self.punkte and self.punkte[0][0] <= jetzt and not self._in(jetzt, self.welt["db_aus"]):
@@ -635,6 +700,8 @@ class Lauf:
                 await self.nachher(self)
         finally:
             await self.con.close()
+            if self.echt is not None:
+                await self.echt.schliessen()
         if not self.a.behalten and not self.befunde:
             psql(self.a.port, "postgres", "-c", f"DROP DATABASE IF EXISTS {self.db}")
 
@@ -666,8 +733,12 @@ def main() -> None:
                    help="einzelne Einträge kommen Stunden bis Tage verspätet an (wie beim Import aus dem Recorder)")
     p.add_argument("--roh-behalten", action="store_true", dest="roh_behalten",
                    help="einige Entitäten mit „Rohdaten behalten“; ihre Rohansicht wird über die ganze Laufzeit geprüft")
+    p.add_argument("--gemischt", action="store_true", help="dazu vier Entitäten, die abwechselnd Zahlen und Texte liefern")
     p.add_argument("--sql-aus", default=None, dest="sql_aus",
                    help="SQL-Skripte aus diesem Ordner statt aus dem Projekt (Gegenprobe gegen einen älteren Stand)")
+    p.add_argument("--board", action="store_true", help="0.1.65: dazu Ausfall-Board, Notfall-Seite, Kennzahlen, Import-Vorschau (pruefung_board.py)")
+    p.add_argument("--schnell", action="store_true", help="0.1.65: mit 862 (schneller lesen); an jedem Prüfpunkt zusätzlich alt gegen neu")
+    p.add_argument("--echt", action="store_true", help="0.1.65: liefern über db.py der Integration statt mit COPY; dann wird auch „aktuell“ geprüft")
     p.add_argument("--aus", default="zufall.json")
     p.add_argument("--behalten", action="store_true", help="Datenbank nach dem Lauf nicht löschen")
     p.add_argument("--fortschritt", action="store_true")
@@ -691,7 +762,7 @@ def main() -> None:
         abbruch = f"{type(e).__name__}: {e}"
     erg = {"seed": a.seed, "start": a.start, "tage": a.tage, "schritt": a.schritt, "zone": a.zone, "lang": a.lang,
            "gleichstand": a.gleichstand, "sql_bis": a.sql_bis, "umstieg": a.umstieg, "stabil": a.stabil, "ohne_marker": a.ohne_marker,
-           "nachzuegler": a.nachzuegler, "roh_behalten": a.roh_behalten, "sql_aus": a.sql_aus,
+           "nachzuegler": a.nachzuegler, "roh_behalten": a.roh_behalten, "sql_aus": a.sql_aus, "board": a.board, "echt": a.echt, "schnell": a.schnell,
            "zaehler": l.zaehler, "abbruch": abbruch, "dauer_s": int(time.time() - t), "befunde": l.befunde}
     Path(a.aus).write_text(json.dumps(erg, indent=1, ensure_ascii=False, default=str))
     arten = {}

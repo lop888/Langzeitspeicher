@@ -289,7 +289,7 @@
         },
         "profil": {
           "name": "Perfil",
-          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+          "description": "id, name, prio (número entero 1–99), art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer (segundos enteros, 0–3600), ziele"
         }
       }
     },
@@ -359,6 +359,18 @@
           "name": "Entrada",
           "description": "Solo necesario si hay varias entradas cargadas."
         },
+        "quelle_entitaet": {
+          "name": "Entidad de origen",
+          "description": "Una sola entidad de Home Assistant, p. ej. sensor.strom1 – también una ya eliminada allí. Sin entidad de destino pasa a lzs con el mismo nombre (1:1). En ese caso dejar vacíos filtro, selección y exclusión"
+        },
+        "ziel_entitaet": {
+          "name": "Entidad de destino",
+          "description": "Escribir en esta entidad de lzs en lugar del mismo nombre – solo donde no tiene valor propio. La unidad y el tipo deben coincidir"
+        },
+        "uebergang": {
+          "name": "Transición (solo contadores)",
+          "description": "pruefen: escribe solo si la lectura del origen enlaza de forma creíble con la del destino; fortlaufend: el mismo contador con otro nombre; neuer_zaehler: otro contador, la lectura da entonces un salto"
+        },
         "zeitraum": {
           "name": "Periodo",
           "description": "von_bis, bis (todo hasta un momento), seit (desde un momento hasta ahora) o alles (todo)"
@@ -409,6 +421,18 @@
           "name": "Entrada",
           "description": "Solo necesario si hay varias entradas cargadas."
         },
+        "quelle_entitaet": {
+          "name": "Entidad de origen",
+          "description": "Una sola entidad de Home Assistant, p. ej. sensor.strom1 – también una ya eliminada allí. Sin entidad de destino pasa a lzs con el mismo nombre (1:1). En ese caso dejar vacíos filtro, selección y exclusión"
+        },
+        "ziel_entitaet": {
+          "name": "Entidad de destino",
+          "description": "Escribir en esta entidad de lzs en lugar del mismo nombre – solo donde no tiene valor propio. La unidad y el tipo deben coincidir"
+        },
+        "uebergang": {
+          "name": "Transición (solo contadores)",
+          "description": "pruefen: escribe solo si la lectura del origen enlaza de forma creíble con la del destino; fortlaufend: el mismo contador con otro nombre; neuer_zaehler: otro contador, la lectura da entonces un salto"
+        },
         "zeitraum": {
           "name": "Periodo",
           "description": "von_bis, bis (todo hasta un momento), seit (desde un momento hasta ahora) o alles (todo)"
@@ -454,6 +478,156 @@
     "import_abbrechen": {
       "name": "Importación: cancelar",
       "description": "Detiene la importación en curso; lo importado se conserva.",
+      "fields": {
+        "entry_id": {
+          "name": "Entrada",
+          "description": "Solo necesario si hay varias entradas cargadas."
+        }
+      }
+    },
+    "export_vorschau": {
+      "name": "Exportación: vista previa",
+      "description": "Planifica una exportación de valores horarios de lzs a las estadísticas a largo plazo de HA y cuenta lo que escribiría – no escribe nada.",
+      "fields": {
+        "entry_id": {
+          "name": "Entrada",
+          "description": "Solo necesario si hay varias entradas cargadas."
+        },
+        "quelle_entitaet": {
+          "name": "Entidad de origen",
+          "description": "Una sola entidad de lzs. Sin entidad de destino pasa a Home Assistant con el mismo nombre (1:1). En ese caso dejar vacíos filtro, selección y exclusión"
+        },
+        "ziel_entitaet": {
+          "name": "Entidad de destino",
+          "description": "Escribir en esta entidad de Home Assistant en lugar del mismo nombre. La unidad y el tipo deben coincidir"
+        },
+        "uebergang": {
+          "name": "Transición (solo contadores)",
+          "description": "pruefen: escribe solo si la lectura del origen enlaza de forma creíble con la del destino; fortlaufend: el mismo contador con otro nombre; neuer_zaehler: otro contador, el salto no cuenta como consumo"
+        },
+        "zeitraum": {
+          "name": "Periodo",
+          "description": "von_bis (desde/hasta), bis (todo hasta un momento), seit (desde un momento) o alles (todo) – solo horas completas y cerradas"
+        },
+        "von": {
+          "name": "Desde",
+          "description": "Inicio (para von_bis y seit)"
+        },
+        "bis": {
+          "name": "Hasta",
+          "description": "Fin (para von_bis y bis)"
+        },
+        "filter": {
+          "name": "Filtro",
+          "description": "regeln: lo que lzs guarda según sus reglas y perfiles (más la selección); alle: todo el registro de lzs; nur_auswahl: solo la selección"
+        },
+        "auswahl": {
+          "name": "Selección",
+          "description": "Entidades o patrones con * (p. ej. sensor.gas*), añadidos con regeln"
+        },
+        "ausschluss": {
+          "name": "Exclusión",
+          "description": "Entidades o patrones que nunca se exportan"
+        },
+        "modus": {
+          "name": "Modo de escritura",
+          "description": "fehlende: solo horas que faltan en las estadísticas de HA (las existentes se quedan); ueberschreiben: sustituye horas existentes, los valores antiguos se guardan antes"
+        },
+        "bei_abweichung": {
+          "name": "Si la suma no cuadra",
+          "description": "Contadores: si un hueco rellenado no enlaza con la siguiente fila existente – ueberspringen (solo avisar) o schreiben (allí queda un salto)"
+        },
+        "minmax": {
+          "name": "Mínimo/máximo",
+          "description": "Calcular mínimo y máximo a partir de los datos brutos mientras existan; si no, quedan vacíos"
+        },
+        "unveraendert": {
+          "name": "Horas sin valor nuevo",
+          "description": "Escribir también horas sin valor nuevo (lzs arrastra el último). Desactivado por defecto: lzs solo sabe si el sensor estuvo disponible en ese tiempo con entidades de error o marcas de caída; en los contadores, omitirlas no cambia el consumo"
+        },
+        "neu_anlegen": {
+          "name": "Crear estadísticas",
+          "description": "Escribir también entidades para las que Home Assistant aún no lleva estadísticas a largo plazo. Tipo según la state_class de la entidad; si Home Assistant no conoce la entidad, según el registro de lzs (última state_class y unidad conocidas)"
+        },
+        "art_unbekannt": {
+          "name": "Tipo de entidades desconocidas",
+          "description": "Para entidades que Home Assistant no conoce y cuya state_class tampoco conoce el registro de lzs: ueberspringen (omitir, por defecto), messwert (media horaria) o zaehler (estado y suma, como total_increasing). También decide contadores contradictorios (zaehler). Solo con filter nur_auswahl y entidades nombradas una a una, sin patrones – nunca se adivina nada"
+        }
+      }
+    },
+    "export_starten": {
+      "name": "Exportación: iniciar",
+      "description": "Escribe valores horarios de lzs en las estadísticas a largo plazo de HA (en segundo plano, entidad por entidad). Por defecto: solo las horas que faltan.",
+      "fields": {
+        "entry_id": {
+          "name": "Entrada",
+          "description": "Solo necesario si hay varias entradas cargadas."
+        },
+        "quelle_entitaet": {
+          "name": "Entidad de origen",
+          "description": "Una sola entidad de lzs. Sin entidad de destino pasa a Home Assistant con el mismo nombre (1:1). En ese caso dejar vacíos filtro, selección y exclusión"
+        },
+        "ziel_entitaet": {
+          "name": "Entidad de destino",
+          "description": "Escribir en esta entidad de Home Assistant en lugar del mismo nombre. La unidad y el tipo deben coincidir"
+        },
+        "uebergang": {
+          "name": "Transición (solo contadores)",
+          "description": "pruefen: escribe solo si la lectura del origen enlaza de forma creíble con la del destino; fortlaufend: el mismo contador con otro nombre; neuer_zaehler: otro contador, el salto no cuenta como consumo"
+        },
+        "zeitraum": {
+          "name": "Periodo",
+          "description": "von_bis (desde/hasta), bis (todo hasta un momento), seit (desde un momento) o alles (todo) – solo horas completas y cerradas"
+        },
+        "von": {
+          "name": "Desde",
+          "description": "Inicio (para von_bis y seit)"
+        },
+        "bis": {
+          "name": "Hasta",
+          "description": "Fin (para von_bis y bis)"
+        },
+        "filter": {
+          "name": "Filtro",
+          "description": "regeln: lo que lzs guarda según sus reglas y perfiles (más la selección); alle: todo el registro de lzs; nur_auswahl: solo la selección"
+        },
+        "auswahl": {
+          "name": "Selección",
+          "description": "Entidades o patrones con * (p. ej. sensor.gas*), añadidos con regeln"
+        },
+        "ausschluss": {
+          "name": "Exclusión",
+          "description": "Entidades o patrones que nunca se exportan"
+        },
+        "modus": {
+          "name": "Modo de escritura",
+          "description": "fehlende: solo horas que faltan en las estadísticas de HA (las existentes se quedan); ueberschreiben: sustituye horas existentes, los valores antiguos se guardan antes"
+        },
+        "bei_abweichung": {
+          "name": "Si la suma no cuadra",
+          "description": "Contadores: si un hueco rellenado no enlaza con la siguiente fila existente – ueberspringen (solo avisar) o schreiben (allí queda un salto)"
+        },
+        "minmax": {
+          "name": "Mínimo/máximo",
+          "description": "Calcular mínimo y máximo a partir de los datos brutos mientras existan; si no, quedan vacíos"
+        },
+        "unveraendert": {
+          "name": "Horas sin valor nuevo",
+          "description": "Escribir también horas sin valor nuevo (lzs arrastra el último). Desactivado por defecto: lzs solo sabe si el sensor estuvo disponible en ese tiempo con entidades de error o marcas de caída; en los contadores, omitirlas no cambia el consumo"
+        },
+        "neu_anlegen": {
+          "name": "Crear estadísticas",
+          "description": "Escribir también entidades para las que Home Assistant aún no lleva estadísticas a largo plazo. Tipo según la state_class de la entidad; si Home Assistant no conoce la entidad, según el registro de lzs (última state_class y unidad conocidas)"
+        },
+        "art_unbekannt": {
+          "name": "Tipo de entidades desconocidas",
+          "description": "Para entidades que Home Assistant no conoce y cuya state_class tampoco conoce el registro de lzs: ueberspringen (omitir, por defecto), messwert (media horaria) o zaehler (estado y suma, como total_increasing). También decide contadores contradictorios (zaehler). Solo con filter nur_auswahl y entidades nombradas una a una, sin patrones – nunca se adivina nada"
+        }
+      }
+    },
+    "export_abbrechen": {
+      "name": "Exportación: cancelar",
+      "description": "Detiene la exportación en curso; lo escrito se conserva.",
       "fields": {
         "entry_id": {
           "name": "Entrada",

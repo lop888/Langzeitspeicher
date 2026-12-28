@@ -289,7 +289,7 @@
         },
         "profil": {
           "name": "Profile",
-          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+          "description": "id, name, prio (whole number 1–99), art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer (whole seconds, 0–3600), ziele"
         }
       }
     },
@@ -359,6 +359,18 @@
           "name": "Entry",
           "description": "Only needed when several entries are loaded."
         },
+        "quelle_entitaet": {
+          "name": "Source entity",
+          "description": "A single entity from Home Assistant, e.g. sensor.strom1 – even one already deleted there. Without a target entity it goes into lzs under the same name (1:1). Leave out filter, selection and exclusion then"
+        },
+        "ziel_entitaet": {
+          "name": "Target entity",
+          "description": "Write into this lzs entity instead of the same name – only where it has no value of its own. Unit and type must match"
+        },
+        "uebergang": {
+          "name": "Transition (counters only)",
+          "description": "pruefen: writes only if the reading of the source plausibly connects to that of the target; fortlaufend: the same meter under a new name; neuer_zaehler: a different meter, the reading then jumps"
+        },
         "zeitraum": {
           "name": "Period",
           "description": "von_bis, bis (everything up to a time), seit (from a time until now) or alles (everything)"
@@ -409,6 +421,18 @@
           "name": "Entry",
           "description": "Only needed when several entries are loaded."
         },
+        "quelle_entitaet": {
+          "name": "Source entity",
+          "description": "A single entity from Home Assistant, e.g. sensor.strom1 – even one already deleted there. Without a target entity it goes into lzs under the same name (1:1). Leave out filter, selection and exclusion then"
+        },
+        "ziel_entitaet": {
+          "name": "Target entity",
+          "description": "Write into this lzs entity instead of the same name – only where it has no value of its own. Unit and type must match"
+        },
+        "uebergang": {
+          "name": "Transition (counters only)",
+          "description": "pruefen: writes only if the reading of the source plausibly connects to that of the target; fortlaufend: the same meter under a new name; neuer_zaehler: a different meter, the reading then jumps"
+        },
         "zeitraum": {
           "name": "Period",
           "description": "von_bis, bis (everything up to a time), seit (from a time until now) or alles (everything)"
@@ -454,6 +478,156 @@
     "import_abbrechen": {
       "name": "Import: cancel",
       "description": "Stops the running import; what was imported stays.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed when several entries are loaded."
+        }
+      }
+    },
+    "export_vorschau": {
+      "name": "Export: preview",
+      "description": "Plans an export of hourly values from lzs into the HA long-term statistics and counts what it would write – writes nothing.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed when several entries are loaded."
+        },
+        "quelle_entitaet": {
+          "name": "Source entity",
+          "description": "A single entity from lzs. Without a target entity it goes into Home Assistant under the same name (1:1). Leave out filter, selection and exclusion then"
+        },
+        "ziel_entitaet": {
+          "name": "Target entity",
+          "description": "Write into this Home Assistant entity instead of the same name. Unit and type must match"
+        },
+        "uebergang": {
+          "name": "Transition (counters only)",
+          "description": "pruefen: writes only if the reading of the source plausibly connects to that of the target; fortlaufend: the same meter under a new name; neuer_zaehler: a different meter, the jump does not count as consumption"
+        },
+        "zeitraum": {
+          "name": "Period",
+          "description": "von_bis (from/to), bis (everything up to a time), seit (from a time on) or alles (everything) – whole, completed hours only"
+        },
+        "von": {
+          "name": "From",
+          "description": "Start (for von_bis and seit)"
+        },
+        "bis": {
+          "name": "To",
+          "description": "End (for von_bis and bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: what lzs stores by its rules and profiles (plus the selection); alle: everything in the lzs register; nur_auswahl: the selection only"
+        },
+        "auswahl": {
+          "name": "Selection",
+          "description": "Entities or patterns with * (e.g. sensor.gas*), in addition when using regeln"
+        },
+        "ausschluss": {
+          "name": "Exclusion",
+          "description": "Entities or patterns that are never exported"
+        },
+        "modus": {
+          "name": "Write mode",
+          "description": "fehlende: only hours missing in the HA statistics (existing ones stay); ueberschreiben: replace existing hours, the old values are backed up first"
+        },
+        "bei_abweichung": {
+          "name": "On sum mismatch",
+          "description": "Counters: if a filled gap does not connect to the next existing row – ueberspringen (report only) or schreiben (a jump remains there)"
+        },
+        "minmax": {
+          "name": "Minimum/maximum",
+          "description": "Derive minimum, maximum and the exact hourly mean from the raw data while it still exists; otherwise minimum and maximum stay empty and the mean comes from lzs"
+        },
+        "unveraendert": {
+          "name": "Hours without a new value",
+          "description": "Also write hours in which no new value arrived (lzs carries the last one forward). Off by default: lzs only knows whether the sensor was available during that time with error entities or outage markers; for counters, leaving them out does not change the consumption"
+        },
+        "neu_anlegen": {
+          "name": "Create statistics",
+          "description": "Also write entities Home Assistant keeps no long-term statistics for yet. Type from the entity's state_class; if Home Assistant does not know the entity, from the lzs logbook (last known state_class and unit)"
+        },
+        "art_unbekannt": {
+          "name": "Type of unknown entities",
+          "description": "For entities Home Assistant does not know and whose state_class the lzs logbook does not know either: ueberspringen (skip, default), messwert (hourly mean) or zaehler (state and sum, like total_increasing). Also decides contradictory counters (zaehler). Only with filter nur_auswahl and entities named one by one, no patterns – nothing is ever guessed"
+        }
+      }
+    },
+    "export_starten": {
+      "name": "Export: start",
+      "description": "Writes hourly values from lzs into the HA long-term statistics (in the background, entity by entity). Default: missing hours only.",
+      "fields": {
+        "entry_id": {
+          "name": "Entry",
+          "description": "Only needed when several entries are loaded."
+        },
+        "quelle_entitaet": {
+          "name": "Source entity",
+          "description": "A single entity from lzs. Without a target entity it goes into Home Assistant under the same name (1:1). Leave out filter, selection and exclusion then"
+        },
+        "ziel_entitaet": {
+          "name": "Target entity",
+          "description": "Write into this Home Assistant entity instead of the same name. Unit and type must match"
+        },
+        "uebergang": {
+          "name": "Transition (counters only)",
+          "description": "pruefen: writes only if the reading of the source plausibly connects to that of the target; fortlaufend: the same meter under a new name; neuer_zaehler: a different meter, the jump does not count as consumption"
+        },
+        "zeitraum": {
+          "name": "Period",
+          "description": "von_bis (from/to), bis (everything up to a time), seit (from a time on) or alles (everything) – whole, completed hours only"
+        },
+        "von": {
+          "name": "From",
+          "description": "Start (for von_bis and seit)"
+        },
+        "bis": {
+          "name": "To",
+          "description": "End (for von_bis and bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: what lzs stores by its rules and profiles (plus the selection); alle: everything in the lzs register; nur_auswahl: the selection only"
+        },
+        "auswahl": {
+          "name": "Selection",
+          "description": "Entities or patterns with * (e.g. sensor.gas*), in addition when using regeln"
+        },
+        "ausschluss": {
+          "name": "Exclusion",
+          "description": "Entities or patterns that are never exported"
+        },
+        "modus": {
+          "name": "Write mode",
+          "description": "fehlende: only hours missing in the HA statistics (existing ones stay); ueberschreiben: replace existing hours, the old values are backed up first"
+        },
+        "bei_abweichung": {
+          "name": "On sum mismatch",
+          "description": "Counters: if a filled gap does not connect to the next existing row – ueberspringen (report only) or schreiben (a jump remains there)"
+        },
+        "minmax": {
+          "name": "Minimum/maximum",
+          "description": "Derive minimum, maximum and the exact hourly mean from the raw data while it still exists; otherwise minimum and maximum stay empty and the mean comes from lzs"
+        },
+        "unveraendert": {
+          "name": "Hours without a new value",
+          "description": "Also write hours in which no new value arrived (lzs carries the last one forward). Off by default: lzs only knows whether the sensor was available during that time with error entities or outage markers; for counters, leaving them out does not change the consumption"
+        },
+        "neu_anlegen": {
+          "name": "Create statistics",
+          "description": "Also write entities Home Assistant keeps no long-term statistics for yet. Type from the entity's state_class; if Home Assistant does not know the entity, from the lzs logbook (last known state_class and unit)"
+        },
+        "art_unbekannt": {
+          "name": "Type of unknown entities",
+          "description": "For entities Home Assistant does not know and whose state_class the lzs logbook does not know either: ueberspringen (skip, default), messwert (hourly mean) or zaehler (state and sum, like total_increasing). Also decides contradictory counters (zaehler). Only with filter nur_auswahl and entities named one by one, no patterns – nothing is ever guessed"
+        }
+      }
+    },
+    "export_abbrechen": {
+      "name": "Export: cancel",
+      "description": "Stops the running export; what has been written stays.",
       "fields": {
         "entry_id": {
           "name": "Entry",

@@ -154,6 +154,15 @@ class Wahrheit:
                 je_zeit[u].add(z)
         return {u for u, zs in je_zeit.items() if len(zs) > 1}
 
+    def stunden_mit_beidem(self, name: str) -> set:
+        """Stunden, in denen eine Zahl und ein Text kamen. Bekannte Grenze (README, 26.12.2026, Saat 72002): stufe_60 hält beide fest,
+        aber nicht, welcher zuletzt kam. Sind die Rohdaten gelöscht (zehn Tage ohne neuen Wert), gilt die Zahl als Anfangswert."""
+        je = defaultdict(set)
+        for u, z, tx in self.je.get(name, []):
+            if z is not None or tx is not None:
+                je[raster(u, "60")].add(z is None)
+        return {r for r, arten in je.items() if len(arten) > 1}
+
     def zeitmittel(self, stufe: str, bis_us: int) -> dict:
         """(eid, raster) -> (integral, dauer) für jedes Raster mit mindestens einem Eintrag, das bis bis_us endet.
         Mehrere Einträge zum selben Zeitpunkt: es gilt ein gültiger Wert, unter mehreren der größte (verlauf).
@@ -166,6 +175,7 @@ class Wahrheit:
                 continue
             eid = self.ids[name]
             gl = self.gleichstand_zahlen(name)
+            beides = self.stunden_mit_beidem(name)
             belegt = sorted({raster(u, stufe) for u, _ in v})
             zeiten = [u for u, _ in v]
             for r in belegt:
@@ -173,7 +183,8 @@ class Wahrheit:
                 if e > bis_us:
                     continue
                 i = max(0, bisect.bisect_right(zeiten, r) - 1)
-                if gl and v[i][0] < r and v[i][0] in gl and v[i][0] < alt:
+                # (ein Nachzügler lässt bis zu sieben Tage später noch einmal rechnen: Ab drei Tagen Abstand können die Rohdaten dann weg sein)
+                if v[i][0] < r and v[i][0] < alt and (v[i][0] in gl or v[i][0] < r - 3 * 86_400_000_000 and raster(v[i][0], "60") in beides):
                     self.unsicher.add((stufe, eid, r))
                 integral = dauer = 0.0
                 while i < len(v) and v[i][0] < e:
@@ -285,6 +296,7 @@ class Wahrheit:
                     out.append((max(a, von), None, None, st))
             return sorted(out, key=lambda x: (x[0], x[3], repr(x[1]), repr(x[2])))
         art = self.arten.get(name, "letzter")
+        misch = name.endswith("_misch")
         zm = self.zeitmittel(stufe, zm_bis) if art == "mittel" else {}
         eid = self.ids[name]
         arch = self.arch.get(eid, [])
@@ -340,7 +352,8 @@ class Wahrheit:
                     out.append((r, {None}, {None}, "ausfall"))
                 else:
                     z0, t0_ = self.archiv_stand(eid, r)
-                    out.append((r, {z0}, {t0_}, "keine_daten" if z0 is None and t0_ is None else "unveraendert"))
+                    auch = {None} if misch else set()      # bekannte Grenze, siehe unten
+                    out.append((r, {z0} | auch, {t0_} | auch, "keine_daten" if z0 is None and t0_ is None else "unveraendert"))
                 r = e
                 continue
             i0, i1 = bisect.bisect_left(zeiten, r), bisect.bisect_left(zeiten, e)
@@ -363,6 +376,13 @@ class Wahrheit:
                         wset.add(az)
                     if not lt:
                         tset.add(at)
+                if misch and (lz or lt):
+                    # Bekannte Grenze (README): Bei Entitäten, die Zahlen und Texte mischen, steht der letzte Eintrag immer
+                    # da; ob daneben auch der ältere Eintrag der anderen Art steht, hängt vom Beginn der Abfrage ab.
+                    (tset if lz and (not lt or lz[-1][0] > lt[-1][0]) else wset).add(None)
+                elif misch:
+                    wset.add(None)
+                    tset.add(None)
                 if wset == {None} and tset == {None}:
                     out.append((r, {None}, {None}, "keine_daten"))
                 else:
@@ -381,6 +401,10 @@ class Wahrheit:
         tset = {tx for u, tx in texte if u == texte[-1][0]} if texte else {None}
         if not zahlen:
             wset = {None}
+            if texte and art == "mittel" and name.endswith("_misch"):
+                # zu Beginn des Rasters galt noch eine Zahl, der Text beendet sie: Mittel über diesen Teil
+                wset |= {zm[(eid, r)][0] / zm[(eid, r)][1]} if (eid, r) in zm else set()
+                wset |= {"?"} if e > zm_bis or r < self.zm_alt.get(stufe, 0) or (stufe, eid, r) in self.unsicher else set()
         elif art == "letzter":
             wset = {z for u, z in zahlen if u == zahlen[-1][0]}
         else:
@@ -394,7 +418,10 @@ class Wahrheit:
 
 
 async def pruefpunkt(lauf, jetzt: datetime) -> None:
-    w = Wahrheit(lauf)
+    # sql_ueberall.py prüft dieselben Daten viele Hundert Mal: Wahrheit nur einmal bilden, und wenn nur eine lesende Funktion verändert ist, auch
+    # nur die Abfragen prüfen
+    w = getattr(lauf, "wahrheit_fest", None) or Wahrheit(lauf)
+    nur_abfragen = getattr(lauf, "nur_abfragen", False)
     con = lauf.con
     j_us = us(jetzt)
     name_von = {v: k for k, v in lauf.ids.items()}
@@ -406,7 +433,7 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
         return lauf.a.lang and r < us(jetzt - timedelta(days=grenzen[stufe]))
 
     # ---------------------------------------------------------------- P1 Stufen
-    for stufe in ("15", "60", "tag"):
+    for stufe in () if nur_abfragen else ("15", "60", "tag"):
         soll = w.stufe(stufe)
         ist = {(r["entitaet_id"], us(r["zeit"])): r for r in await con.fetch(
             f"SELECT zeit, entitaet_id, summe, anzahl, letzter, letzter_text FROM stufe_{stufe}")}
@@ -432,7 +459,7 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
     # ---------------------------------------------------------------- P2 zeitgewichtete Mittel
     marken = {r["name"]: r["wert"] for r in await con.fetch("SELECT name, wert::timestamptz AS wert FROM einstellung WHERE name IN ('zm_15','zm_60','zm_tag')")}
     for stufe in ("15", "60", "tag"):
-        if f"zm_{stufe}" not in marken:
+        if f"zm_{stufe}" not in marken or nur_abfragen:
             continue
         soll = w.zeitmittel(stufe, us(marken[f"zm_{stufe}"]))
         ist = {(r["entitaet_id"], us(r["zeit"])): (r["integral"], r["dauer"]) for r in await con.fetch(
@@ -454,7 +481,7 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
             elif not nah(i[1], sd, ab=2e-3) or not nah(i[0] / i[1], si / sd, rel=1e-7, ab=1e-6):
                 lauf.befund("zm_falsch", f"{wo}: Mittel {i[0] / i[1]:.9g} über {i[1]:.3f} s, Soll {si / sd:.9g} über {sd:.3f} s", stufe=stufe)
         for k in ist.keys() - soll.keys():
-            if k[1] < us(marken[f"zm_{stufe}"]) and not spaet(stufe, k[1]) and k[1] >= w.zm_alt.get(stufe, 0):
+            if k[1] < us(marken[f"zm_{stufe}"]) and not spaet(stufe, k[1]) and k[1] >= w.zm_alt.get(stufe, 0) and (stufe, *k) not in w.unsicher:
                 lauf.befund("zm_zuviel", f"zeitmittel_{stufe} {name_von.get(k[0], k[0])} {zeit(k[1]).isoformat()}: {ist[k]} ohne Soll", stufe=stufe)
 
     # ---------------------------------------------------------------- P3 werte(): Zufallsabfragen
@@ -519,8 +546,13 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
                 lauf.befund("werte_raster", f"{wo}: {len(ist)} Raster, Soll {len(soll)}; Ist beginnt {zeit(ist[0][0]).isoformat() if ist else '-'}, Soll {zeit(soll[0][0]).isoformat() if soll else '-'}", stufe=stufe)
             else:
                 alt15 = False
+                eigene = w.je.get(name) or []
+                erster = eigene[0][0] if eigene else None
+                if eigene and name.endswith("_misch") and von < w.start_neu:       # je Art: erste Zahl und erster Text
+                    erste = [next((x[0] for x in eigene if x[k] is not None), None) for k in (1, 2)]
+                    erster = None if None in erste else max(erste)
                 for (u, wv, tx, st), (_u, wset, tset, sst) in zip(ist, soll):
-                    if stufe == "15" and (u < w.start_neu or not w.je.get(name) or u <= w.je[name][0][0]):
+                    if stufe == "15" and (u < w.start_neu or erster is None or u <= erster):
                         # 15-Minuten-Stufe vor dem Start: der Server kennt dort keine Altdaten (eigener Befund, einmal je Abfrage)
                         # (ausdrücklich verlangte 15-Minuten-Stufe vor dem Start: bekannte Grenze, wird gezählt)
                         if not alt15 and (st != sst or tx not in tset or not any(nah(wv, x, rel=1e-7) for x in wset if x != "?")):
@@ -571,12 +603,14 @@ async def pruefpunkt(lauf, jetzt: datetime) -> None:
                 except Exception as e:  # noqa: BLE001
                     lauf.befund("werte_abbruch", f"{wo} (früherer Beginn): {e}", stufe=stufe)
                     continue
+                if name.endswith("_misch"):      # siehe oben: Fortgeschriebenes darf sich hier unterscheiden
+                    frueher, ist = ([(x[0], None, None, x[3]) if x[3] == "unveraendert" else x for x in l_] for l_ in (frueher, ist))
                 if not gleich(frueher, ist):
                     ab = next(((a, b) for a, b in zip(frueher, ist) if not gleich([a], [b])), (None, None))
                     lauf.befund("werte_beginn", f"{wo}: mit Beginn {zeit(von2).isoformat()} anders – {ab[0]} statt {ab[1]}", stufe=stufe)
 
     # ---------------------------------------------------------------- P5 Ausfall-Liste
-    for _ in range(3):
+    for _ in range(max(3, lauf.a.abfragen // 10)):
         von = zufallszeit(t0, j_us)
         bis = von + int(rng.random() * 60 * TAG) + 1
         ist = sorted((r["entity_id"], us(r["beginn"]), us(r["ende"]) if r["ende"] else None, r["zustand"], r["meldungen"])

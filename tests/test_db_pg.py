@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 import asyncpg
 import pytest
@@ -354,6 +355,13 @@ async def test_viele_zeilen_eine_lieferung(db) -> None:
 
 def _ssl_setzen(an: bool) -> None:
     _psql(f"ALTER SYSTEM SET ssl = {'on' if an else 'off'}; SELECT pg_reload_conf();")
+    # Neue Verbindungen sehen den Wert erst, wenn der Hauptprozess die Einstellungen gelesen hat (unter Last nicht sofort)
+    for _ in range(100):
+        r = subprocess.run(["psql", "-h", HOST, "-p", str(PORT), "-U", "postgres", "-d", "postgres", "-X", "-q", "-A", "-t",
+                            "-c", "SHOW ssl"], capture_output=True, text=True, check=True)
+        if r.stdout.strip() == ("on" if an else "off"):
+            return
+        time.sleep(0.05)
 
 
 def _ssl_auto_conf() -> str | None:
@@ -574,6 +582,7 @@ async def test_fehlende_datensaetze_einzeln(db) -> None:
     await db.liefern(lief)
     assert await db.fehlende_datensaetze(lief) == []          # Lieferprotokoll
     _psql(f"DELETE FROM {SCHEMA}.lieferung;")                  # wie nach 30 Tagen
+    db._bestaetigt = None                                      # 0.1.65: nach so langer Zeit fragt lzs nicht mehr danach
     assert await db.fehlende_datensaetze(lief) == []          # Abgleich der Datensätze
     # gleiche erste Zeile, Rest fehlt
     teil = Lieferung([(_t(0), a, 1.0, None, None), (_t(5), a, 3.0, None, None), (_t(6), a, None, "x", None)])
@@ -588,6 +597,7 @@ async def test_fehlende_datensaetze_einzeln(db) -> None:
     attr = await db.attribute_registrieren([(b"h1", '{"x": 1}'), (b"h2", '{"x": 2}')])
     await db.liefern(Lieferung([(_t(8), a, 4.0, None, attr[b"h1"])]))
     _psql(f"DELETE FROM {SCHEMA}.lieferung;")
+    db._bestaetigt = None
     assert await db.fehlende_datensaetze(Lieferung([(_t(8), a, 4.0, None, attr[b"h1"])])) == []
     mit_anderem = Lieferung([(_t(8), a, 4.0, None, attr[b"h2"])])
     assert await db.fehlende_datensaetze(mit_anderem) == mit_anderem.datensaetze

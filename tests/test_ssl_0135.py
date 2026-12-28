@@ -110,8 +110,9 @@ async def test_diagnose_unterscheidet_verschluesselt_und_geprueft(hass: HomeAssi
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["ssl_modus"] == SSL_BEVORZUGT and diag["ssl_ca_gesetzt"] is False
     assert (diag["verschluesselt"], diag["zertifikat_geprueft"], diag["servername_geprueft"]) == (True, False, False)
-    hass.config_entries.async_update_entry(entry, data={**entry.data, "ssl": SSL_PRUEFEN_VOLL,
-                                                        "ssl_ca": "/config/ca.pem"})
+    neu = {**entry.data, "ssl": SSL_PRUEFEN_VOLL, "ssl_ca": "/config/ca.pem"}
+    entry.runtime_data.daten_stand = neu             # sonst lädt sich der Eintrag mit der neuen Verbindung neu (0.1.62)
+    hass.config_entries.async_update_entry(entry, data=neu)
     db.zertifikat_geprueft = True
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["ssl_ca_gesetzt"] is True

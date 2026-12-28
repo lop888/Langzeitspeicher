@@ -72,6 +72,26 @@ class Zone:
         return self.bis <= self.von
 
 
+def zeitangaben_pruefen(modus: str, von: datetime | None, bis: datetime | None) -> None:
+    """Passen "von" und "bis" zum gewählten Zeitraum?
+
+    0.1.62: Auch eine Angabe zu viel wird abgelehnt. In der Oberfläche ist "alles" schon angehakt: Wer dort nur „Von“
+    ausfüllte, dessen Datum galt nicht, und ohne jeden Hinweis lief der ganze Bestand.
+    """
+    if modus not in MODI:
+        raise ValueError(f"Unbekannter Zeitraum-Modus {modus!r}, erlaubt: {', '.join(MODI)}")
+    mit_von, mit_bis = modus in (MODUS_VON_BIS, MODUS_SEIT), modus in (MODUS_VON_BIS, MODUS_BIS)
+    if mit_von and von is None:
+        raise ValueError(f"Modus {modus} braucht 'von'")
+    if mit_bis and bis is None:
+        raise ValueError(f"Modus {modus} braucht 'bis'")
+    zu_viel = [name for name, wert, gilt in (("'von'", von, mit_von), ("'bis'", bis, mit_bis)) if wert is not None and not gilt]
+    if zu_viel:
+        passt = MODUS_BIS if von is None else MODUS_SEIT if bis is None else MODUS_VON_BIS
+        raise ValueError(f"zeitraum {modus} beachtet {' und '.join(zu_viel)} nicht – dafür zeitraum {passt} wählen (oder die "
+                         "Angabe weglassen)")
+
+
 def zeitraum(modus: str, von: datetime | None, bis: datetime | None, jetzt: datetime,
              aeltester: datetime | None) -> tuple[datetime, datetime]:
     """Gewünschter Zeitraum [von, bis), nie in der Zukunft.
@@ -79,12 +99,7 @@ def zeitraum(modus: str, von: datetime | None, bis: datetime | None, jetzt: date
     von_bis: beide Angaben; bis: alles bis "bis"; seit: von "von" bis jetzt; alles: alles.
     "aeltester" = ältester Zeitpunkt, den der Recorder kennt (Zustände oder Statistik).
     """
-    if modus not in MODI:
-        raise ValueError(f"Unbekannter Zeitraum-Modus {modus!r}, erlaubt: {', '.join(MODI)}")
-    if modus in (MODUS_VON_BIS, MODUS_SEIT) and von is None:
-        raise ValueError(f"Modus {modus} braucht 'von'")
-    if modus in (MODUS_VON_BIS, MODUS_BIS) and bis is None:
-        raise ValueError(f"Modus {modus} braucht 'bis'")
+    zeitangaben_pruefen(modus, von, bis)
     start = von if modus in (MODUS_VON_BIS, MODUS_SEIT) else (aeltester or jetzt)
     ende = bis if modus in (MODUS_VON_BIS, MODUS_BIS) else jetzt
     ende = min(ende, jetzt)
@@ -241,9 +256,9 @@ def verarbeiten(punkte: list[Punkt], strom: Strom, *, ungueltig: frozenset[str],
       "nur_attribute_ignorieren"), außer der Attributsatz wird gespeichert und ist neu
     - ungültige Zustände nach Lücken-Modus: verwerfen / null (jedes Mal) / uebergang (nur der
       erste nach einem gültigen)
-    - sperren: Startsperren [Beginn, Ende) der HA-Läufe. Ungültiges darin zählt nicht (kein
+    - sperren: Neustarts von HA [Herunterfahren, Ende der Startsperre). Ungültiges darin zählt nicht (kein
       Ausfall bei jedem Neustart); ist der Sensor am Ende der Sperre noch ungültig, gilt das wie
-      ein Ausfall zu diesem Zeitpunkt (wie Schreiber._startsperre_ende)
+      ein Ausfall zu diesem Zeitpunkt (wie Schreiber._startsperre_ende) – auch, wenn darin ein Zeitfenster endete
     - attribute(zeit, attrs) -> (json, hash) oder None: nur für Entitäten mit Attributauswahl
     - fehler(zeit) -> (erlaubt, mindestdauer_s) oder None (Fehler-Entitäten aus): Codes wie
       die Fehler-Entität (nur Wechsel, 0 = wieder gültig), Ausfälle kürzer als die
@@ -269,21 +284,38 @@ def verarbeiten(punkte: list[Punkt], strom: Strom, *, ungueltig: frozenset[str],
         """Was im Betrieb zwischen zwei Events geschieht: Ende einer Startsperre, Ende eines Fensters."""
         while enden and enden[0] <= grenze:
             e = enden.pop(0)
-            if not strom.sperre_offen:
+            fensterende(e)
+            offen, strom.sperre_offen = strom.sperre_offen or strom.werte_gesperrt_ab is not None, False
+            if strom.zustand not in ungueltig:
                 continue
-            strom.sperre_offen = False
-            if strom.zustand in ungueltig and werte_erlaubt(e):
-                if fehler is not None:
-                    _fehler_schritt(Punkt(e, strom.zustand), strom, True, fehler, fehler_code, aus)
+            if not werte_erlaubt(e):
+                if strom.werte_gesperrt_ab is None:     # während des Neustarts begann ein Fenster
+                    strom.werte_gesperrt_ab, strom.werte_gesucht_bis = e, None
+                continue
+            strom.werte_gesperrt_ab = strom.werte_gesucht_bis = None
+            if fehler is not None and (offen or strom.fehler_unterdrueckt_ab is not None):
+                if fehler(e)[0] is not False:
+                    strom.fehler_unterdrueckt_ab = strom.fehler_gesucht_bis = None
+                _fehler_schritt(Punkt(e, strom.zustand), strom, True, fehler, fehler_code, aus)
+            if offen:
                 ungueltig_schreiben(e)
+        fensterende(grenze)
+
+    def fensterende(grenze: datetime) -> None:
+        # 0.1.64: Ungültiges zählt während eines Neustarts auch dann nicht, wenn darin das Fenster endet. Vorher trug der
+        # Import dort einen Ausfall ein, den es nur wegen des Neustarts gab
+        def frei(z: datetime) -> bool:
+            return strom.zustand not in ungueltig or not in_sperre(z)
+
         if strom.werte_gesperrt_ab is not None:
-            m, strom.werte_gesucht_bis = _erste_minute(strom.werte_gesperrt_ab, grenze, werte_erlaubt,
+            m, strom.werte_gesucht_bis = _erste_minute(strom.werte_gesperrt_ab, grenze, lambda z: werte_erlaubt(z) and frei(z),
                                                        strom.werte_gesucht_bis)
             if m is not None:
                 strom.werte_gesperrt_ab = strom.werte_gesucht_bis = None
                 if strom.zustand is not None and strom.zustand in ungueltig:
                     if fehler is not None:
                         _fehler_schritt(Punkt(m, strom.zustand), strom, True, fehler, fehler_code, aus)
+                    ungueltig_schreiben(m)
                 elif strom.zustand is not None:
                     strom.gueltig = True
                     num, text = wert_aufteilen(strom.zustand)
@@ -294,7 +326,7 @@ def verarbeiten(punkte: list[Punkt], strom: Strom, *, ungueltig: frozenset[str],
         elif fehler is not None:
             m, strom.fehler_gesucht_bis = _erste_minute(
                 strom.fehler_unterdrueckt_ab, grenze,
-                lambda z: fehler(z)[0] is not False and werte_erlaubt(z), strom.fehler_gesucht_bis)
+                lambda z: fehler(z)[0] is not False and werte_erlaubt(z) and frei(z), strom.fehler_gesucht_bis)
             if m is not None:
                 strom.fehler_unterdrueckt_ab = strom.fehler_gesucht_bis = None
                 if strom.zustand in ungueltig:
@@ -369,9 +401,15 @@ def _fehler_schritt(p: Punkt, strom: Strom, ist_ungueltig: bool, fehler: Callabl
         if strom.fehler_code not in (None, 0):
             _code_setzen(strom, 0, p.zeit, aus)
         return
+    if w is not None and (p.zeit - w[1]).total_seconds() >= w[2]:
+        # 0.1.64: Mindestdauer schon vorbei, der Betrieb hat ihn da geschrieben. Vorher bekam der ganze Ausfall den Code
+        # des letzten Zustands: „nicht verfügbar“ statt erst „unbekannt“ und dann „nicht verfügbar“
+        _code_setzen(strom, w[0], w[1], aus)
+        w = strom.fehler_wartet = None
     if erlaubt is False:
-        # gesperrt: kein Ausfall; ist er zum Fensterende noch da, wird er dann erfasst
-        if strom.fehler_code in (None, 0) and strom.fehler_unterdrueckt_ab is None:
+        # gesperrt: kein Ausfall; ist er zum Fensterende noch da, wird er dann erfasst. 0.1.65, wie der Betrieb: auch, wenn einer
+        # läuft und hier nur von „unbekannt“ zu „nicht verfügbar“ wechselt
+        if strom.fehler_code != code and strom.fehler_unterdrueckt_ab is None:
             strom.fehler_unterdrueckt_ab = p.zeit
         return
     if mindestdauer and strom.fehler_code in (None, 0):

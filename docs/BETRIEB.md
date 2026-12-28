@@ -84,37 +84,58 @@ Ist die DB länger weg, legt die Integration die Werte auf der HA-Platte ab (sie
 ## Fehlerverhalten
 
 - **DB nicht erreichbar**: Daten bleiben im Puffer, Wiederholung mit wachsender
-  Wartezeit (5 s bis 1 min, vor 0.1.61 bis 5 min; bei anderen Fehlern bis 5 min). Nach einer
-  Minute wandert der Puffer auf die HA-Platte. Ist auch dort kein Platz mehr, gehen zuerst
-  Momentanwerte, Zähler und Ausfall-Markierungen zuletzt. Nach dem Ausfall steht im Log, für
-  welche Zeit Werte fehlen.
-- **HA-Platte voll oder nur noch lesbar** (ab 0.1.61): Geliefert wird weiter. Lässt sich die
-  Datei eines schon gelieferten Pakets nicht löschen, versucht es die Integration jede Minute
-  erneut; startet HA vorher neu, erkennt der Server das Paket an seiner ID.
+  Wartezeit (5 s bis 1 min, vor 0.1.61 bis 5 min; bei anderen Fehlern bis 5 min). Nach einer Minute wandert
+  der Puffer auf die HA-Platte. Ist auch dort kein Platz mehr, gehen zuerst Momentanwerte, Zähler
+  und Ausfall-Markierungen zuletzt. Nach dem Ausfall steht im Log, für welche Zeit Werte fehlen.
+- **HA-Platte voll oder nur noch lesbar** (ab 0.1.61): Geliefert wird weiter. Lässt sich die Datei eines
+  schon gelieferten Pakets nicht löschen, versucht es die Integration jede Minute erneut; startet HA vorher
+  neu, erkennt der db-server das Paket an seiner ID. Vorher ging dasselbe Paket immer wieder raus, und neue
+  Werte kamen nicht mehr an. Was die Integration in `.storage` sichert (Quarantäne, beim Beenden den Rest), prüft sie ab
+  0.1.63 wirklich: Home Assistant meldet einen Schreibfehler dort nicht zurück. Geht es nicht, bleibt die Datei des betroffenen
+  Pakets liegen, und es wird mit wachsendem Abstand (1 bis 15 min) wiederholt. Geht beim Beenden etwas verloren, steht es im Log.
+- **HA angehalten oder Uhr verstellt** (ab 0.1.63): Steht der Rechner über fünf Minuten still (Sicherung einer VM, Ruhezustand)
+  oder springt die Uhr vor, erscheint diese Zeit als Lücke. Wird die Uhr zurückgestellt, laufen alle Wartezeiten von da an weiter.
 - **DB antwortet nicht mehr** (die Verbindung steht, aber es kommt nichts zurück): Jeder
   Aufruf am db-server endet spätestens nach 300 s (ab 0.1.48) und zählt dann wie ein Ausfall –
-  Wartezeit, Versiegeln auf die Platte, neuer Versuch.
+  Wartezeit, Versiegeln auf die Platte, neuer Versuch. Bis dahin stehen neue Werte nur im Arbeitsspeicher:
+  Stürzt HA genau in diesen Minuten ab, fehlen sie. Beim gewöhnlichen Beenden werden sie gesichert.
 - **Start ohne db-server**: Die Integration startet trotzdem, puffert und liefert nach. In dieser
   Zeit schreibt sie keine Fehler-Entitäten (sie weiß noch nicht, ob der Server sie behält). Ist ein
   Sensor noch ungültig, wenn der db-server wieder da ist, wird sein laufender Ausfall nachgetragen
-  (ab 0.1.48); Ausfälle, die in dieser Zeit begannen und endeten, fehlen.
+  (ab 0.1.48, war er zwischendurch gesperrt, frühestens ab dem Ende der Sperre); Ausfälle, die in dieser
+  Zeit begannen und endeten, fehlen.
+- **Eine Entität, die der db-server nicht annimmt** (ab 0.1.57): Scheitert schon das Registrieren einer
+  Entität an ihren Daten (nicht an der Verbindung), werden nur ihre Werte zurückgestellt – alle anderen
+  laufen weiter. Vorher hielt eine einzige solche Entität die ganze Lieferung an („Register nicht
+  erreichbar“, endlos wiederholt). Der Sensor „Schreibfehler“ nennt sie im Attribut `nicht_registrierbar`,
+  die Zahl der wartenden Zeilen steht in `zurueckgestellt`, die Meldung des db-servers im Log. Alle
+  10 Minuten wird es erneut versucht; gelingt es, werden die zurückgestellten Werte geliefert. Sie
+  bleiben im Speicher (höchstens 100.000 Zeilen, Momentanwerte gehen zuerst) und in der Sicherung beim
+  Beenden; was älter als 8 Tage wird, wird verworfen und gemeldet. Einen Attributsatz, den der db-server
+  nicht annimmt, lässt die Integration weg und liefert den Wert ohne Attribute.
+  Einheit, `state_class` und `device_class` übernimmt sie nur noch als Text: Zahlen werden zu Text,
+  Null-Zeichen und halbe Unicode-Zeichen entfernt bzw. durch „?“ ersetzt, Listen gelten als nicht angegeben.
 - **Datenfehler** (die DB lehnt den Inhalt ab): nach drei Versuchen kommt die
   Lieferung in die Quarantäne (übersteht Neustarts), alles Weitere läuft normal.
   Danach wird sie halbiert, bis nur die fehlerhaften Datensätze übrig sind; alles
-  andere geht sofort in die DB (höchstens 32 Aufrufe; lehnt die DB alles ab, bleibt
-  die Lieferung ganz). Der Dienst halbiert genauso und meldet
-  `zeilen_mit_datenfehler`.
-  Nachliefern mit dem Dienst `lzs.quarantaene_wiederholen` (nur für Administratoren). Nichts
+  andere geht sofort in die DB (lehnt sie auch nach 32 Aufrufen alles ab, bleibt die
+  Lieferung ganz; geht etwas durch, folgen bis zu 400 weitere, ab 0.1.65). Was dann noch
+  zusammen liegen bleibt, zeigt `werte()` als Lücke. Fällt HA oder der db-server mittendrin
+  aus, geht es danach von selbst weiter, ohne etwas doppelt zu schreiben (ab 0.1.65). Der
+  Dienst halbiert genauso und meldet `zeilen_mit_datenfehler`.
+  Nachliefern mit dem Dienst `lzs.quarantaene_wiederholen` (ab 0.1.13 nur für Administratoren). Nichts
   wird automatisch gelöscht.
+- **Einheit geändert** (z. B. W → kW): wird einmal je HA-Start gemeldet (Log, Sensor „Schreibfehler“, Attribut
+  `einheit_abweichend`, ab 0.1.67 höchstens 50 Namen, die Anzahl steht in `einheit_abweichend_anzahl`), die Werte werden unverändert gespeichert. Eine andere Schreibweise derselben Einheit (Mbps und
+  Mbit/s, VAr und var, m3 und m³) gilt ab 0.1.62 nicht als Änderung.
 - **Zu alte Daten** (älter als 8 Tage, z. B. nach langer Abschaltung): werden nicht
-  automatisch gesendet, sondern landen ebenfalls in der Quarantäne. Ihre Zeit zeigt
-  `werte()` als Lücke (ab 0.1.61). Der Dienst sendet
+  automatisch gesendet, sondern landen ebenfalls in der Quarantäne. Der Dienst sendet
   sie nur mit `auch_alte: true`, und auch dann **nur ab der Rohdatengrenze**
   (Mitternacht UTC vor 10 Tagen). Für diese Tage sind die Rohdaten sicher noch
   vollständig. Ältere Lieferungen bleiben gesperrt in der Quarantäne (Ergebnis
   `gesperrt`, Grund im Log). Sonst würde ein Nachrechnen der Stufen aus den dann
   unvollständigen Rohdaten die Werte aller anderen Entitäten des Tages löschen
-  (Audit Runde 5, Befund 1, auf dem Server nachgewiesen). Ein sicherer Weg für solche
+  (auf dem Server nachgewiesen). Ein sicherer Weg für solche
   Daten (z. B. ins Archiv) ist noch offen.
 
   Nach dem Nachliefern meldet sich der Aufräum-Job, wenn die Stufen den Zeitraum noch
@@ -126,6 +147,11 @@ Ist die DB länger weg, legt die Integration die Werte auf der HA-Platte ab (sie
   gesichert und beim nächsten Start nachgeliefert (Attribut `wiederhergestellt`).
   Die gesicherten Daten bleiben gespeichert, bis jede Lieferung bestätigt ist – auch
   ein Absturz direkt nach dem Start verliert nichts.
+- **Eintrag löschen** (ab 0.1.67): Wartet nichts mehr, verschwinden alle Dateien des Eintrags aus `.storage`.
+  Warten noch Werte, weil der db-server gerade weg ist, bleiben sie liegen, und Home Assistant zeigt eine
+  Benachrichtigung mit der Anzahl. Ein neuer Eintrag mit derselben Datenbank (Host, Port, Name, Schema)
+  übernimmt sie und liefert sie nach, jede Lieferung unter ihrer alten Nummer. Vorher blieben die Dateien
+  immer liegen, und die Werte kamen nie an.
 - **Nachliefern an der Rohdatengrenze** (ab 0.1.15): `quarantaene_wiederholen` teilt jede
   Lieferung je Datensatz. Nur was vor der Grenze liegt, bleibt gesperrt (als eigener
   Eintrag); jüngere Datensätze derselben Lieferung werden nachgeliefert.
@@ -140,12 +166,6 @@ Ist die DB länger weg, legt die Integration die Werte auf der HA-Platte ab (sie
   geliefert (Ergebnis `davon_teilweise`).
 - **Startbestand**: Nach dem HA-Start werden Werte nachgetragen, die sich während
   der Pause geändert haben.
-
-**Eine Entität, die der Server nicht annimmt** (ab 0.1.57): Scheitert schon das Registrieren einer Entität an ihren
-Daten, werden nur ihre Werte zurückgestellt. Der Sensor „Schreibfehler“ nennt sie im Attribut `nicht_registrierbar`,
-die Zahl der wartenden Zeilen steht in `zurueckgestellt`. Alle 10 Minuten wird es erneut versucht. Die Werte bleiben
-im Speicher (höchstens 100.000 Zeilen, Momentanwerte gehen zuerst) und in der Sicherung beim Beenden; was älter als
-8 Tage wird, wird verworfen und gemeldet.
 
 ## Warteschlange auf der Platte und Offline-Start (ab 0.1.31 / 0.1.33)
 
@@ -203,6 +223,60 @@ Der **Import aus dem HA-Recorder** (ab 0.1.45 / SQL 016) hält sich an dieselbe 
 `start_neu()` gehen über `archiv_importieren()` ins Archiv (Vorhandenes bleibt unverändert, die
 Tageswerte rechnet der Job `lzs_archiv_tag` nach und komprimiert danach das Archiv, ab 0.1.55b), die letzten 7 Tage als Rohdaten über das normale
 Lieferprotokoll, der Bereich dazwischen bleibt gesperrt. Bedienung: siehe README.
+
+## Falsche Uhr am db-server (ab 0.1.65)
+
+Geht sie nach, etwa nach einem Stromausfall mit leerer Batterie, kommt trotzdem jeder Wert
+richtig an. Waren es mehr als 30 Tage, zeigt `werte()` diese Zeit später aber als Lücke. Ging sie um Tage vor, sind die nächsten
+Läufe der Jobs erst für das falsche Datum geplant: Bis dahin wird nichts mehr verdichtet und nichts aufgeräumt.
+
+Gehen die Uhren des db-servers und von Home Assistant um mehr als fünf Minuten auseinander, steht das im Log und als
+`uhr_abweichung_s` am Sensor „DB-Jobs mit Fehler“. Stehen Jobs still, zeigt er „steht bis …“. Sobald die Uhr wieder stimmt,
+`861_uhr_absichern.sql` ausführen: Es weckt die Jobs, und die Mittelwerte rechnen sich aus den Rohdaten neu. Einmal vorher
+eingespielt, verhindert es auch die falsche Lücke und dass in so einer Nacht Rohdaten zu früh gelöscht werden.
+
+## TimescaleDB oder PostgreSQL aktualisieren
+
+Home Assistant kann dabei weiterlaufen: lzs puffert und liefert nach. Geprüft am 25.12.2026 mit laufendem HA: TimescaleDB 2.32.1 → 2.32.3
+und PostgreSQL 17.12 → 18.7 (`pg_upgrade`), kein Wert fehlt, und alle Abfragen liefern dasselbe wie vorher.
+
+1. Sichern (`pg_dump`), dann die Pakete aktualisieren.
+2. **Gleich danach**, je Datenbank mit TimescaleDB, als erster Befehl einer neuen Sitzung (`-X`):
+   `sudo -u postgres psql -X -P pager=off -d homeassistant -c "ALTER EXTENSION timescaledb UPDATE"`.
+   Die Pakete von Timescale lassen die alten Fassungen liegen, bis dahin läuft alles mit der bisherigen weiter. Ein anderes Paket
+   kann sie mitnehmen: Dann scheitert ohne diesen Schritt jede neue Verbindung („could not access file … timescaledb-2.32.1“), auch
+   die von Grafana und der Sicherung. lzs hält so lange alles auf der HA-Platte fest.
+3. PostgreSQL neu starten.
+
+Für den Sprung auf eine neue Hauptversion von PostgreSQL brauchen beide dieselbe Fassung von TimescaleDB, und
+`shared_preload_libraries = 'timescaledb'` muss schon vor `pg_upgrade` in der neuen Konfiguration stehen. Danach
+`vacuumdb --all --analyze-in-stages`.
+
+## Datenbank aus einer Sicherung zurückspielen
+
+Ab 0.1.65 kann Home Assistant dabei weiterlaufen. lzs wartet, bis alles eingespielt ist, erkennt die ältere Datenbank, lädt die
+Entitäten neu und liefert nach, was seit dem Ausfall anfiel. Was zwischen der Sicherung und dem Ausfall ankam, ist verloren und
+bleibt als Lücke sichtbar. **Bis 0.1.64 die Integration vorher deaktivieren** und erst danach wieder aktivieren: Entitäten, die
+jünger sind als die Sicherung, landeten sonst unter dem Namen anderer.
+
+Beispiel für die Datenbank `lzs`. Die bisherige bleibt als `lzs_alt` liegen; ist sie schon weg, genügt `CREATE DATABASE lzs`:
+
+```
+sudo -u postgres psql -X -P pager=off -d postgres -c "ALTER DATABASE lzs ALLOW_CONNECTIONS false" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'lzs'"
+for i in 1 2 3 4 5 6 7 8 9; do sudo -u postgres psql -X -P pager=off -d postgres -c "ALTER DATABASE lzs RENAME TO lzs_alt" && break; done
+sudo -u postgres psql -X -P pager=off -d postgres -c "CREATE DATABASE lzs"
+sudo -u postgres psql -X -P pager=off -d lzs -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "SELECT timescaledb_pre_restore()"
+sudo -u postgres pg_restore -d lzs /pfad/zur/sicherung.dump
+sudo -u postgres psql -X -P pager=off -d lzs -c "SELECT timescaledb_post_restore()"
+```
+
+Meldet das Umbenennen „is being accessed by other users“, ist das normal: TimescaleDB startet dabei jedes Mal seinen eigenen
+Hintergrunddienst neu, und der kommt sich manchmal selbst in die Quere. Der Befehl versucht es deshalb bis zu neunmal. Geht es gar
+nicht weiter, macht `ALTER DATABASE lzs ALLOW_CONNECTIONS true` den ersten Schritt rückgängig, gelöscht ist bis dahin nichts.
+
+`pg_restore` ohne `-j`: Parallel eingespielt fehlen TimescaleDB manchmal Angaben zu den Tagesblöcken. Der letzte Befehl ist wichtig,
+ohne ihn wartet lzs weiter. Auf einem neuen Rechner müssen vorher die Rollen da sein (`pg_dumpall --globals-only`), eine Sicherung
+mit `pg_dump` enthält sie nicht. War die Sicherung älter als das letzte SQL-Skript, dieses danach noch einmal einspielen.
 
 ## Rohdaten behalten (ab 0.1.19 / SQL 010)
 

@@ -289,7 +289,7 @@
         },
         "profil": {
           "name": "Profil",
-          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+          "description": "id, name, prio (ganze Zahl 1–99), art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer (ganze Sekunden, 0–3600), ziele"
         }
       }
     },
@@ -359,6 +359,18 @@
           "name": "Eintrag",
           "description": "Nur nötig, wenn mehrere Einträge geladen sind."
         },
+        "quelle_entitaet": {
+          "name": "Quell-Entität",
+          "description": "Eine einzelne Entität aus Home Assistant, z. B. sensor.strom1 – auch eine, die dort schon gelöscht ist. Ohne Ziel-Entität kommt sie unter demselben Namen nach lzs (1:1). Filter, Auswahl und Ausschluss dann weglassen"
+        },
+        "ziel_entitaet": {
+          "name": "Ziel-Entität",
+          "description": "In diese Entität von lzs schreiben statt unter demselben Namen – nur, wo sie keinen eigenen Wert hat. Einheit und Art müssen passen"
+        },
+        "uebergang": {
+          "name": "Übergang (nur Zähler)",
+          "description": "pruefen: schreibt nur, wenn der Zählerstand der Quelle glaubhaft an den des Ziels anschließt; fortlaufend: derselbe Zähler unter neuem Namen; neuer_zaehler: ein anderer Zähler, der Stand springt dann"
+        },
         "zeitraum": {
           "name": "Zeitraum",
           "description": "von_bis, bis (alles bis zu einem Zeitpunkt), seit (ab einem Zeitpunkt bis jetzt) oder alles"
@@ -409,6 +421,18 @@
           "name": "Eintrag",
           "description": "Nur nötig, wenn mehrere Einträge geladen sind."
         },
+        "quelle_entitaet": {
+          "name": "Quell-Entität",
+          "description": "Eine einzelne Entität aus Home Assistant, z. B. sensor.strom1 – auch eine, die dort schon gelöscht ist. Ohne Ziel-Entität kommt sie unter demselben Namen nach lzs (1:1). Filter, Auswahl und Ausschluss dann weglassen"
+        },
+        "ziel_entitaet": {
+          "name": "Ziel-Entität",
+          "description": "In diese Entität von lzs schreiben statt unter demselben Namen – nur, wo sie keinen eigenen Wert hat. Einheit und Art müssen passen"
+        },
+        "uebergang": {
+          "name": "Übergang (nur Zähler)",
+          "description": "pruefen: schreibt nur, wenn der Zählerstand der Quelle glaubhaft an den des Ziels anschließt; fortlaufend: derselbe Zähler unter neuem Namen; neuer_zaehler: ein anderer Zähler, der Stand springt dann"
+        },
         "zeitraum": {
           "name": "Zeitraum",
           "description": "von_bis, bis (alles bis zu einem Zeitpunkt), seit (ab einem Zeitpunkt bis jetzt) oder alles"
@@ -454,6 +478,156 @@
     "import_abbrechen": {
       "name": "Import: abbrechen",
       "description": "Beendet den laufenden Import; bereits Importiertes bleibt.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        }
+      }
+    },
+    "export_vorschau": {
+      "name": "Export: Vorschau",
+      "description": "Plant einen Export von Stundenwerten aus lzs in die HA-Langzeitstatistik und zählt, was dabei käme – schreibt nichts.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "quelle_entitaet": {
+          "name": "Quell-Entität",
+          "description": "Eine einzelne Entität aus lzs. Ohne Ziel-Entität kommt sie unter demselben Namen nach Home Assistant (1:1). Filter, Auswahl und Ausschluss dann weglassen"
+        },
+        "ziel_entitaet": {
+          "name": "Ziel-Entität",
+          "description": "In diese Entität von Home Assistant schreiben statt unter demselben Namen. Einheit und Art müssen passen"
+        },
+        "uebergang": {
+          "name": "Übergang (nur Zähler)",
+          "description": "pruefen: schreibt nur, wenn der Zählerstand der Quelle glaubhaft an den des Ziels anschließt; fortlaufend: derselbe Zähler unter neuem Namen; neuer_zaehler: ein anderer Zähler, der Sprung zählt nicht als Verbrauch"
+        },
+        "zeitraum": {
+          "name": "Zeitraum",
+          "description": "von_bis, bis (alles bis zu einem Zeitpunkt), seit (ab einem Zeitpunkt) oder alles – immer nur ganze, abgeschlossene Stunden"
+        },
+        "von": {
+          "name": "Von",
+          "description": "Beginn (für von_bis und seit)"
+        },
+        "bis": {
+          "name": "Bis",
+          "description": "Ende (für von_bis und bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: was lzs nach Regeln und Profilen speichert (plus Auswahl); alle: alles im lzs-Register; nur_auswahl: nur die Auswahl"
+        },
+        "auswahl": {
+          "name": "Auswahl",
+          "description": "Entitäten oder Muster mit * (z. B. sensor.gas*), bei regeln zusätzlich"
+        },
+        "ausschluss": {
+          "name": "Ausschluss",
+          "description": "Entitäten oder Muster, die nie exportiert werden"
+        },
+        "modus": {
+          "name": "Schreibmodus",
+          "description": "fehlende: nur Stunden, die in der HA-Statistik fehlen (vorhandene bleiben); ueberschreiben: vorhandene Stunden ersetzen, die alten Werte werden vorher gesichert"
+        },
+        "bei_abweichung": {
+          "name": "Bei Summen-Abweichung",
+          "description": "Zähler: passt eine gefüllte Lücke nicht an die nächste vorhandene Zeile – ueberspringen (nur melden) oder schreiben (dann bleibt dort ein Sprung)"
+        },
+        "minmax": {
+          "name": "Minimum/Maximum",
+          "description": "Minimum, Maximum und das genaue Stundenmittel aus den Rohdaten bestimmen, solange die noch da sind; sonst bleiben Minimum und Maximum leer, und das Mittel kommt aus lzs"
+        },
+        "unveraendert": {
+          "name": "Stunden ohne neuen Wert",
+          "description": "Auch Stunden schreiben, in denen kein neuer Wert kam (lzs führt den letzten weiter). Vorgabe aus: Ob der Sensor in der Zeit verfügbar war, weiß lzs nur mit Fehler-Entitäten oder Ausfall-Markierungen; für Zähler ändert das Weglassen nichts am Verbrauch"
+        },
+        "neu_anlegen": {
+          "name": "Statistik neu anlegen",
+          "description": "Auch Entitäten schreiben, für die HA noch keine Langzeitstatistik führt. Art nach der state_class der Entität; kennt HA die Entität nicht, nach dem lzs-Logbuch (letzte bekannte state_class und Einheit)"
+        },
+        "art_unbekannt": {
+          "name": "Art unbekannter Entitäten",
+          "description": "Für Entitäten, die HA nicht kennt und deren state_class auch das lzs-Logbuch nicht kennt: ueberspringen (Vorgabe), messwert (Mittel je Stunde) oder zaehler (Stand und Summe, wie total_increasing). Entscheidet auch widersprüchliche Zähler (zaehler). Nur mit filter nur_auswahl und einzeln genannten Entitäten, keine Muster – geraten wird nie"
+        }
+      }
+    },
+    "export_starten": {
+      "name": "Export: starten",
+      "description": "Schreibt Stundenwerte aus lzs in die HA-Langzeitstatistik (im Hintergrund, Entität für Entität). Standard: nur fehlende Stunden.",
+      "fields": {
+        "entry_id": {
+          "name": "Eintrag",
+          "description": "Nur nötig, wenn mehrere Einträge geladen sind."
+        },
+        "quelle_entitaet": {
+          "name": "Quell-Entität",
+          "description": "Eine einzelne Entität aus lzs. Ohne Ziel-Entität kommt sie unter demselben Namen nach Home Assistant (1:1). Filter, Auswahl und Ausschluss dann weglassen"
+        },
+        "ziel_entitaet": {
+          "name": "Ziel-Entität",
+          "description": "In diese Entität von Home Assistant schreiben statt unter demselben Namen. Einheit und Art müssen passen"
+        },
+        "uebergang": {
+          "name": "Übergang (nur Zähler)",
+          "description": "pruefen: schreibt nur, wenn der Zählerstand der Quelle glaubhaft an den des Ziels anschließt; fortlaufend: derselbe Zähler unter neuem Namen; neuer_zaehler: ein anderer Zähler, der Sprung zählt nicht als Verbrauch"
+        },
+        "zeitraum": {
+          "name": "Zeitraum",
+          "description": "von_bis, bis (alles bis zu einem Zeitpunkt), seit (ab einem Zeitpunkt) oder alles – immer nur ganze, abgeschlossene Stunden"
+        },
+        "von": {
+          "name": "Von",
+          "description": "Beginn (für von_bis und seit)"
+        },
+        "bis": {
+          "name": "Bis",
+          "description": "Ende (für von_bis und bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: was lzs nach Regeln und Profilen speichert (plus Auswahl); alle: alles im lzs-Register; nur_auswahl: nur die Auswahl"
+        },
+        "auswahl": {
+          "name": "Auswahl",
+          "description": "Entitäten oder Muster mit * (z. B. sensor.gas*), bei regeln zusätzlich"
+        },
+        "ausschluss": {
+          "name": "Ausschluss",
+          "description": "Entitäten oder Muster, die nie exportiert werden"
+        },
+        "modus": {
+          "name": "Schreibmodus",
+          "description": "fehlende: nur Stunden, die in der HA-Statistik fehlen (vorhandene bleiben); ueberschreiben: vorhandene Stunden ersetzen, die alten Werte werden vorher gesichert"
+        },
+        "bei_abweichung": {
+          "name": "Bei Summen-Abweichung",
+          "description": "Zähler: passt eine gefüllte Lücke nicht an die nächste vorhandene Zeile – ueberspringen (nur melden) oder schreiben (dann bleibt dort ein Sprung)"
+        },
+        "minmax": {
+          "name": "Minimum/Maximum",
+          "description": "Minimum, Maximum und das genaue Stundenmittel aus den Rohdaten bestimmen, solange die noch da sind; sonst bleiben Minimum und Maximum leer, und das Mittel kommt aus lzs"
+        },
+        "unveraendert": {
+          "name": "Stunden ohne neuen Wert",
+          "description": "Auch Stunden schreiben, in denen kein neuer Wert kam (lzs führt den letzten weiter). Vorgabe aus: Ob der Sensor in der Zeit verfügbar war, weiß lzs nur mit Fehler-Entitäten oder Ausfall-Markierungen; für Zähler ändert das Weglassen nichts am Verbrauch"
+        },
+        "neu_anlegen": {
+          "name": "Statistik neu anlegen",
+          "description": "Auch Entitäten schreiben, für die HA noch keine Langzeitstatistik führt. Art nach der state_class der Entität; kennt HA die Entität nicht, nach dem lzs-Logbuch (letzte bekannte state_class und Einheit)"
+        },
+        "art_unbekannt": {
+          "name": "Art unbekannter Entitäten",
+          "description": "Für Entitäten, die HA nicht kennt und deren state_class auch das lzs-Logbuch nicht kennt: ueberspringen (Vorgabe), messwert (Mittel je Stunde) oder zaehler (Stand und Summe, wie total_increasing). Entscheidet auch widersprüchliche Zähler (zaehler). Nur mit filter nur_auswahl und einzeln genannten Entitäten, keine Muster – geraten wird nie"
+        }
+      }
+    },
+    "export_abbrechen": {
+      "name": "Export: abbrechen",
+      "description": "Beendet den laufenden Export; bereits Geschriebenes bleibt.",
       "fields": {
         "entry_id": {
           "name": "Eintrag",

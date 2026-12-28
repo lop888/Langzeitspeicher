@@ -9,12 +9,15 @@ import functools
 import inspect
 import json
 import logging
+import math
 import ssl as ssl_module
+import time
 import uuid
 
 import asyncpg
 
 from .const import (
+    LEBENSZEICHEN_S,
     SCHEMA_VERSION_AUSFALL,
     SCHEMA_VERSION_FEHLER,
     SCHEMA_VERSION_IMPORT,
@@ -22,6 +25,7 @@ from .const import (
     SCHEMA_VERSION_MIN,
     SCHEMA_VERSION_RUECKSTAND,
     NOTFALL_SCHEMA_ZUSATZ,
+    SCHEMA_VERSION_WERTE,
 )
 from .logik import schema_gueltig, summe_stimmt
 
@@ -41,6 +45,36 @@ _MIKRO = timedelta(microseconds=1)
 DB_ZEITLIMIT_S = 300
 
 
+# So lange wartet das Schließen auf Aufrufe, die noch laufen, danach werden die Verbindungen getrennt
+SCHLIESSEN_S = 3
+
+
+def loslassen(task: asyncio.Task) -> None:
+    """Abbrechen, ohne auf das Ende zu warten. Ein später Fehler daraus interessiert niemanden mehr."""
+    if not task.done():
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        task.cancel()
+
+
+async def hoechstens(task: asyncio.Task, sekunden: float):
+    """Ergebnis von task, nach `sekunden` ein TimeoutError.
+
+    0.1.63: asyncio.wait_for und asyncio.timeout genügen am db-server nicht: Sie warten, bis sich der Aufruf hat abbrechen
+    lassen. Antwortet der db-server mitten in einem Aufruf nicht mehr (die Verbindung steht, es kommt nur nichts mehr),
+    braucht asyncpg dafür noch einmal bis zu einer Minute. Beim Beenden von Home Assistant war danach keine Zeit mehr zum
+    Sichern, und die Werte der letzten Sekunden gingen verloren.
+    """
+    try:
+        await asyncio.wait({task}, timeout=sekunden)
+    except asyncio.CancelledError:
+        loslassen(task)
+        raise
+    if not task.done():
+        loslassen(task)
+        raise TimeoutError(f"nach {sekunden:g} s aufgegeben")
+    return task.result()
+
+
 def _begrenzt(fn):
     """Aufruf am db-server mit Obergrenze DB_ZEITLIMIT_S (siehe dort)."""
     @functools.wraps(fn)
@@ -53,8 +87,14 @@ def _begrenzt(fn):
             if grenze.expired() and not str(err):
                 raise TimeoutError(f"db-server antwortet nicht ({fn.__name__} nach {DB_ZEITLIMIT_S} s abgebrochen)") from err
             raise
+        except (asyncpg.exceptions.SyntaxOrAccessError, SchemaFehler):
+            # 0.1.65: Eine Tabelle oder Funktion fehlt. Vielleicht wird die Datenbank gerade aus einer Sicherung zurückgespielt, und diese
+            # Verbindung stammt noch aus der Zeit, als sie leer war: Sie sähe nicht, wann das Einspielen fertig ist, und schriebe mittendrin.
+            # Beim nächsten Mal neu verbinden, dann sieht _init_verbindung nach
+            if self._pool is not None:
+                await self._pool.expire_connections()
+            raise
     return mit_limit
-
 
 
 class SchemaFehler(Exception):
@@ -104,6 +144,14 @@ class RegisterFehler(RuntimeError):
     """0.1.57: Das Register lieferte für einen Eintrag keine Nummer – liegt an diesem Eintrag, nicht an der Verbindung."""
 
 
+# So lange fragt lzs nach der letzten bestätigten Lieferung (der db-server hebt sie 30 Tage auf)
+VORIGE_GILT_S = 20 * 86400
+
+
+class Zurueckgespielt(RuntimeError):
+    """0.1.65: Die Datenbank kennt die letzte bestätigte Lieferung nicht mehr – sie stammt aus einer Sicherung."""
+
+
 def ist_eingabefehler(err: BaseException) -> bool:
     """Fehler, die an einzelnen Werten liegen – auch solche, die schon beim Verpacken für den Versand
     entstehen (falscher Typ, nicht als UTF-8 darstellbar).
@@ -124,6 +172,11 @@ def ist_datenfehler(err: BaseException) -> bool:
     """
     return isinstance(err, (LieferFehler, asyncpg.exceptions.DataError,
                             asyncpg.exceptions.IntegrityConstraintViolationError))
+
+
+def ist_unbekannte_nummer(err: BaseException) -> bool:
+    """0.1.65: Die Entität zu einer Nummer gibt es in der Datenbank nicht (mehr)."""
+    return isinstance(err, asyncpg.exceptions.ForeignKeyViolationError)
 
 
 def ist_verbindungsfehler(err: BaseException) -> bool:
@@ -154,6 +207,8 @@ class Lieferung:
     attr: dict | None = None
     # 0.1.43: Lieferung ohne Namen aus einem anderen Ziel (DB gewechselt) – Nummern nicht prüfbar, nie senden
     ziel_alt: str | None = None
+    # 0.1.65: liegt ganz in der Quarantäne, weil einzelne Zeilen nicht gehen; die brauchbaren stehen noch nicht alle in der DB
+    teilen: bool = False
 
     @property
     def zeilen(self) -> int:
@@ -195,6 +250,7 @@ class Lieferung:
             **({"namen": {str(k): v for k, v in self.namen.items()}} if self.namen else {}),
             **({"attr": {str(k): v for k, v in self.attr.items()}} if self.attr else {}),
             **({"ziel_alt": self.ziel_alt} if self.ziel_alt else {}),
+            **({"teilen": True} if self.teilen else {}),
         }
 
     @classmethod
@@ -208,7 +264,44 @@ class Lieferung:
             namen={int(k): list(v) for k, v in d["namen"].items()} if d.get("namen") else None,
             attr={int(k): list(v) for k, v in d["attr"].items()} if d.get("attr") else None,
             ziel_alt=d.get("ziel_alt"),
+            teilen=d.get("teilen") is True,
         )
+
+    @classmethod
+    def aus_json_geprueft(cls, d: dict) -> Lieferung:
+        """0.1.63: Wie aus_json, aber jeder Wert muss die Form haben, in der diese Integration ihn schreibt (ValueError)."""
+        if not isinstance(d, dict) or not isinstance(d.get("id"), str):
+            raise ValueError("Lieferung ohne ID")
+        zeilen = d.get("datensaetze")
+        if not isinstance(zeilen, list) or not zeilen:
+            raise ValueError("Lieferung ohne Datensätze")
+        for r in zeilen:
+            if not isinstance(r, list) or len(r) != 5:
+                raise ValueError("Datensatz hat nicht die erwarteten 5 Felder")
+            zeit, nr, num, text, attr = r
+            if not isinstance(zeit, str) or datetime.fromisoformat(zeit).utcoffset() is None:
+                raise ValueError(f"Zeit fehlt oder ist ohne Zeitzone: {zeit!r}")
+            if type(nr) is not int or not 0 < nr < 2**31:
+                raise ValueError(f"Nummer der Entität unbrauchbar: {nr!r}")
+            if attr is not None and (type(attr) is not int or not 0 < attr < 2**31):
+                raise ValueError(f"Nummer des Attributsatzes unbrauchbar: {attr!r}")
+            if num is not None and (type(num) not in (int, float) or not math.isfinite(num)):
+                raise ValueError(f"Messwert ist keine endliche Zahl: {num!r}")
+            if text is not None:
+                if not isinstance(text, str) or "\x00" in text:
+                    raise ValueError("Textwert ist kein Text")
+                text.encode("utf-8")
+        for feld, laenge in (("namen", 3), ("attr", 2)):
+            v = d.get(feld)
+            if v and not (isinstance(v, dict) and all(
+                    str(k).isdigit() and isinstance(m, list) and len(m) == laenge and isinstance(m[0], str)
+                    and isinstance(m[-1], str) and (laenge == 2 or m[1] is None or isinstance(m[1], str)) for k, m in v.items())):
+                raise ValueError(f"Angaben zu den Nummern ({feld}) unbrauchbar")
+        for m in (d.get("attr") or {}).values():
+            bytes.fromhex(m[0])
+        text = {k: d.get(k) if isinstance(d.get(k), str) else None for k in ("letzter_fehler", "ziel_alt")}
+        zahl = {k: d.get(k) if type(d.get(k)) is int else 0 for k in ("versuche", "datenfehler")}
+        return cls.aus_json({**d, **text, **zahl})
 
     def mit_meta(self, quelle: Lieferung) -> Lieferung:
         """Bedeutung der Nummern von einer anderen Lieferung übernehmen (Teil-Lieferungen)."""
@@ -356,6 +449,7 @@ class Datenbank:
         self.ziel = f"{daten.host}:{daten.port}/{daten.database}/{daten.schema}"
         self._pool: asyncpg.Pool | None = None
         self.version: int | None = None
+        self._bestaetigt: tuple[uuid.UUID, float] | None = None      # 0.1.65: letzte bestätigte Lieferung und wann, siehe _vorige
         # 0.1.33: zuletzt auf dem Server gelesene Version, auch wenn sie nicht passt
         self.version_server: int | None = None
         self.schema_info: dict = {}
@@ -419,6 +513,25 @@ class Datenbank:
         """0.1.45: Import ins Archiv erst mit SQL 016 (Rohdaten gehen auch ohne)."""
         return self.version is not None and self.version >= SCHEMA_VERSION_IMPORT
 
+    # ------------------------------------------------------------ Export (0.1.62)
+
+    @property
+    def mit_werte(self) -> bool:
+        """Der Writer darf werte() erst mit SQL 014 aufrufen."""
+        return self.version is not None and self.version >= SCHEMA_VERSION_WERTE
+
+    @_begrenzt
+    async def werte(self, entity_id: str, von: datetime, bis: datetime, stufe: str) -> list[tuple]:
+        """Zeilen (zeit, wert, text_wert, status) aus werte() in der verlangten Stufe (roh, 15, 60, tag).
+
+        Nur lesend. Alle fünf Argumente ausdrücklich: So ist der Aufruf eindeutig, auch wenn auf einem
+        Server noch die ältere Fassung mit vier Argumenten liegt.
+        """
+        rows = await self.pool.fetch(
+            "SELECT zeit, wert, text_wert, status FROM werte($1::text, $2::timestamptz, $3::timestamptz, "
+            "$4::text, NULL::int)", entity_id, von, bis, stufe)
+        return [(r["zeit"], r["wert"], r["text_wert"], r["status"]) for r in rows]
+
     # ------------------------------------------------------------ Import (0.1.45)
 
     @_begrenzt
@@ -429,6 +542,24 @@ class Datenbank:
             r = await self.pool.fetchrow("SELECT start_neu, roh_geloescht_bis FROM import_grenzen()")
             return (r["start_neu"], r["roh_geloescht_bis"]) if r else (None, None)
         return await self.pool.fetchval("SELECT start_neu()"), None
+
+    @_begrenzt
+    async def datenluecken(self, von: datetime, bis: datetime) -> list[tuple[datetime, datetime]]:
+        """Abgeschlossene Datenlücken (Beginn, Ende), die in (von, bis) enden oder beginnen: Lücken von mehr als
+        5 Minuten in der Kette der Lebenszeichen – dieselbe Rechnung wie in werte() (_luecken, SQL 018), das nur den
+        Beginn ausgibt. Das Lieferprotokoll reicht 30 Tage zurück, die Rohdaten rund zehn."""
+        rows = await self.pool.fetch(
+            """SELECT x.bis_vorher, x.von FROM (
+                   SELECT l.von, max(l.bis) OVER (ORDER BY l.von ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+                          AS bis_vorher
+                   FROM lieferung l
+                   WHERE l.zeilen_soll = 0 AND l.von < $2
+                     AND l.von >= coalesce((SELECT max(l2.von) FROM lieferung l2
+                                            WHERE l2.zeilen_soll = 0 AND l2.von < $1::timestamptz - INTERVAL '1 day'),
+                                           $1::timestamptz - INTERVAL '1 day')) x
+               WHERE x.von > x.bis_vorher + INTERVAL '5 minutes' AND x.von > $1
+               ORDER BY x.von""", von, bis)
+        return [(r["bis_vorher"], r["von"]) for r in rows]
 
     @_begrenzt
     async def roh_zeiten(self, nummern: list[int], von: datetime, bis: datetime) -> list[tuple[int, datetime]]:
@@ -528,6 +659,10 @@ class Datenbank:
 
     @staticmethod
     async def _init_verbindung(con: asyncpg.Connection) -> None:
+        # 0.1.65: Zwischen timescaledb_pre_restore() und timescaledb_post_restore() verteilt TimescaleDB neue Zeilen nicht, und die
+        # Tabellen haben noch keine Schlüssel. Was lzs da schreibt, stört das Einspielen: warten wie bei einem Ausfall
+        if await con.fetchval("SELECT current_setting('timescaledb.restoring', true)") == "on":
+            raise ConnectionError("Die Datenbank wird gerade aus einer Sicherung zurückgespielt")
         await con.set_type_codec(
             "jsonb",
             encoder=lambda v: v if isinstance(v, str) else json.dumps(v, default=str),
@@ -539,7 +674,7 @@ class Datenbank:
         if self._pool is not None:
             pool, self._pool = self._pool, None
             try:
-                await asyncio.wait_for(pool.close(), timeout=10)
+                await asyncio.wait_for(pool.close(), timeout=SCHLIESSEN_S)
             except Exception:  # noqa: BLE001 – beim Schließen nichts mehr retten
                 pool.terminate()
 
@@ -630,6 +765,9 @@ class Datenbank:
     async def register_laden(self) -> dict[str, tuple[int, str, str | None]]:
         """entity_id/Alias -> (Nummer, Art, Einheit)."""
         reg: dict[str, tuple[int, str, str | None]] = {}
+        letzte = await self.pool.fetchval(
+            "SELECT id FROM lieferung WHERE empfangen > now() - INTERVAL '10 days' ORDER BY empfangen DESC LIMIT 1")
+        self._bestaetigt = (letzte, time.monotonic()) if letzte is not None else None
         for r in await self.pool.fetch("SELECT entity_id, id, art, einheit FROM entitaet"):
             reg[r["entity_id"]] = (r["id"], r["art"], r["einheit"])
         for r in await self.pool.fetch(
@@ -665,6 +803,20 @@ class Datenbank:
         return {r["entity_id"]: (r["zeit"], r["wert_num"], r["wert_text"], r["ausfall_seit"]) for r in rows}
 
     @_begrenzt
+    async def zeilen_bis(self, fragen: list[tuple[int, datetime]]) -> list[tuple | None]:
+        """0.1.63: Je (Nummer, Zeit) die letzte Rohzeile bis dahin: (zeit, wert_num, wert_text) oder None. Gleiche
+        Reihenfolge wie die Fragen."""
+        if not fragen:
+            return []
+        rows = await self.pool.fetch(
+            """SELECT m.zeit, m.wert_num, m.wert_text
+               FROM unnest($1::int[], $2::timestamptz[]) WITH ORDINALITY AS u(e, z, i)
+               LEFT JOIN LATERAL (SELECT zeit, wert_num, wert_text FROM messung
+                                  WHERE entitaet_id = u.e AND zeit <= u.z ORDER BY zeit DESC LIMIT 1) m ON true
+               ORDER BY u.i""", [f[0] for f in fragen], [f[1] for f in fragen])
+        return [None if r["zeit"] is None else (r["zeit"], r["wert_num"], r["wert_text"]) for r in rows]
+
+    @_begrenzt
     async def fehlende_datensaetze(self, lief: Lieferung) -> list[tuple]:
         """Welche Datensätze dieser Lieferung fehlen in der DB?
 
@@ -695,6 +847,22 @@ class Datenbank:
         )
         return [ds[r["i"] - 1] for r in rows]
 
+    async def _noch_dieselbe(self, con: asyncpg.Connection) -> None:
+        """0.1.65: Kennt die Datenbank die letzte bestätigte Lieferung noch? Auf derselben Verbindung wie das, was danach kommt.
+
+        Stammt sie aus einer Sicherung, bekäme eine neue Entität hier eine Nummer, die im Speicher noch einer anderen gehört. Und vor
+        jedem Lebenszeichen: Es kommt auch, wenn sich länger nichts ändert."""
+        vorige = self._vorige
+        if vorige is not None and not await con.fetchval("SELECT EXISTS (SELECT 1 FROM lieferung WHERE id = $1)", vorige):
+            raise Zurueckgespielt(f"Lieferung {vorige} war bestätigt, die Datenbank kennt sie nicht mehr")
+
+    @property
+    def _vorige(self) -> uuid.UUID | None:
+        """0.1.65: Die letzte bestätigte Lieferung. Nach 30 Tagen räumt der db-server sie weg, dann sagt ihr Fehlen nichts mehr."""
+        if self._bestaetigt is None or time.monotonic() - self._bestaetigt[1] > VORIGE_GILT_S:
+            return None
+        return self._bestaetigt[0]
+
     @_begrenzt
     async def entitaeten_registrieren(
         self, neue: list[tuple[str, str | None, str]]
@@ -702,12 +870,14 @@ class Datenbank:
         """Mehrere Entitäten in einem Aufruf anlegen oder nachschlagen."""
         if not neue:
             return {}
-        rows = await self.pool.fetch(
-            """SELECT u.e AS entity_id, r.e_id, r.e_art, u.einheit
-               FROM unnest($1::text[], $2::text[], $3::text[]) AS u(e, einheit, art)
-               CROSS JOIN LATERAL register_entitaet(u.e, u.einheit, u.art) r""",
-            [n[0] for n in neue], [n[1] for n in neue], [n[2] for n in neue],
-        )
+        async with self.pool.acquire() as con:
+            await self._noch_dieselbe(con)
+            rows = await con.fetch(
+                """SELECT u.e AS entity_id, r.e_id, r.e_art, u.einheit
+                   FROM unnest($1::text[], $2::text[], $3::text[]) AS u(e, einheit, art)
+                   CROSS JOIN LATERAL register_entitaet(u.e, u.einheit, u.art) r""",
+                [n[0] for n in neue], [n[1] for n in neue], [n[2] for n in neue],
+            )
         ergebnis = {r["entity_id"]: (r["e_id"], r["e_art"], r["einheit"]) for r in rows}
         fehlt = [n[0] for n in neue if ergebnis.get(n[0], (None,))[0] is None]
         if fehlt:
@@ -719,11 +889,13 @@ class Datenbank:
         """Mehrere Attributsätze in einem Aufruf anlegen oder nachschlagen."""
         if not neue:
             return {}
-        rows = await self.pool.fetch(
-            """SELECT u.h, register_attribut(u.h, u.a::jsonb) AS id
-               FROM unnest($1::bytea[], $2::text[]) AS u(h, a)""",
-            [n[0] for n in neue], [n[1] for n in neue],
-        )
+        async with self.pool.acquire() as con:
+            await self._noch_dieselbe(con)
+            rows = await con.fetch(
+                """SELECT u.h, register_attribut(u.h, u.a::jsonb) AS id
+                   FROM unnest($1::bytea[], $2::text[]) AS u(h, a)""",
+                [n[0] for n in neue], [n[1] for n in neue],
+            )
         ergebnis = {bytes(r["h"]): r["id"] for r in rows}
         if any(ergebnis.get(n[0]) is None for n in neue):
             raise RegisterFehler("Register lieferte keine Nummer für einen Attributsatz")
@@ -770,12 +942,30 @@ class Datenbank:
     async def lebenszeichen(self, von: datetime, bis: datetime) -> None:
         """Lebenszeichen ins Lieferprotokoll (0.1.35): HA lief von..bis und hat alle Änderungen
         erfasst. Zeile ohne Datensätze (zeilen_soll = 0), damit werte() eine Ruhezeit nicht
-        als Datenlücke zeigt. Braucht nur das INSERT-Recht auf lieferung (004)."""
-        await self.pool.execute(
-            """INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, zeilen_ist, summe_ist, quelle)
-               VALUES ($1, $2, $3, 0, 0, 0, 0, $4)""",
-            uuid.uuid4(), von, bis, self._quelle,
-        )
+        als Datenlücke zeigt."""
+        async with self.pool.acquire() as con:
+            await self._noch_dieselbe(con)
+            await con.execute(
+                """INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, zeilen_ist, summe_ist, quelle)
+                   VALUES ($1, $2, $3, 0, 0, 0, 0, $4)""",
+                uuid.uuid4(), von, bis, self._quelle,
+            )
+
+    @_begrenzt
+    async def nach_dem_lebenszeichen(self) -> tuple[datetime, datetime] | None:
+        """0.1.65: Kamen nach dem letzten Lebenszeichen noch Werte an? Dann ihre letzten anderthalb Minuten (Beginn, jüngster Wert).
+
+        Ein Lebenszeichen kommt höchstens jede Minute. Bricht HA ab, sind die letzten Lieferungen jünger. Meist schließen sie an
+        das Lebenszeichen an; stand HA kurz vor dem Abbruch still, liegt der Stillstand dazwischen und bleibt eine Lücke."""
+        r = await self.pool.fetchrow(
+            """WITH z AS (SELECT max(l.bis) AS bis FROM lieferung l WHERE l.zeilen_soll = 0 AND l.bis <= now()),
+                    d AS MATERIALIZED (SELECT l.von, l.bis FROM lieferung l, z
+                                       WHERE l.zeilen_soll > 0 AND l.von >= z.bis - INTERVAL '1 hour' AND l.bis > z.bis AND l.bis <= now()),
+                    n AS (SELECT max(d.bis) AS bis FROM d)
+               SELECT greatest(z.bis, n.bis - $1::interval, min(d.von)) AS von, n.bis
+               FROM z, n, d WHERE d.bis > n.bis - $1::interval GROUP BY z.bis, n.bis""",
+            timedelta(seconds=LEBENSZEICHEN_S + 30))
+        return (r["von"], r["bis"]) if r else None
 
     @_begrenzt
     async def liefern(self, lief: Lieferung) -> str:
@@ -784,17 +974,19 @@ class Datenbank:
         Rückgabe "ok" oder "schon_erhalten". Bei Abweichung LieferFehler,
         die Transaktion wird dann vollständig zurückgerollt.
         """
-        soll = lief.kontrollwerte()
+        soll, vorige = lief.kontrollwerte(), self._vorige
         async with self.pool.acquire() as con, con.transaction():
-            angenommen = await con.fetchval(
+            kennt_vorige = await con.fetchval(
                 """INSERT INTO lieferung (id, von, bis, zeilen_soll, summe_soll, quelle)
                    VALUES ($1, $2, $3, $4, $5, $6)
                    ON CONFLICT (id) DO NOTHING
-                   RETURNING id""",
-                lief.id, lief.von, lief.bis, lief.zeilen, lief.summe, self._quelle,
+                   RETURNING $7::uuid IS NULL OR EXISTS (SELECT 1 FROM lieferung v WHERE v.id = $7)""",
+                lief.id, lief.von, lief.bis, lief.zeilen, lief.summe, self._quelle, vorige,
             )
-            if angenommen is None:
+            if kennt_vorige is None:
                 return "schon_erhalten"
+            if not kennt_vorige:
+                raise Zurueckgespielt(f"Lieferung {vorige} war bestätigt, die Datenbank kennt sie nicht mehr")
 
             # Die Tabelle ist zu Beginn jeder Lieferung leer: ON COMMIT DELETE ROWS leert sie
             # beim Commit, ein Rollback (abgebrochener Versuch) verwirft ihre Zeilen ohnehin.
@@ -878,17 +1070,23 @@ class Datenbank:
                 "UPDATE lieferung SET zeilen_ist = $2, summe_ist = $3 WHERE id = $1",
                 lief.id, ist["n"], float(ist["s"]),
             )
+        self._bestaetigt = (lief.id, time.monotonic())
         return "ok"
 
     @_begrenzt
     async def zustand(self) -> dict:
         """Kennzahlen für die Diagnose-Sensoren (leichtgewichtig)."""
+        # steht (0.1.65): Ging die Uhr des db-servers einmal vor, sind die nächsten Läufe erst für dieses falsche Datum
+        # geplant. Bis dahin wird nichts verdichtet und nichts aufgeräumt, und bisher meldete das niemand.
         jobs = await self.pool.fetch(
-            "SELECT proc_name, hypertable_name, last_run_status, last_successful_finish, total_failures "
-            "FROM system_zustand"
+            "SELECT proc_name, hypertable_name, last_run_status, last_successful_finish, total_failures, next_start, "
+            "aktiv AND next_start > now() + schedule_interval + INTERVAL '1 hour' AS steht FROM system_zustand"
         )
+        uhr = await self.pool.fetchval("SELECT clock_timestamp()") - datetime.now(UTC)
         l24 = await self.pool.fetchrow("SELECT * FROM lieferung_24h")
         fehler = [dict(j) for j in jobs if j["last_run_status"] not in (None, "Success")]
+        fehler += [{**j, "last_run_status": f"steht bis {j['next_start']:%d.%m.%Y} (die Uhr des db-servers ging vor, siehe README)"}
+                   for j in jobs if j["steht"] and j["last_run_status"] in (None, "Success")]
         rueckstand: dict[str, float | None] = {}
         if self.version is not None and self.version >= SCHEMA_VERSION_RUECKSTAND:
             for row in await self.pool.fetch(
@@ -897,6 +1095,7 @@ class Datenbank:
                 rueckstand[row["stufe"]] = None if row["h"] is None else round(float(row["h"]), 1)
         return {
             "verdichtung_rueckstand_h": rueckstand,
+            "uhr_abweichung_s": round(uhr.total_seconds()),
             "jobs": len(jobs),
             "jobs_fehler": len(fehler),
             "jobs_fehler_liste": fehler,

@@ -215,7 +215,14 @@ class LzsConfigFlow(ConfigFlow, domain=DOMAIN):
             if andere:
                 return self.async_abort(reason="already_configured")
             if (f := await _pruefen(daten)) is None:
-                return self.async_update_reload_and_abort(entry, unique_id=neue_id, data=daten)
+                # 0.1.62: Neu geladen wird im Zuhörer (_eintrag_geaendert), wie HA es verlangt – async_update_reload_and_abort
+                # daneben meldet es als Fehler der Integration. Ohne Zuhörer (Eintrag nicht geladen) oder ohne Änderung von hier.
+                # Vorher festhalten: Der Zuhörer läuft schon in async_update_entry los und kann danach entladen sein.
+                laedt_selbst = bool(entry.update_listeners) and dict(entry.data) != daten
+                self.hass.config_entries.async_update_entry(entry, unique_id=neue_id, data=daten)
+                if not laedt_selbst:
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(reason="reconfigure_successful")
             fehler["base"] = f
         # 0.1.61: Nach einem Fehler stehen die eigenen Eingaben wieder da (vorher die alten Werte des Eintrags)
         d = entry.data if user_input is None else daten

@@ -10,10 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, time as dtime, timedelta, timezone
 from fnmatch import fnmatchcase, translate
+from functools import lru_cache
 import hashlib
 import json
 import math
 import re
+import unicodedata
 
 ART_MITTEL = "mittel"
 ART_LETZTER = "letzter"
@@ -173,7 +175,9 @@ class AttributRegeln:
         )
 
     def erlaubt(self, f: Fakten) -> bool:
-        return self.grund(f)[0]
+        # wie grund(), nur ohne den Text: läuft bei jeder Zustandsänderung
+        return (f.entity_id in self.entitaeten or not self.labels.isdisjoint(f.labels)
+                or any(fnmatchcase(f.entity_id, p) for p in self.muster))
 
     def grund(self, f: Fakten) -> tuple[bool, str]:
         if f.entity_id in self.entitaeten:
@@ -325,6 +329,10 @@ class FehlerVerfolger:
         """Alle Entitäten mit offenem Ausfall (0.1.47)."""
         return [e for e, c in self._code.items() if c != FEHLER_OK]
 
+    def alle(self) -> list[tuple[str, int]]:
+        """Alle bekannten Entitäten mit ihrem Code (0.1.64)."""
+        return list(self._code.items())
+
     def vergessen(self, entity_id: str) -> None:
         self._code.pop(entity_id, None)
 
@@ -361,10 +369,40 @@ def merkmal_text(v) -> str | None:
     if v is None:
         return None
     if isinstance(v, str):
-        return text_bereinigen(v)
+        # 0.1.62: HA setzt auch Aufzählungen. Als solche standen sie im Log („<UnitOfDataRate.MEGABITS_PER_SECOND: 'Mbit/s'>“).
+        # str.__str__ gibt immer den Inhalt, str() bei class X(str, Enum) dagegen „X.NAME“
+        return text_bereinigen(str.__str__(v))
     if isinstance(v, (bool, int, float)):
         return str(v)
     return None
+
+
+# 0.1.62: Andere Schreibweise derselben Einheit. Home Assistant vereinheitlicht seine Einheiten von Zeit zu Zeit (aus VAr wurde
+# var), und Integrationen ziehen nach (Mbps → Mbit/s). Im Register steht dann noch die alte. Schlüssel in der Form nach NFKC
+# (hochgestellte Zahlen werden normale); die ersten vier Zeilen behandelt auch HA selbst als gleich.
+_EINHEIT_SCHREIBWEISE = {
+    "VAr": "var", "mVAr": "mvar", "kVAr": "kvar", "VArh": "varh", "kVArh": "kvarh",
+    "dBa": "dBA", "RPM": "rpm",
+    "ft3/m": "ft3/min",
+    "BTU/(h×ft2)": "BTU/(h⋅ft2)",
+    "bps": "bit/s", "kbps": "kbit/s", "Mbps": "Mbit/s", "Gbps": "Gbit/s",
+    "l": "L", "l/h": "L/h", "l/min": "L/min", "l/s": "L/s", "ml": "mL", "ml/s": "mL/s",
+}
+
+
+@lru_cache(maxsize=1024)
+def _einheit_form(einheit: str) -> str:
+    # NFKC: beide Mikrozeichen, m³ und m3, ℃ und °C
+    form = unicodedata.normalize("NFKC", einheit).strip()
+    return _EINHEIT_SCHREIBWEISE.get(form, form)
+
+
+def einheit_gleich(a: str | None, b: str | None) -> bool:
+    """Dieselbe Einheit, auch wenn sie anders geschrieben ist? Umgerechnet wird nie. Leer heißt: keine angegeben."""
+    if (a or None) == (b or None):
+        return True     # der Normalfall, bei jeder Meldung jedes Sensors
+    a, b = merkmal_text(a) or None, merkmal_text(b) or None
+    return a is not None and b is not None and _einheit_form(a) == _einheit_form(b)
 
 
 def wert_aufteilen(domain: str, state: str, bool_domains: frozenset[str]) -> tuple[float | None, str | None]:
@@ -377,7 +415,8 @@ def wert_aufteilen(domain: str, state: str, bool_domains: frozenset[str]) -> tup
         z = float(state)
     except (TypeError, ValueError):
         return None, text_bereinigen(state)
-    if not math.isfinite(z):
+    # 0.1.63: Python liest „2026_12“ als 202612 – für einen Text mit Unterstrich ist das falsch
+    if not math.isfinite(z) or "_" in state:
         return None, text_bereinigen(state)
     return z, None
 
@@ -537,6 +576,39 @@ def summe_stimmt(soll: float, ist: float) -> bool:
     return math.isclose(soll, ist, rel_tol=1e-9, abs_tol=1e-6)
 
 
+def plan_pruefen(plan: object, stand: dict[str, type]) -> None:
+    """0.1.63: Hat ein gemerkter Plan (Im- oder Export) die Form, in der er geschrieben wurde? Sonst ValueError.
+
+    Der Plan wird beim Laden der Integration gelesen. Stimmte er nicht (Datei von Hand geändert, von einer anderen Version),
+    scheiterte daran das Laden, und lzs zeichnete gar nichts mehr auf. stand: was im Fortschritt stehen muss.
+    """
+    if not isinstance(plan, dict):
+        raise ValueError("unbekannte Form")
+    form = {"id": str, "zustand": str, "angaben": dict, "entitaeten": list, "zaehler": dict, "stand": dict, "hinweise": list}
+    for feld, typ in form.items():
+        if not isinstance(plan.get(feld), typ):
+            raise ValueError(f"{feld} fehlt oder hat die falsche Form")
+    for feld in ("explizit", "sperren", "protokoll", "zonen"):
+        if not isinstance(plan.get(feld, []), list):
+            raise ValueError(f"{feld} ist keine Liste")
+    for feld in ("statistik", "uebersprungen"):
+        if not isinstance(plan.get(feld, {}), dict):
+            raise ValueError(f"{feld} hat die falsche Form")
+    teil = plan.get("teil")
+    if teil is not None and not (isinstance(teil, dict) and isinstance(teil.get("entitaet"), str) and type(teil.get("stunden")) is int):
+        raise ValueError("teil hat die falsche Form")
+    for feld in ("entitaeten", "explizit"):
+        if not all(isinstance(e, str) for e in plan.get(feld, [])):
+            raise ValueError(f"{feld} enthält etwas anderes als Namen")
+    if not all(isinstance(s, (list, tuple)) and len(s) == 2 for s in plan.get("sperren", [])):
+        raise ValueError("sperren hat die falsche Form")
+    if not all(type(v) in (int, float) for v in plan["zaehler"].values()):
+        raise ValueError("zaehler enthält etwas anderes als Zahlen")
+    for feld, typ in stand.items():
+        if type(plan["stand"].get(feld)) is not typ:
+            raise ValueError(f"Fortschritt ({feld}) fehlt oder hat die falsche Form")
+
+
 def wartezeit(fehler_in_folge: int, basis: float = 5.0, maximum: float = 300.0) -> float:
     """Wartezeit vor dem nächsten Versuch nach Fehlern in Folge (exponentiell, gedeckelt)."""
     if fehler_in_folge <= 0:
@@ -550,7 +622,11 @@ def schema_gueltig(name: str) -> bool:
 
 
 def host_normalisieren(host: str) -> str:
-    return (host or "").strip().lower().rstrip(".")
+    """Klein, ohne Leerraum und ohne Punkt am Ende. 0.1.64: auch in der Mischung („db-server .“ behielt das Leerzeichen)."""
+    h = (host or "").strip().lower()
+    while (kurz := h.rstrip(".").rstrip()) != h:
+        h = kurz
+    return h
 
 
 # ---------------------------------------------------------------------------
@@ -622,6 +698,46 @@ def profil_id_aus_name(name: str, vorhanden) -> str:
     return pid
 
 
+def ganzzahl(wert) -> int | None:
+    """0.1.66: Die ganze Zahl, die dasteht (10, 10.0 oder der Text „10“), sonst None. Nie gerundet oder umgedeutet.
+
+    int() allein machte aus 10.9 eine 10, aus true eine 1 und aus 0.9 eine 0. Bei der Mindestdauer heißt 0: gar keinen Fehler
+    weitergeben. Aus „kurze Ausfälle weglassen“ wurde so „alle weglassen“.
+    """
+    if isinstance(wert, bool) or not isinstance(wert, (int, float, str)):
+        return None
+    if isinstance(wert, float) and not wert.is_integer():        # auch inf und nan
+        return None
+    try:
+        return int(wert)
+    except ValueError:
+        return None
+
+
+def profil_mindestdauer(p: dict) -> int | None:
+    """Mindestdauer eines Profils in Sekunden. Nicht angegeben: 0. None: keine ganze Zahl."""
+    wert = p.get("mindestdauer")
+    return 0 if wert is None else ganzzahl(wert)
+
+
+def profil_id_gueltig(pid) -> bool:
+    return bool(_PROFIL_ID_RE.fullmatch(str(pid or "")))
+
+
+def profil_ziele(p: dict) -> list[str]:
+    """Ziele eines gespeicherten Profils als Liste von Texten, auch wenn dort etwas anderes steht (0.1.66)."""
+    ziele = p.get("ziele")
+    if isinstance(ziele, str):
+        return [ziele]
+    return [str(z) for z in ziele] if isinstance(ziele, (list, tuple)) else []
+
+
+def profil_rang(p: dict) -> int:
+    """0.1.66: Zum Sortieren gespeicherter Profile. Ohne brauchbare Prio ganz hinten (vorher brach das Speichern daran ab)."""
+    prio = ganzzahl(p.get("prio"))
+    return prio if prio is not None and PRIO_MIN <= prio <= PRIO_MAX else PRIO_MAX + 1
+
+
 def _punkt_pruefen(p, wort: str) -> list[str]:
     if not isinstance(p, dict):
         return [f"{wort}: fehlt"]
@@ -629,13 +745,9 @@ def _punkt_pruefen(p, wort: str) -> list[str]:
     if b == BEZUG_UHR:
         return [] if _UHR_RE.fullmatch(str(p.get("zeit", ""))) else [f"{wort}: Uhrzeit als HH:MM"]
     if b in (BEZUG_AUFGANG, BEZUG_UNTERGANG):
-        roh = p.get("versatz", 0)
-        try:
-            v = int(roh)
-            # 0.1.56: 1,9 wurde angenommen und beim Rechnen auf 1 gekürzt (die Karte rundet auf 2)
-            if isinstance(roh, bool) or float(roh) != v:
-                raise ValueError(roh)
-        except (TypeError, ValueError):
+        # 0.1.56: 1,9 wurde angenommen und beim Rechnen auf 1 gekürzt (die Karte rundet auf 2)
+        v = ganzzahl(p.get("versatz", 0))
+        if v is None:
             return [f"{wort}: Versatz in ganzen Minuten"]
         return [] if abs(v) <= VERSATZ_MAX else [f"{wort}: Versatz höchstens ±{VERSATZ_MAX} min"]
     return [f"{wort}: Bezug uhr, aufgang oder untergang"]
@@ -646,17 +758,17 @@ def profil_pruefen(p: dict, andere: list[dict]) -> list[str]:
     f: list[str] = []
     if not str(p.get("name") or "").strip():
         f.append("Name fehlt")
-    if not _PROFIL_ID_RE.fullmatch(str(p.get("id") or "")):
+    if not profil_id_gueltig(p.get("id")):
         f.append("ID ungültig")
-    try:
-        prio = int(p.get("prio"))
-    except (TypeError, ValueError):
-        prio = None
+    prio = ganzzahl(p.get("prio"))
     if prio is None or not PRIO_MIN <= prio <= PRIO_MAX:
         f.append(f"Prio {PRIO_MIN}–{PRIO_MAX}")
-    elif any(int(o.get("prio", -1)) == prio for o in andere):
-        name = next(o.get("name") for o in andere if int(o.get("prio", -1)) == prio)
-        f.append(f"Prio {prio} ist schon vergeben (Profil „{name}“)")
+    else:
+        # 0.1.66: Die übrigen sind gespeichert, aber nicht unbedingt gültig (siehe profile_laden). Ein Text als Prio brach hier ab
+        for o in andere:
+            if ganzzahl(o.get("prio")) == prio:
+                f.append(f"Prio {prio} ist schon vergeben (Profil „{o.get('name') or o.get('id')}“)")
+                break
     if p.get("art") not in PROFIL_ARTEN:
         f.append("Art: sperre oder freigabe")
     if p.get("was") not in PROFIL_WAS:
@@ -669,11 +781,8 @@ def profil_pruefen(p: dict, andere: list[dict]) -> list[str]:
         f += _punkt_pruefen(w.get("beginn"), "Beginn") + _punkt_pruefen(w.get("ende"), "Ende")
     elif w.get("typ") != "immer":
         f.append("Wann: immer oder fenster")
-    try:
-        md = int(p.get("mindestdauer") or 0)
-    except (TypeError, ValueError):
-        md = -1
-    if not 0 <= md <= MINDESTDAUER_MAX:
+    md = profil_mindestdauer(p)
+    if md is None or not 0 <= md <= MINDESTDAUER_MAX:
         f.append(f"Mindestdauer 0–{MINDESTDAUER_MAX} s")
     elif md and not (p.get("art") == ART_SPERRE and p.get("was") == WAS_FEHLER):
         f.append("Mindestdauer gibt es nur bei Sperre + Fehler")
@@ -683,14 +792,40 @@ def profil_pruefen(p: dict, andere: list[dict]) -> list[str]:
     return f
 
 
+def _uhrzeit(p: dict) -> dtime:
+    h, m = (int(x) for x in str(p["zeit"]).split(":"))
+    return dtime(h, m)
+
+
+def _an_dem_tag(uhr: dtime, tag, tz) -> datetime:
+    """Zeitpunkt (UTC) einer Uhrzeit an einem Tag.
+
+    0.1.64: Gibt es sie an dem Tag nicht (Beginn der Sommerzeit, 2 bis 3 Uhr), gilt der Augenblick der Umstellung. Vorher
+    zählte Python mit der Winterzeit weiter: Ein Fenster von 02:00 bis 03:00 begann genau an seinem Ende und war deshalb
+    bis zum nächsten Tag aktiv.
+    """
+    t = datetime.combine(tag, uhr, tzinfo=tz)
+    danach = t.astimezone(timezone.utc)
+    if danach.astimezone(tz).replace(tzinfo=None, fold=0) == t.replace(tzinfo=None):
+        return danach
+    davor = t.replace(fold=1).astimezone(timezone.utc)
+    winter = davor.astimezone(tz).utcoffset()
+    while danach - davor > timedelta(seconds=1):
+        mitte = davor + (danach - davor) / 2
+        if mitte.astimezone(tz).utcoffset() == winter:
+            davor = mitte
+        else:
+            danach = mitte
+    return danach.replace(second=0, microsecond=0)
+
+
 def _zeitpunkt(p: dict, tag, tz, sonne: Callable) -> datetime | None:
+    """In UTC. None: an diesem Tag gibt es das Sonnenereignis nicht (Polartag, Polarnacht)."""
     if p.get("bezug") == BEZUG_UHR:
-        h, m = (int(x) for x in str(p["zeit"]).split(":"))
-        return datetime.combine(tag, dtime(h, m), tzinfo=tz)
+        return _an_dem_tag(_uhrzeit(p), tag, tz)
     t = sonne("sunrise" if p.get("bezug") == BEZUG_AUFGANG else "sunset", tag)
-    if t is None:
-        return None   # Polartag/-nacht: an diesem Tag kein Fenster
-    return t + timedelta(minutes=int(p.get("versatz", 0)))
+    # 0.1.64: Der Versatz zählt in echten Minuten, auch über eine Zeitumstellung hinweg (vorher an der Uhr an der Wand)
+    return None if t is None else t.astimezone(timezone.utc) + timedelta(minutes=int(p.get("versatz", 0)))
 
 
 def fenster_aktiv(wann: dict | None, jetzt, sonne: Callable) -> bool:
@@ -714,17 +849,18 @@ def fenster_aktiv(wann: dict | None, jetzt, sonne: Callable) -> bool:
     tz = jetzt.tzinfo
     heute = jetzt.date()
     jetzt = jetzt.astimezone(timezone.utc)
-
-    def punkt(p: dict, tag) -> datetime | None:
-        t = _zeitpunkt(p, tag, tz, sonne)
-        return None if t is None else t.astimezone(timezone.utc)
-
+    beginn, ende = wann["beginn"], wann["ende"]
+    if beginn.get("bezug") == ende.get("bezug") == BEZUG_UHR:
+        # Zwei Uhrzeiten: Das Ende liegt am selben Tag oder, wenn es nicht nach dem Beginn kommt, am nächsten
+        a, b = _uhrzeit(beginn), _uhrzeit(ende)
+        return any(_an_dem_tag(a, tag, tz) <= jetzt < _an_dem_tag(b, tag if a < b else tag + timedelta(days=1), tz)
+                   for tag in (heute, heute - timedelta(days=1)))
     for d in range(-2, 2):
         tag = heute + timedelta(days=d)
-        start = punkt(wann["beginn"], tag)
+        start = _zeitpunkt(beginn, tag, tz, sonne)
         if start is None or start > jetzt:
             continue
-        enden = [e for e in (punkt(wann["ende"], tag + timedelta(days=k)) for k in range(-1, 3))
+        enden = [e for e in (_zeitpunkt(ende, tag + timedelta(days=k), tz, sonne) for k in range(-1, 3))
                  if e is not None and e > start]
         if enden and jetzt < min(enden):
             return True
@@ -734,7 +870,7 @@ def fenster_aktiv(wann: dict | None, jetzt, sonne: Callable) -> bool:
 def _punkt_text(p: dict) -> str:
     if p.get("bezug") == BEZUG_UHR:
         return f"{p.get('zeit')} Uhr"
-    v = int(p.get("versatz", 0))
+    v = ganzzahl(p.get("versatz", 0)) or 0
     wort = "Sonnenaufgang" if p.get("bezug") == BEZUG_AUFGANG else "Sonnenuntergang"
     return wort + (f" {'+' if v > 0 else '−'}{abs(v)} min" if v else "")
 
@@ -745,7 +881,7 @@ def profil_kurztext(p: dict) -> str:
              {WAS_ENTITAET: "Werte", WAS_ATTRIBUTE: "Attribute", WAS_FEHLER: "Fehler"}.get(p.get("was"), "?")]
     w = p.get("wann") or {}
     teile.append(f"{_punkt_text(w['beginn'])} bis {_punkt_text(w['ende'])}" if w.get("typ") == "fenster" else "immer")
-    md = int(p.get("mindestdauer") or 0)
+    md = profil_mindestdauer(p)
     if md:
         teile.append(f"erst ab {md} s")
     return " · ".join(teile)
@@ -764,10 +900,12 @@ class Profil:
 
     @classmethod
     def aus_dict(cls, d: dict) -> Profil:
-        return cls(id=str(d["id"]), name=str(d.get("name") or d["id"]), prio=int(d["prio"]),
+        prio, dauer = ganzzahl(d["prio"]), profil_mindestdauer(d)
+        if prio is None or dauer is None:
+            raise ValueError("Prio und Mindestdauer sind ganze Zahlen")
+        return cls(id=str(d["id"]), name=str(d.get("name") or d["id"]), prio=prio,
                    art=d["art"], was=d["was"], wann=dict(d.get("wann") or {"typ": "immer"}),
-                   mindestdauer=int(d.get("mindestdauer") or 0),
-                   ziele=tuple(str(z) for z in d.get("ziele") or []))
+                   mindestdauer=dauer, ziele=tuple(str(z) for z in d.get("ziele") or []))
 
     @property
     def zeitabhaengig(self) -> bool:
@@ -781,9 +919,9 @@ def profile_laden(liste: list | None) -> list[Profil]:
     """Gültige Profile nach Prio sortiert. Ungültige werden übersprungen (nie Absturz)."""
     aus: list[Profil] = []
     gesehen: set[int] = set()
-    for d in liste or []:
+    for d in liste if isinstance(liste, (list, tuple)) else ():
         try:
-            if profil_pruefen(d, []):
+            if not isinstance(d, dict) or profil_pruefen(d, []):       # 0.1.65: Unsinn in der Liste hielt den Start auf
                 continue
             p = Profil.aus_dict(d)
         except (KeyError, TypeError, ValueError):
@@ -938,18 +1076,23 @@ def ziel_pruefen(ziel: str, profil_id: str | None, profile: list[Profil], immer:
             "feste_liste": fest[:10]}
 
 
-def ausduennen(zeilen: list, ist_wichtig: Callable, schluessel: Callable) -> tuple[list, list]:
+def ausduennen(zeilen: list, ist_wichtig: Callable, schluessel: Callable, zeit: Callable | None = None) -> tuple[list, list]:
     """Momentanwerte ausdünnen (0.1.31): je Schlüssel (Entität + Minute) nur die letzte Zeile.
 
     Wichtige Zeilen (Zähler, Ausfall-Markierungen, Fehler-Entitäten) bleiben immer.
-    zeilen ist zeitlich sortiert. Rückgabe (behalten, verworfen), beide in Originalreihenfolge.
+    Rückgabe (behalten, verworfen), beide in Originalreihenfolge.
     Trägt eine verworfene Zeile einen Attributsatz und die behaltene derselben Minute keinen,
     wandert der jüngste davon auf die behaltene (der Satz ginge sonst verloren).
+    zeit: Danach entscheidet sich, welche die letzte ist (bei gleicher Zeit und ohne zeit: die hinterste). 0.1.66: Was HA beim Beenden
+    rettete, ist nicht ganz nach der Zeit sortiert, der letzte Stand verworfener Werte steht am Ende (_sichern). Vorher blieb dann
+    dieser ältere Wert stehen, und die neueren derselben Minute fielen weg, ohne dass es als Lücke galt.
     """
     letzte: dict = {}
     for i, z in enumerate(zeilen):
         if not ist_wichtig(z):
-            letzte[schluessel(z)] = i
+            k = schluessel(z)
+            if zeit is None or k not in letzte or zeit(z) >= zeit(zeilen[letzte[k]]):
+                letzte[k] = i
     behalten: list = []
     verworfen: list = []
     for i, z in enumerate(zeilen):
@@ -959,7 +1102,8 @@ def ausduennen(zeilen: list, ist_wichtig: Callable, schluessel: Callable) -> tup
             verworfen.append(z)
     if verworfen:
         ziel = {schluessel(zeilen[i]): zeilen[i] for i in letzte.values()}
-        for v in reversed(verworfen):   # jüngster Satz zuerst
+        juengste_zuerst = reversed(verworfen) if zeit is None else sorted(reversed(verworfen), key=zeit, reverse=True)
+        for v in juengste_zuerst:
             if getattr(v, "attr_hash", None) is None:
                 continue
             k = ziel.get(schluessel(v))

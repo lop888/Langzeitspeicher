@@ -179,13 +179,17 @@ async def test_datenfehler_quarantaene_nicht_gesichert(hass: HomeAssistant, db: 
     s._store.async_save = AsyncMock(side_effect=OSError("Platte voll"))
     for _ in range(DATENFEHLER_VERSUCHE + 1):
         await _liefern(hass, entry)                  # vorher: Ausnahme ab dem 3. Versuch
-    assert s.offen is not None and s.offen.zeilen == 2
-    assert s._fehler_in_folge > 0                    # Wartezeit, kein Takt-Sturm
-    assert "Quarantäne" in s.stats["letzter_fehler"]
+    # 0.1.63: Sie liegt in der Quarantäne (vorerst nur im Speicher) und hält nichts mehr auf
+    assert s.offen is None and [q.zeilen for q in s.quarantaene] == [2] and s._sicherung_offen
+    assert any("nicht auf die Platte gesichert" in f for f in s.fehler_log)
     s._store.async_save = speichern
+    db.datenfehler = False                                    # der nächste gewöhnliche Wert kommt an, dabei wird nachgeholt
+    hass.states.async_set("sensor.b", "5")
+    await hass.async_block_till_done()
     await _liefern(hass, entry)
-    assert s.offen is None
-    assert [q.zeilen for q in s.quarantaene] == [2]
+    db.datenfehler = True
+    assert db.werte("sensor.b") == [(5.0, None)]
+    assert not s._sicherung_offen and [q.zeilen for q in s.quarantaene] == [2]
     assert (await s._store.async_load())["lieferungen"][0]["datensaetze"]
     # Gegenprobe: behoben, Dienst liefert nach
     db.datenfehler = False
@@ -242,5 +246,7 @@ async def test_eigene_entitaet_zwischengespeichert(hass: HomeAssistant, db: Fals
     eigene = next(e for e in hass.states.async_entity_ids("sensor") if s.eigene_entitaet(e))
     assert s._eigen[eigene] is True
     assert s.eigene_entitaet("sensor.fremd") is False and "sensor.fremd" in s._eigen
-    s._registry_geaendert(None)
+    s._fakten_geaendert([eigene])
+    assert eigene not in s._eigen and "sensor.fremd" in s._eigen        # 0.1.64: nur, was sich geändert hat
+    s._cache_leeren()
     assert not s._eigen

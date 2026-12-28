@@ -119,6 +119,6 @@ def test_python_selbst_wie_erwartet() -> None:
     """Sicherung der Annahmen, auf denen die SQL-Fassung beruht."""
     assert _soll("sensor.x", "1e400") == (True, None, "1e400")
     assert _soll("sensor.x", "1e-400") == (True, 0.0, None)
-    assert _soll("sensor.x", "1_000") == (True, 1000.0, None)
+    assert _soll("sensor.x", "1_000") == (True, None, "1_000")          # ab 0.1.63 Text
     assert _soll("sensor.x", "nan") == (True, None, "nan")
     assert math.copysign(1, _soll("sensor.x", "-0")[1]) == -1

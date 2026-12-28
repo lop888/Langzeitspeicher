@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 
 from homeassistant.core import State, callback
@@ -13,8 +14,18 @@ from .const import (
     FEHLER_AUSNAHMEN_WIEDERHOLEN_S,
     OPT_FEHLER_AUSNAHMEN,
     OPT_FEHLER_ENTITAETEN,
+    SPERRE_KARENZ_S,
 )
-from .logik import FEHLER_OK, WAS_ENTITAET, WAS_FEHLER, ausgeblendet, ausnahme_gueltig, fehler_entitaet
+from .logik import (
+    AKTION_NULL,
+    FEHLER_OK,
+    WAS_ENTITAET,
+    WAS_FEHLER,
+    ausgeblendet,
+    ausnahme_gueltig,
+    fehler_code,
+    fehler_entitaet,
+)
 from .schreiber_zeile import Zeile
 
 
@@ -37,14 +48,25 @@ class AusfallTeil:
           Freigabe / Immer senden     -> normal (auch wenn die alte Ausnahme-Liste greift)
         Eine 0 (wieder gültig) geht immer durch: ein offener Ausfall wird nie festgehalten.
         """
+        eid = st.entity_id
         if not self.fehler_aktiv:
             if self.opt.get(OPT_FEHLER_ENTITAETEN):
                 # 0.1.48: nur verworfen, weil der db-server (noch) keine Fehler-Entitäten kennt
                 self._fehler_verpasst = True
+                # 0.1.64: Ab wann er zählt, steht jetzt fest. Bis der db-server da ist, können Zeitfenster enden und sich
+                # Einstellungen ändern
+                if code == FEHLER_OK:
+                    self._verpasst_ab.pop(eid, None)
+                elif self._ausfall_erlaubt(eid, ab := zeit or st.last_updated):
+                    self._verpasst_ab.setdefault(eid, ab)
             return False
-        eid = st.entity_id
+        if code == FEHLER_OK:
+            self._karenz.pop(eid, None)
         e = self.profil(eid, WAS_FEHLER)
-        if e.erlaubt is None and self._ausgenommen(eid):
+        gesperrt = e.erlaubt is False
+        if e.erlaubt is None and self._ausgenommen(eid) and not self._nie_erlaubt(eid, WAS_FEHLER):
+            gesperrt = True     # 0.1.64: Ein Freigabe-Profil lässt ihn zu einer anderen Uhrzeit zu, also wie ein Sperrfenster
+        elif e.erlaubt is None and self._ausgenommen(eid):
             # Ausgenommen (0.1.27): nichts mehr schreiben. Ein beim Ausnehmen noch offener
             # Ausfall wird einmal mit 0 geschlossen, danach ist die Entität vergessen
             # (wird die Ausnahme entfernt, beginnt die Zählung frisch).
@@ -70,12 +92,17 @@ class AusfallTeil:
                 self.stats["fehler_kurz_verworfen"] += 1
                 self._zaehlen(wartend[3], "fehler_kurz")
             self._fehler_unterdrueckt.pop(eid, None)
-        elif e.erlaubt is False:
-            if self.fehler.code(eid) in (None, FEHLER_OK) and eid not in self._fehler_unterdrueckt:
-                self.stats["fehler_im_fenster"] += 1
-                self._zaehlen(e.profil, "fehler_gesperrt")
-                self._fehler_unterdrueckt[eid] = e.profil
+        elif gesperrt:
+            if eid not in self._fehler_unterdrueckt:
+                if self.fehler.code(eid) in (None, FEHLER_OK):
+                    self.stats["fehler_im_fenster"] += 1
+                    self._zaehlen(e.profil, "fehler_gesperrt")
+                self._fehler_unterdrueckt[eid] = e.profil    # 0.1.64: auch, wenn ein offener nur den Code wechselt
+            if eid in self._fehler_wartet:
+                self._fehler_wartet[eid][0] = code
             return False
+        elif self._in_karenz(eid):
+            return False   # 0.1.64: Die Sperre wurde eben erst entfernt, _profil_minute trägt den Ausfall später nach
         elif e.mindestdauer > 0 and self.fehler.code(eid) in (None, FEHLER_OK):
             w = self._fehler_wartet.get(eid)
             if w is None:
@@ -84,10 +111,30 @@ class AusfallTeil:
             else:
                 w[0] = code   # unknown -> unavailable: Beginn bleibt, Code ist der letzte
             return False
+        elif (w := self._fehler_wartet.pop(eid, None)) is not None:
+            # 0.1.64: Die Mindestdauer gilt nicht mehr (Profil geändert, Zeitfenster vorbei): Der Ausfall zählt ab seinem
+            # Beginn. Vorher kam er später noch einmal, mit dem alten Code und vor dem neuen einsortiert.
+            zeit = w[1]
         c = self.fehler.uebergang(eid, code)
         if c is None:
             return False
         return self._fehler_zeile(eid, c, zeit or st.last_updated)
+
+    def _ausfall_erfassen(self, st: State, zeit: datetime | None = None) -> bool:
+        """Ungültiger Zustand: Fehler-Entität und je nach Lücken-Modus die Markierung bei den Werten (Rückgabe: gesetzt?).
+
+        zeit: ohne Ereignis, am Ende der Startsperre oder eines Zeitfensters. 0.1.64: Die Markierung gehört auch zum
+        Fensterende, vorher stand dort nur der Ausfall.
+        """
+        eid = st.entity_id
+        self._fehler_melden(st, fehler_code(st.state), zeit=zeit)
+        self._werte_gesperrt.pop(eid, None)      # erfasst, _profil_minute muss nichts mehr nachholen
+        f = self.fakten(eid)
+        if self.verfolger.behandeln(eid, self.modus.modus(f), True) != AKTION_NULL:
+            return False
+        self.stats["null_markiert"] += 1
+        self._zeile_anhaengen(st, f, None, None, zeit=zeit)
+        return True
 
     def _fehler_zeile(self, eid: str, c: int, zeit: datetime) -> bool:
         self.puffer.append(Zeile(
@@ -106,19 +153,66 @@ class AusfallTeil:
         return True
 
     @callback
-    def _fehler_faellig(self, alle: bool = False) -> None:
+    def _fehler_faellig(self) -> None:
         """Fehler, deren Mindestdauer abgelaufen ist, mit dem ursprünglichen Zeitpunkt schreiben."""
         if not self._fehler_wartet:
             return
         jetzt = dt_util.utcnow()
         for eid, (code, beginn, faellig, pid) in list(self._fehler_wartet.items()):
-            if not alle and jetzt < faellig:
+            if jetzt < faellig:
                 continue
             del self._fehler_wartet[eid]
             c = self.fehler.uebergang(eid, code)
             if c is not None and self._fehler_zeile(eid, c, beginn):
                 self.stats["fehler_verzoegert"] += 1
                 self._zaehlen(pid, "fehler_lang")
+
+    def _ausfall_erlaubt(self, entity_id: str, zeit: datetime | None = None) -> bool:
+        """Soll ein Ausfall dieser Entität gerade (oder zum Zeitpunkt zeit) erfasst werden (Option, Regeln, Profile, Ausnahmen)?"""
+        if not self.opt.get(OPT_FEHLER_ENTITAETEN) or not self.wird_geschrieben(entity_id, zeitfenster_pruefen=False, zeit=zeit):
+            return False
+        e = self.profil(entity_id, WAS_FEHLER, zeit)
+        return not self._ausgenommen(entity_id) if e.erlaubt is None else e.erlaubt
+
+    def _nicht_erfasst(self, entitaeten: list[str] | None = None) -> tuple[list[str], list[str]]:
+        """Bevor sich Einstellungen (alle) oder Labels (entitaeten) ändern: Wessen Werte und wessen laufender Ausfall
+        werden gerade nicht erfasst?"""
+        werte, ausfaelle = [], []
+        for st in self.hass.states.async_all() if entitaeten is None else map(self.hass.states.get, entitaeten):
+            if st is None:
+                continue
+            if st.state in self.ungueltig:
+                if not self._ausfall_erlaubt(st.entity_id):
+                    ausfaelle.append(st.entity_id)
+            elif not self.wird_geschrieben(st.entity_id, zeitfenster_pruefen=False):
+                werte.append(st.entity_id)
+        return werte, ausfaelle
+
+    def _nach_aenderung(self, werte: Iterable[str], ausfaelle: Iterable[str]) -> None:
+        """0.1.64: Einstellungen oder Labels haben sich geändert. werte, ausfaelle: Stand davor (_nicht_erfasst).
+
+        Was nicht mehr erfasst wird, endet. Was neu erfasst wird, trägt _profil_minute nach – vorher fehlte es bis zur
+        nächsten Änderung des Sensors oder bis zum HA-Neustart, und bei einem wieder aufgenommenen Zähler galt so lange der
+        Stand von vor dem Ausschluss.
+        Ein laufender Ausfall zählt dabei erst nach SPERRE_KARENZ_S: Oft wird eine Sperre nur verschoben, aus dem einen
+        Profil heraus und in ein anderes hinein. Vorher trug der Minutentakt ihn dazwischen ein, und er stand danach als
+        laufend in der Liste, obwohl gesperrt. Endet nur ein Zeitfenster, wartet lzs nicht.
+        """
+        for eid in werte:
+            self._werte_gesperrt.setdefault(eid, None)
+        ab = self.hass.loop.time() + SPERRE_KARENZ_S     # nicht nach der Uhr: Die kann verstellt werden
+        self._karenz = {eid: self._karenz.get(eid, ab) for eid in (*self._karenz, *ausfaelle) if self._ausfall_erlaubt(eid)}
+        for eid in (*self._karenz, *ausfaelle):
+            self._fehler_unterdrueckt.setdefault(eid, None)
+        for eid in [e for e in self._fehler_wartet if not self._ausfall_erlaubt(e)]:
+            # Mindestdauer noch nicht erreicht und jetzt gesperrt: wie ein Ausfall, der in der Sperre beginnt
+            del self._fehler_wartet[eid]
+            self._fehler_unterdrueckt[eid] = None
+        self._ausfaelle_ohne_aufzeichnung_schliessen()      # zuletzt: So bleibt auch oben niemand vorgemerkt, der nie dran ist
+
+    def _in_karenz(self, entity_id: str) -> bool:
+        # Geänderte Labels wirken gleich, _nach_aenderung kommt erst einige Sekunden später (_vorschau_verzoegert)
+        return self.hass.loop.time() < self._karenz.get(entity_id, 0) or entity_id in self._vor_registry[1]
 
     def _ausgenommen(self, entity_id: str) -> bool:
         a = self._ausgenommen_cache.get(entity_id)
@@ -130,25 +224,25 @@ class AusfallTeil:
         return a
 
     def _ausfaelle_ohne_aufzeichnung_schliessen(self) -> None:
-        """0.1.47: Wird eine Entität nach einer Regeländerung nicht mehr gespeichert (Ausschluss,
-        „Nie senden“, dauerhaftes Sperr-Profil, Beta-Modus), endet ihr offener Ausfall jetzt.
+        """0.1.47: Werden die Ausfälle einer Entität nach einer geänderten Einstellung nicht mehr erfasst (Ausschluss,
+        „Nie senden“, dauerhaftes Sperr-Profil, Ausnahme, Beta-Modus), endet ihr offener Ausfall jetzt.
 
         Wie 0.1.27 bei den Ausnahmen: einmal mit 0 schließen, danach ist die Entität vergessen.
         Vorher blieb der Ausfall offen, solange der Sensor ungültig war – bei einem toten Sensor
         (der übliche Grund für den Ausschluss) für immer, auch über Neustarts. Nur gerade durch
         ein Zeitfenster gesperrte Entitäten bleiben: Dort läuft die Aufzeichnung weiter.
+        0.1.64: auch bei Sperr-Profilen und Ausnahmen, die nur die Ausfälle betreffen, nach dem Start (sobald der Stand aus
+        der DB bekannt ist), nach geänderten Labels und wenn die Ausfall-Erfassung ganz abgeschaltet wird.
         """
-        if not self.fehler_aktiv:
+        if not getattr(self.db, "mit_fehler", False):
             return
+        alle = self.passiv or not self.opt.get(OPT_FEHLER_ENTITAETEN)
         jetzt = dt_util.utcnow()
         # auch Ausfälle in der Mindestdauer bzw. im Sperrfenster: Sie würden sonst später noch
         # geschrieben (Takt, Fensterende), ohne dass sie je jemand schließt
         for eid in {*self.fehler.offene(), *self._fehler_wartet, *self._fehler_unterdrueckt}:
-            if self.wird_geschrieben(eid, zeitfenster_pruefen=False):
-                continue
-            e = self.profil(eid, WAS_ENTITAET)
-            if e.erlaubt is False and e.profil is not None and any(
-                    p.id == e.profil and p.zeitabhaengig for p in self.profile):
+            if not (alle or self.eigene_entitaet(eid) or self._nie_erlaubt(eid, WAS_ENTITAET)
+                    or self._nie_erlaubt(eid, WAS_FEHLER)):
                 continue
             offen = self.fehler.offen(eid)
             self.fehler.vergessen(eid)

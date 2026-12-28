@@ -289,7 +289,7 @@
         },
         "profil": {
           "name": "Forma",
-          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+          "description": "id, name, prio (numerus integer 1–99), art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer (secundae integrae, 0–3600), ziele"
         }
       }
     },
@@ -359,6 +359,18 @@
           "name": "Inscriptio",
           "description": "Tantum necessarium si plures inscriptiones oneratae sunt."
         },
+        "quelle_entitaet": {
+          "name": "Ens originis",
+          "description": "Unum ens ex Home Assistant, e.g. sensor.strom1 – etiam ibi iam deletum. Sine ente destinato eodem nomine in lzs transit (1:1). Tum filtrum, delectum et exclusionem omittere"
+        },
+        "ziel_entitaet": {
+          "name": "Ens destinatum",
+          "description": "In hoc ens lzs scribere, non eodem nomine – solum ubi proprium valorem non habet. Unitas et genus congruere debent"
+        },
+        "uebergang": {
+          "name": "Transitus (solum numeratores)",
+          "description": "pruefen: scribit solum si status originis cum statu destinati credibiliter cohaeret; fortlaufend: idem numerator novo nomine; neuer_zaehler: alius numerator, status tum salit"
+        },
         "zeitraum": {
           "name": "Spatium temporis",
           "description": "von_bis, bis (omnia usque ad tempus), seit (a tempore usque ad nunc) aut alles (omnia)"
@@ -409,6 +421,18 @@
           "name": "Inscriptio",
           "description": "Tantum necessarium si plures inscriptiones oneratae sunt."
         },
+        "quelle_entitaet": {
+          "name": "Ens originis",
+          "description": "Unum ens ex Home Assistant, e.g. sensor.strom1 – etiam ibi iam deletum. Sine ente destinato eodem nomine in lzs transit (1:1). Tum filtrum, delectum et exclusionem omittere"
+        },
+        "ziel_entitaet": {
+          "name": "Ens destinatum",
+          "description": "In hoc ens lzs scribere, non eodem nomine – solum ubi proprium valorem non habet. Unitas et genus congruere debent"
+        },
+        "uebergang": {
+          "name": "Transitus (solum numeratores)",
+          "description": "pruefen: scribit solum si status originis cum statu destinati credibiliter cohaeret; fortlaufend: idem numerator novo nomine; neuer_zaehler: alius numerator, status tum salit"
+        },
         "zeitraum": {
           "name": "Spatium temporis",
           "description": "von_bis, bis (omnia usque ad tempus), seit (a tempore usque ad nunc) aut alles (omnia)"
@@ -454,6 +478,156 @@
     "import_abbrechen": {
       "name": "Importatio: abrumpere",
       "description": "Importationem currentem sistit; quod importatum est, manet.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones oneratae sunt."
+        }
+      }
+    },
+    "export_vorschau": {
+      "name": "Exportatio: praevisio",
+      "description": "Exportationem valorum horariorum ex lzs in statisticas diuturnas HA parat et numerat quae scriberet – nihil scribit.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones oneratae sunt."
+        },
+        "quelle_entitaet": {
+          "name": "Ens originis",
+          "description": "Unum ens ex lzs. Sine ente destinato eodem nomine in Home Assistant transit (1:1). Tum filtrum, delectum et exclusionem omittere"
+        },
+        "ziel_entitaet": {
+          "name": "Ens destinatum",
+          "description": "In hoc ens Home Assistant scribere, non eodem nomine. Unitas et genus congruere debent"
+        },
+        "uebergang": {
+          "name": "Transitus (solum numeratores)",
+          "description": "pruefen: scribit solum si status originis cum statu destinati credibiliter cohaeret; fortlaufend: idem numerator novo nomine; neuer_zaehler: alius numerator, saltus pro consumptione non numeratur"
+        },
+        "zeitraum": {
+          "name": "Spatium",
+          "description": "von_bis (a/ad), bis (omnia usque ad tempus), seit (a tempore) aut alles (omnia) – solae horae integrae et peractae"
+        },
+        "von": {
+          "name": "Ab",
+          "description": "Initium (pro von_bis et seit)"
+        },
+        "bis": {
+          "name": "Ad",
+          "description": "Finis (pro von_bis et bis)"
+        },
+        "filter": {
+          "name": "Colum",
+          "description": "regeln: quod lzs secundum regulas et formas servat (cum delectu); alle: totum registrum lzs; nur_auswahl: solus delectus"
+        },
+        "auswahl": {
+          "name": "Delectus",
+          "description": "Entia aut exemplaria cum * (e. g. sensor.gas*), cum regeln addita"
+        },
+        "ausschluss": {
+          "name": "Exclusio",
+          "description": "Entia aut exemplaria numquam exportata"
+        },
+        "modus": {
+          "name": "Modus scribendi",
+          "description": "fehlende: solae horae quae in statisticis HA desunt (exstantes manent); ueberschreiben: horas exstantes substituit, valores veteres prius servantur"
+        },
+        "bei_abweichung": {
+          "name": "Si summa discrepat",
+          "description": "Numeratores: si lacuna expleta cum proximo versu exstante non cohaeret – ueberspringen (solum nuntiare) aut schreiben (ibi saltus manet)"
+        },
+        "minmax": {
+          "name": "Minimum/maximum",
+          "description": "Minimum et maximum ex datis rudibus deducere dum exstant; aliter vacua manent"
+        },
+        "unveraendert": {
+          "name": "Horae sine novo valore",
+          "description": "Horas quoque scribere quibus nullus novus valor venit (lzs ultimum producit). Praefinito inactivum: lzs scit sensorem illo tempore praesto fuisse solum per entia errorum aut notas defectus; in numeratoribus omissio consumptionem non mutat"
+        },
+        "neu_anlegen": {
+          "name": "Statisticas creare",
+          "description": "Entia quoque scribere quibus Home Assistant nondum statisticas diuturnas habet. Genus secundum state_class entis; si Home Assistant ens non novit, secundum librum lzs (ultima nota state_class et unitas)"
+        },
+        "art_unbekannt": {
+          "name": "Genus entium ignotorum",
+          "description": "Pro entibus quae Home Assistant non novit et quorum state_class ne liber lzs quidem novit: ueberspringen (praeterire, praefinitum), messwert (media horaria) aut zaehler (status et summa, ut total_increasing). Numeratores repugnantes quoque diiudicat (zaehler). Solum cum filter nur_auswahl et entibus singillatim nominatis, sine exemplaribus – numquam coniectatur"
+        }
+      }
+    },
+    "export_starten": {
+      "name": "Exportatio: incipere",
+      "description": "Valores horarios ex lzs in statisticas diuturnas HA scribit (in recessu, ens post ens). Praefinitum: solae horae deficientes.",
+      "fields": {
+        "entry_id": {
+          "name": "Inscriptio",
+          "description": "Tantum necessarium si plures inscriptiones oneratae sunt."
+        },
+        "quelle_entitaet": {
+          "name": "Ens originis",
+          "description": "Unum ens ex lzs. Sine ente destinato eodem nomine in Home Assistant transit (1:1). Tum filtrum, delectum et exclusionem omittere"
+        },
+        "ziel_entitaet": {
+          "name": "Ens destinatum",
+          "description": "In hoc ens Home Assistant scribere, non eodem nomine. Unitas et genus congruere debent"
+        },
+        "uebergang": {
+          "name": "Transitus (solum numeratores)",
+          "description": "pruefen: scribit solum si status originis cum statu destinati credibiliter cohaeret; fortlaufend: idem numerator novo nomine; neuer_zaehler: alius numerator, saltus pro consumptione non numeratur"
+        },
+        "zeitraum": {
+          "name": "Spatium",
+          "description": "von_bis (a/ad), bis (omnia usque ad tempus), seit (a tempore) aut alles (omnia) – solae horae integrae et peractae"
+        },
+        "von": {
+          "name": "Ab",
+          "description": "Initium (pro von_bis et seit)"
+        },
+        "bis": {
+          "name": "Ad",
+          "description": "Finis (pro von_bis et bis)"
+        },
+        "filter": {
+          "name": "Colum",
+          "description": "regeln: quod lzs secundum regulas et formas servat (cum delectu); alle: totum registrum lzs; nur_auswahl: solus delectus"
+        },
+        "auswahl": {
+          "name": "Delectus",
+          "description": "Entia aut exemplaria cum * (e. g. sensor.gas*), cum regeln addita"
+        },
+        "ausschluss": {
+          "name": "Exclusio",
+          "description": "Entia aut exemplaria numquam exportata"
+        },
+        "modus": {
+          "name": "Modus scribendi",
+          "description": "fehlende: solae horae quae in statisticis HA desunt (exstantes manent); ueberschreiben: horas exstantes substituit, valores veteres prius servantur"
+        },
+        "bei_abweichung": {
+          "name": "Si summa discrepat",
+          "description": "Numeratores: si lacuna expleta cum proximo versu exstante non cohaeret – ueberspringen (solum nuntiare) aut schreiben (ibi saltus manet)"
+        },
+        "minmax": {
+          "name": "Minimum/maximum",
+          "description": "Minimum et maximum ex datis rudibus deducere dum exstant; aliter vacua manent"
+        },
+        "unveraendert": {
+          "name": "Horae sine novo valore",
+          "description": "Horas quoque scribere quibus nullus novus valor venit (lzs ultimum producit). Praefinito inactivum: lzs scit sensorem illo tempore praesto fuisse solum per entia errorum aut notas defectus; in numeratoribus omissio consumptionem non mutat"
+        },
+        "neu_anlegen": {
+          "name": "Statisticas creare",
+          "description": "Entia quoque scribere quibus Home Assistant nondum statisticas diuturnas habet. Genus secundum state_class entis; si Home Assistant ens non novit, secundum librum lzs (ultima nota state_class et unitas)"
+        },
+        "art_unbekannt": {
+          "name": "Genus entium ignotorum",
+          "description": "Pro entibus quae Home Assistant non novit et quorum state_class ne liber lzs quidem novit: ueberspringen (praeterire, praefinitum), messwert (media horaria) aut zaehler (status et summa, ut total_increasing). Numeratores repugnantes quoque diiudicat (zaehler). Solum cum filter nur_auswahl et entibus singillatim nominatis, sine exemplaribus – numquam coniectatur"
+        }
+      }
+    },
+    "export_abbrechen": {
+      "name": "Exportatio: abrumpere",
+      "description": "Exportationem currentem sistit; quod scriptum est, manet.",
       "fields": {
         "entry_id": {
           "name": "Inscriptio",

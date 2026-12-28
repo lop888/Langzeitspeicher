@@ -377,3 +377,28 @@ async def test_zeitumstellung_wird_abgelehnt(hass: HomeAssistant, wert: str, tex
     assert zeitpunkt("2026-10-25T02:30:00+01:00") == datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc)
     assert zeitpunkt("2026-10-25 03:30:00") == datetime(2026, 10, 25, 2, 30, tzinfo=timezone.utc)
 
+
+
+async def test_einschalten_ohne_db_server(hass: HomeAssistant, freezer) -> None:
+    """0.1.64: Laufende Ausfälle zählen ab dem Einschalten, auch wenn der db-server erst eine Stunde später da ist."""
+    db = PassivDB()
+    entry = await _einrichten(hass, db, **_FEHLER, **{OPT_BETA_ACTIVE: False, OPT_FEHLER_AUSNAHMEN: []}, beta_modus="durchgehend",
+                              nie_senden=["sensor.nie"])
+    s = entry.runtime_data.schreiber
+    for e in ("sensor.a", "sensor.nie"):
+        hass.states.async_set(e, "1")
+        hass.states.async_set(e, "unavailable")
+    await hass.async_block_till_done()
+    await _liefern(hass, entry)
+    db.ausfall = True
+    freezer.tick(timedelta(minutes=10))
+    ein = dt_util.utcnow()
+    await _optionen(hass, entry, **{OPT_BETA_ACTIVE: True})
+    freezer.tick(timedelta(hours=1))
+    db.ausfall = False
+    s._naechster_versuch = None
+    for _ in range(3):
+        await _liefern(hass, entry)
+    nr = db.nr("sensor.a#f1g")
+    assert [(r[0], r[2]) for r in db.messung if r[1] == nr] == [(ein, 2.0)]
+    assert "sensor.nie#f1g" not in db.register

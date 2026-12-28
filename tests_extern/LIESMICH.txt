@@ -37,6 +37,34 @@ e2e/test_e2e_ungewoehnlich.py – (Prüfung 21.12.2026, 0.1.57) echte HA-Testins
     Zeitlimit bricht ab, asyncpg rollt beim Zurückgeben selbst zurück. Für die Daten folgenlos.
     0.1.57: Dauerlauf mit den Zufallswerten 21–30, beide Varianten: 20 von 20.
 
+e2e/test_e2e_jede_stelle.py – (Prüfung 25.12.2026, 0.1.63) Ein fester Ablauf mit rund 330 Aufrufen an die Datenbank; jeder davon
+    scheitert einmal, auf fünf Arten. Danach muss alles stehen wie ohne Störung. Standard ist jede 23. Stelle, alle mit
+    STELLEN=0:400:1 (rund zwei Stunden). Das Gegenstück für die Platte, samt Abstürzen, ist tests/test_platte_jede_stelle_0163.py.
+e2e/test_e2e_start_stoerung.py – (0.1.63) Beim Einrichten bleibt jeder Aufruf einmal hängen oder HA bricht genau dort ab, beim
+    Beenden schweigt der db-server ab jeder Stelle. Geprüft: Zeit bis zum Ende, keine Verbindung, kein Task und kein zweiter
+    Schreiber bleiben übrig, kein Wert fehlt.
+Für e2e/ asyncpg ab 0.32 nehmen (das bekommt auch jede neue Installation). Mit 0.31 wartet der Treiber bei einer Verbindung, die nur noch
+    hängt, ohne Ende auf seinen eigenen Abbruch, und vier von sechs Dauerläufen scheitern, mit 0.1.65 genauso wie mit 0.1.66.
+e2e/test_e2e_paket_identitaet.py – (Nachprüfung von 0.1.65, 0.1.66) Der db-server ist weg, und beim Schreiben eines Pakets scheitert auf der HA-Platte
+    ein Schritt: vor, bei oder nach dem Umbenennen, einmal oder mehrmals. Danach läuft HA weiter, stürzt ab oder wird beendet. Gezählt
+    wird in den Tabellen: messung jeden Wert genau einmal, lieferung jede UUID genau einmal. Als root dazu auf einem eigenen ext4-Abbild,
+    das mitten im Schreiben wirklich anhält (echtes EIO, danach nur noch da, was auf der Platte stand), und auf einer vollen Platte.
+    Rund zwei Minuten. Gegenprobe mit 0.1.65: E2E_NUR_TABELLEN=1, 35 von 154 scheitern, 16 davon mit doppelten Zeilen in messung.
+e2e/test_e2e_neustart_im_ausfall.py – (0.1.63) HA startet neu, während der db-server weg ist: Was zeigt werte() danach?
+e2e/test_e2e_keine_gerade_linie.py – (0.1.65) HA stürzt ab, endet oder steht still, mit und ohne db-server: Zwischen dem letzten Wert davor
+    und dem ersten danach muss im feinen Verlauf eine Zeile ohne Wert stehen, sonst zieht Grafana eine gerade Linie. Gegen 0.1.64:
+    18 von 40 Abläufen gescheitert. test_e2e_letzte_lieferungen.py prüft die Abfrage dazu einzeln.
+e2e/test_e2e_zurueckgespielt.py – (0.1.65) Die Datenbank wird mit pg_dump gesichert und später mit pg_restore zurückgespielt, während HA
+    weiterläuft, neu startet, aus ist oder mittendrin schreibt. Danach muss jeder Wert unter seinem Namen stehen, die verlorene Zeit eine
+    Lücke sein. LZS_SAATEN und LZS_SAAT_AB wählen die Folgen. Dazu die Befehle aus der README Wort für Wort, die
+    Sicherung von vor dem Umstieg der stabilen Fassung und eine Entität, die in der Datenbank gelöscht wird. Gegen 0.1.64 landen Werte
+    unter fremden Namen.
+e2e/test_e2e_db_platte_voll.py – (0.1.65) Die Festplatte des db-servers läuft mehrmals voll und wird wieder frei, HA schreibt weiter.
+    Braucht einen Cluster auf einer eigenen kleinen Platte, siehe oben in der Datei (LZS_PG_PLATTE), sonst übersprungen.
+e2e/test_e2e_zwischenstand.py – (0.1.65) HA startet bei jedem Stand der Datenbank von 4 bis 18 und schreibt weiter, während der Rest eingespielt wird.
+e2e/test_e2e_logbuch_zufall.py – (0.1.63) Zufällige Umbenennungen, Einheiten, Ausfälle und Neustarts gegen eine einfache zweite
+    Rechnung. LB_SAATEN=von:bis wählt die Folgen.
+
 gleichzeitig/archiv_gleichzeitig.py – (Prüfung 21.12.2026) Import ins Archiv, Job lzs_archiv_tag und Leser gleichzeitig
     auf drei Verbindungen. Am Ende: jede bestätigte Stunde genau einmal mit den zuerst gesendeten Werten, Tageswerte
     gleich einer frischen Rechnung, alle Blöcke komprimiert, keine Merker übrig; Deadlocks werden eigens gezählt.
@@ -69,6 +97,8 @@ zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 bis 0
                 archiv_tag, und dass von den Rohdaten der letzten 10 Tage und den Fehler-Entitäten nichts fehlt.
                 Seit 0.1.51 auch die Tabelle der festgehaltenen Ausfälle (ausfall_marke): jeder Ausfall über eine
                 Markierung, dessen Rohdaten gelöscht sind, steht genau einmal da, mit dem richtigen Ende.
+                Seit 0.1.63 mit --gemischt dazu vier Entitäten, die abwechselnd Zahlen und Texte liefern (bekannte Grenze
+                dazu in der README).
     gezielt.py  13 feste Fälle zu den Befunden vom 19.12.2026 (jeder trifft genau eine Stelle; sechs zu 017, vier zu 018,
                 drei zu den Korrekturen in 0.1.51: nachzuegler, behalten_doppelt, marke_gleichstand).
     Cluster einrichten (einmal, als root; Port und Pfade frei wählbar):
@@ -104,6 +134,9 @@ zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 bis 0
     Umstieg. Die fehlenden Skripte werden am Umstiegstag eingespielt (Dauer und Warnungen je Skript stehen im Ergebnis
     unter "umstieg_skripte"), danach wird geprüft wie sonst. Das ist der Weg, den die stabile Datenbank lzs einmal geht.
     Nur gegen den Wegwerf-Cluster: sim.py löscht dort alle Datenbanken z_* und die Rollen lzs_z_writer/_reader.
+    Seit 0.1.65: --board (Kennzahlen, Fehler-Boards, Rangliste, aktuell, import_bestand gegen die zweite Rechnung), --echt (Verhalten
+    wie im echten Haus: Zahlen, Zähler, Schalter, Texte), --gemischt (Lieferungen durcheinander) und --schnell (SQL 862 eingespielt, die
+    Fassungen aus 018 und 009 daneben: _luecken(), werte() und ltss_kompat müssen Zeile für Zeile dasselbe liefern).
     0.1.57 (016 mit der Sperre in archiv_importieren): 4 Läufe (2 mit --stabil und Umstieg 12 → 18, 1 mit Nachzüglern),
     46 Prüfpunkte, 2.114.057 Einzelvergleiche ohne Abweichung; gezielt.py 13 von 13.
     0.1.56 (Prüfung 21.12.2026): 7 Läufe mit --stabil (1.406.632 Einzelvergleiche) und 5 Standardläufe über beide
@@ -130,3 +163,46 @@ zufall/ – Zufallstest der Server-Funktionen (Prüfung 19.12.2026, 0.1.49 bis 0
     "alt15" (15-Minuten-Stufe vor start_neu) und "gleichstand_alt" (Anfangswert eines Rasters hängt an mehreren
     verschiedenen Zahlen in derselben Mikrosekunde, deren Rohzeilen schon gelöscht sind – dann gilt der letzte Wert
     der Stufe, und welche der Zahlen dort steht, ist nicht festgelegt).
+
+strom/ – Stromausfall (Prüfung 25.12.2026, 0.1.65). strom_weg.py hält ein ext4 sofort an: Was noch nicht auf der Platte steht, ist
+    verloren, wie nach einem echten Stromausfall. Aufbau der Prüfung: PostgreSQL (fsync = on) und das HA-Verzeichnis liegen je auf einem
+    eigenen Abbild, ein echtes HA schreibt rund 15 Ereignisse je Sekunde, und zu zufälligen Zeiten ist der Strom weg – beim db-server,
+    bei HA oder bei beiden, auch mitten in einem Ausfall des db-servers. Danach jedes Ereignis gegen die Datenbank: Fehlen darf nur,
+    was in den Sekunden vor einem Stromausfall von HA geschah, nichts ist doppelt oder falsch, und kein Lebenszeichen deckt etwas
+    Fehlendes ab. Dasselbe ohne HA an jeder einzelnen Schreibstelle: tests/test_stromausfall_0165.py.
+
+wechsel/ – Versionswechsel mit echtem HA (Prüfung 28.12.2026, 0.1.66). wechsel.py startet den Befehl hass mit der stabilen Fassung und der Beta,
+    taktgeber/ erzeugt darin sechs Ereignisse je Sekunde. Alt, neu, wieder alt, wieder neu, jeder Wechsel während die Datenbank weg ist, dazu
+    ein harter Abbruch. Danach jedes Ereignis gegen die Datenbank: genau einmal, mit Zeit und Wert. Rund 15 Minuten. Aufruf steht oben in der Datei.
+
+uhr/ – falsche Uhr am db-server (Prüfung 25.12.2026, 0.1.65). Cluster unter libfaketime wie bei zufall/, aber mit laufendem Job-Dienst
+    und FAKETIME_TIMESTAMP_FILE mit einem Versatz ("+0", "+400d", "-11y"). uhr_db.py liefert wie HA mit der richtigen Zeit weiter,
+    stellt die Uhr falsch, nach einigen Minuten wieder richtig und prüft gleich danach und zwei Nächte später Rohdaten, Stufen,
+    Zeitmittel, werte(), Lücken und Jobs.
+        python3 tests_extern/uhr/uhr_db.py --port 55440 --uhr /pfad/uhr --falsch 340 [--absichern] +0 -11y -2h +20m +2d +400d
+    Ohne --absichern (SQL 861) schlagen -11y, +2d und +400d an.
+
+mutation/ – ein kleiner Fehler in jeder Zeile (Prüfung 25.12.2026, 0.1.65): fehler_ueberall.py baut Vergleiche, Bedingungen, Zuweisungen
+    und Rückgaben einzeln um und sieht nach, ob ein Test es merkt. Was niemand merkt, ist gleichwertig – oder dort fehlt ein Test.
+    Aufruf steht oben in der Datei. Rund 4.000 Fehler im Kern, zwei Prozessoren, gut zwei Stunden.
+    Danach für die Übrigen Tests schreiben (tests/test_*_tabelle_0165.py) und nur diese noch einmal prüfen: MUT_NUR=<Liste>
+    MUT_TESTS=lieferung_tabelle MUT_BUDGET=9999, das dauert ein bis zwei Minuten.
+    sql_ueberall.py macht dasselbe mit den Funktionen und Sichten am db-server: Fehler einbauen, dann muss ihn die zweite Rechnung aus
+    zufall/ bemerken. Lesende Funktionen in einer Transaktion, Jobs auf einer Kopie, die ein paar simulierte Tage weiterläuft.
+        LZS_ZUFALL_UHR_55440=/pfad/uhr python3 tests_extern/mutation/sql_ueberall.py --port 55440 --saat 1 --nur _luecken --aus ergebnis.json
+
+umstieg/ – der Umstieg der stabilen Datenbank (Prüfung 26.12.2026, 0.1.65). umstieg_abbruch.py bricht jedes Skript an jeder Anweisung
+    einmal ab (SSH weg, Strom weg) und lässt danach umstieg_stabil.sh laufen: Es muss alles stehen wie ohne Abbruch. umstieg_gross.sh
+    misst die Dauer je Skript. In echter Größe (17,5 Mio. Rohzeilen, 1,5 GB) dauerte der ganze Umstieg 17 s, davon 11 s die Sicherung.
+
+tempo/ – Schreib- und Lesetempo in echter Größe (Prüfung 26.12.2026, 0.1.65). gross_bauen.py baut die Datenbank (2.250 Entitäten,
+    17,5 Mio. Rohzeilen, auf Wunsch fünf Jahre Bestand), lesen.py misst werte() und die Abfragen der Boards, schreiben.py die Lieferungen,
+    gleichzeitig.py beides zusammen mit allen Jobs, test_rechenzeit.py die Rechenzeit in Home Assistant, test_speicher.py den
+    Arbeitsspeicher dort über LZS_TAGE simulierte Tage und test_import_export_viele.py Import und Export über Hunderte Entitäten. Zum Messen den
+    Rechner in Ruhe lassen: Läuft etwas daneben, verdoppeln sich die Zeiten leicht.
+
+Falle: libfaketime (zufall/, uhr/, mutation/) verträgt keine Zeitsignale. PostgreSQL liest beim Ablauf eines Zeitlimits (statement_timeout,
+    lock_timeout, deadlock_timeout) die Uhr, libfaketime öffnet dafür eine Datei, und trifft das Signal mitten in malloc, stürzt der
+    Prozess ab („malloc(): unsorted double linked list corrupted“, Signal 6). Mit gewöhnlichen Abfragen, ohne TimescaleDB und ohne lzs,
+    15 Abstürze in einer Minute; ohne libfaketime 33.400 Zeitsignale ohne einen. Darum in diesen Clustern deadlock_timeout = '1h'
+    setzen und keine Zeitlimits verwenden.

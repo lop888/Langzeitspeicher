@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 import pg_schranke
+from testumgebung import pool_zeitgeber  # noqa: F401  (Fixture; leitet dabei auch den alten Namen des HA-Testpakets um)
 
 
 @pytest.fixture(autouse=True)

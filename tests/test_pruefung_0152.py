@@ -37,7 +37,7 @@ async def test_wartender_fehler_faellt_weg_wenn_sensor_in_sperre_gueltig_wird(ha
     hass.states.async_set("sensor.a", "2")
     await hass.async_block_till_done()
     assert "sensor.a" not in s._fehler_wartet
-    s._fehler_faellig(alle=True)
+    s._fehler_faellig()
     await _liefern(hass, entry)
     assert F not in db.register or db.werte(F) == []
 

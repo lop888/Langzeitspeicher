@@ -6,6 +6,7 @@ dem Recorder (einlesen.py): dieselben Regeln, aber zu einem Zeitpunkt in der Ver
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 
 from homeassistant.core import Event, callback
@@ -21,6 +22,8 @@ from .const import (
     OPT_BETA_WINDOW_LEN,
     OPT_BETA_WINDOW_START,
     OPT_FEHLER_AUSNAHMEN,
+    VORSCHAU_RUHE_S,
+    VORSCHAU_SPAETESTENS_S,
 )
 from .logik import (
     ART_FREIGABE,
@@ -45,28 +48,37 @@ from .schreiber_zeile import _IndexSicht
 class RegelTeil:
     """Teil des Schreibers (siehe schreiber.py). Kein eigener Zustand: Alle Felder legt Schreiber.__init__ an."""
 
-    def wird_geschrieben(self, entity_id: str, zeitfenster_pruefen: bool = True) -> bool:
+    def wird_geschrieben(self, entity_id: str, zeitfenster_pruefen: bool = True, zeit: datetime | None = None) -> bool:
         """Die eine Entscheidung für Schreiben UND Anzeige.
 
         Eigene Entitäten sind immer ausgeschlossen, egal welcher Beta-Modus gilt.
+        zeit (0.1.64): Profile zu diesem Zeitpunkt statt jetzt prüfen.
         """
         if self.eigene_entitaet(entity_id):
             return False
-        p = self.profil(entity_id, WAS_ENTITAET)
+        p = self.profil(entity_id, WAS_ENTITAET, zeit)
         if p.erlaubt is False:
             return False   # Nie senden / Sperre: auch im Beta-Betrieb
         if not BETA:
             return True if p.erlaubt else self.soll_speichern(entity_id)
+        return self._beta_erlaubt(entity_id, (lambda: True) if p.erlaubt else (lambda: self.soll_speichern(entity_id)),
+                                  dt_util.now().minute if zeitfenster_pruefen else None)
+
+    def _beta_erlaubt(self, entity_id: str, nach_regeln: Callable[[], bool], minute: int | None = None) -> bool:
         return beta_erlaubt(
             aktiv=bool(self.opt.get(OPT_BETA_ACTIVE)),
             modus=self.opt.get(OPT_BETA_MODE),
             test_label=self.opt.get(OPT_BETA_LABEL),
             labels=self.fakten(entity_id).labels,
-            minute=dt_util.now().minute if zeitfenster_pruefen else None,
+            minute=minute,
             fenster_start=int(self.opt.get(OPT_BETA_WINDOW_START, 0)),
             fenster_laenge=int(self.opt.get(OPT_BETA_WINDOW_LEN, 5)),
-            nach_regeln=(lambda: True) if p.erlaubt else (lambda: self.soll_speichern(entity_id)),
+            nach_regeln=nach_regeln,
         )
+
+    def _beta_laesst_zu(self, entity_id: str) -> bool:
+        """Beta-Betrieb: Ist die Entität überhaupt dabei (Test-Label)? Das geht auch „Immer senden“ und Freigaben vor."""
+        return not BETA or self._beta_erlaubt(entity_id, lambda: True)
 
     def nach_einstellungen(self, entity_id: str) -> bool:
         """Würde die Entität nach Regeln, Immer/Nie senden und Profilen gerade gespeichert? (ohne Beta-Betrieb)"""
@@ -186,6 +198,8 @@ class RegelTeil:
     @callback
     def _vorschau_verzoegert(self, _now: datetime) -> None:
         self._vorschau_spaeter = None
+        vorher, self._vor_registry = self._vor_registry, (set(), set())
+        self._nach_aenderung(*vorher)
         self.vorschau_aktualisieren()
 
     def index_entitaeten(self):
@@ -221,6 +235,8 @@ class RegelTeil:
         self._profil_treffer.pop(entity_id, None)
         self._fehler_wartet.pop(entity_id, None)
         self._fehler_unterdrueckt.pop(entity_id, None)
+        self._karenz.pop(entity_id, None)
+        self._verpasst_ab.pop(entity_id, None)
         self._werte_gesperrt.pop(entity_id, None)
 
     @callback
@@ -230,15 +246,36 @@ class RegelTeil:
             self.aufraeumen(data.get("entity_id", ""))
         elif data.get("old_entity_id"):
             self.aufraeumen(data["old_entity_id"])
-        self._registry_geaendert(event)
+        self._fakten_geaendert([data.get("entity_id", "")])
 
     @callback
-    def _registry_geaendert(self, _event: Event) -> None:
-        self._cache_leeren()
-        # Vorschau entprellt neu zählen (beim Start kommen Registry-Events in Massen)
-        if self._vorschau_spaeter is not None:
+    def _device_registry_geaendert(self, event: Event) -> None:
+        """Labels und Bereich eines Geräts gelten für alle seine Entitäten."""
+        self._fakten_geaendert([e.entity_id for e in er.async_entries_for_device(
+            er.async_get(self.hass), event.data["device_id"], include_disabled_entities=True)])
+
+    @callback
+    def _fakten_geaendert(self, entitaeten: list[str]) -> None:
+        """Labels, Gerät oder Bereich dieser Entitäten haben sich geändert.
+
+        0.1.64: Nur sie neu beurteilen. Vorher verlor jede Änderung an irgendeinem Gerät die Merkmale aller Entitäten.
+        """
+        if not self.passiv:
+            # Den Stand davor kennt noch der Zwischenspeicher. Was dazugekommen ist, holt _nach_aenderung nach
+            for bisher, neu in zip(self._vor_registry, self._nicht_erfasst(entitaeten)):
+                bisher.update(neu)
+        for eid in entitaeten:
+            for merker in (self._fakten, self._entscheidung, self._eigen):
+                merker.pop(eid, None)
+        # Entprellt neu zählen (beim Start kommen Registry-Events in Massen) – aber nicht endlos: Manche Integration
+        # meldet alle paar Sekunden etwas an ihrem Gerät
+        jetzt = self.hass.loop.time()
+        if self._vorschau_spaeter is None:
+            self._vorschau_frist = jetzt + VORSCHAU_SPAETESTENS_S
+        else:
             self._vorschau_spaeter()
-        self._vorschau_spaeter = async_call_later(self.hass, 10, self._vorschau_verzoegert)
+        self._vorschau_spaeter = async_call_later(
+            self.hass, max(0.0, min(VORSCHAU_RUHE_S, self._vorschau_frist - jetzt)), self._vorschau_verzoegert)
 
     def import_nach_regeln(self, entity_id: str) -> bool:
         """Würde lzs diese Entität nach Regeln und Profilen (überhaupt, zu irgendeiner Zeit) speichern?
@@ -248,8 +285,8 @@ class RegelTeil:
         """
         if self.eigene_entitaet(entity_id) or ist_fehler_entitaet(entity_id):
             return False
-        if any(ziel_trifft(z, entity_id) for z in self._nie):
-            return False
+        if any(ziel_trifft(z, entity_id) for z in self._nie) or not self._beta_laesst_zu(entity_id):
+            return False        # 0.1.64: Beta-Betrieb mit Test-Label: auch bei „Immer senden“ nur, was das Label trägt
         if any(ziel_trifft(z, entity_id) for z in self._immer) or any(
                 p.was == WAS_ENTITAET and p.art == ART_FREIGABE and p.trifft(entity_id) for p in self.profile):
             return True
@@ -258,16 +295,7 @@ class RegelTeil:
     def _nach_regeln_ohne_zeit(self, entity_id: str) -> bool:
         if not BETA:
             return self.soll_speichern(entity_id)
-        return beta_erlaubt(
-            aktiv=bool(self.opt.get(OPT_BETA_ACTIVE)),
-            modus=self.opt.get(OPT_BETA_MODE),
-            test_label=self.opt.get(OPT_BETA_LABEL),
-            labels=self.fakten(entity_id).labels,
-            minute=None,
-            fenster_start=int(self.opt.get(OPT_BETA_WINDOW_START, 0)),
-            fenster_laenge=int(self.opt.get(OPT_BETA_WINDOW_LEN, 5)),
-            nach_regeln=lambda: self.soll_speichern(entity_id),
-        )
+        return self._beta_erlaubt(entity_id, lambda: self.soll_speichern(entity_id))
 
     def import_werte_erlaubt(self, entity_id: str, zeit: datetime, explizit: bool, nie_beachten: bool) -> bool:
         """Wert einer Entität zum Zeitpunkt zeit importieren? (Profile zu diesem Zeitpunkt)

@@ -291,9 +291,9 @@ BEGIN
         EXECUTE 'UPDATE schema_version SET erstellt = DATE ''2026-12-16'' WHERE version = 16 AND erstellt IS NULL';
     END IF;
 END $$;
-COMMIT;
 
--- Job außerhalb der Transaktion anlegen (einmal)
+-- Job anlegen (einmal). 0.1.65: in derselben Transaktion wie die Versionsnummer. Vorher stand das COMMIT davor: Riss die Verbindung
+-- genau dazwischen ab, übersprang der nächste Umstieg dieses Skript, und der Job fehlte für immer
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM timescaledb_information.jobs
@@ -303,6 +303,7 @@ BEGIN
                         initial_start => date_trunc('hour', now()) + INTERVAL '1 hour 37 minutes');
     END IF;
 END $$;
+COMMIT;
 
 -- 0.1.55b: Archiv gleich jetzt komprimieren (sonst erst beim nächsten Lauf des Jobs) und den Stand zeigen.
 -- Steht noch Nachrechnen an (ein Import läuft oder lief eben), rechnet dieser Aufruf eine Etappe und

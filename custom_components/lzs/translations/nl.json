@@ -289,7 +289,7 @@
         },
         "profil": {
           "name": "Profiel",
-          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+          "description": "id, name, prio (geheel getal 1–99), art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer (hele seconden, 0–3600), ziele"
         }
       }
     },
@@ -359,6 +359,18 @@
           "name": "Item",
           "description": "Alleen nodig als meerdere items geladen zijn."
         },
+        "quelle_entitaet": {
+          "name": "Bronentiteit",
+          "description": "Eén entiteit uit Home Assistant, bijv. sensor.strom1 – ook een die daar al verwijderd is. Zonder doelentiteit komt ze onder dezelfde naam in lzs (1:1). Filter, selectie en uitsluiting dan leeg laten"
+        },
+        "ziel_entitaet": {
+          "name": "Doelentiteit",
+          "description": "In deze entiteit van lzs schrijven in plaats van onder dezelfde naam – alleen waar ze geen eigen waarde heeft. Eenheid en soort moeten overeenkomen"
+        },
+        "uebergang": {
+          "name": "Overgang (alleen tellers)",
+          "description": "pruefen: schrijft alleen als de stand van de bron geloofwaardig op die van het doel aansluit; fortlaufend: dezelfde meter onder een nieuwe naam; neuer_zaehler: een andere meter, de stand maakt dan een sprong"
+        },
         "zeitraum": {
           "name": "Periode",
           "description": "von_bis, bis (alles tot een tijdstip), seit (vanaf een tijdstip tot nu) of alles (alles)"
@@ -409,6 +421,18 @@
           "name": "Item",
           "description": "Alleen nodig als meerdere items geladen zijn."
         },
+        "quelle_entitaet": {
+          "name": "Bronentiteit",
+          "description": "Eén entiteit uit Home Assistant, bijv. sensor.strom1 – ook een die daar al verwijderd is. Zonder doelentiteit komt ze onder dezelfde naam in lzs (1:1). Filter, selectie en uitsluiting dan leeg laten"
+        },
+        "ziel_entitaet": {
+          "name": "Doelentiteit",
+          "description": "In deze entiteit van lzs schrijven in plaats van onder dezelfde naam – alleen waar ze geen eigen waarde heeft. Eenheid en soort moeten overeenkomen"
+        },
+        "uebergang": {
+          "name": "Overgang (alleen tellers)",
+          "description": "pruefen: schrijft alleen als de stand van de bron geloofwaardig op die van het doel aansluit; fortlaufend: dezelfde meter onder een nieuwe naam; neuer_zaehler: een andere meter, de stand maakt dan een sprong"
+        },
         "zeitraum": {
           "name": "Periode",
           "description": "von_bis, bis (alles tot een tijdstip), seit (vanaf een tijdstip tot nu) of alles (alles)"
@@ -454,6 +478,156 @@
     "import_abbrechen": {
       "name": "Import: afbreken",
       "description": "Stopt de lopende import; wat al geïmporteerd is, blijft.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig als meerdere items geladen zijn."
+        }
+      }
+    },
+    "export_vorschau": {
+      "name": "Export: voorbeeld",
+      "description": "Plant een export van uurwaarden uit lzs naar de langetermijnstatistiek van HA en telt wat er geschreven zou worden – schrijft niets.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig als meerdere items geladen zijn."
+        },
+        "quelle_entitaet": {
+          "name": "Bronentiteit",
+          "description": "Eén entiteit uit lzs. Zonder doelentiteit komt ze onder dezelfde naam in Home Assistant (1:1). Filter, selectie en uitsluiting dan leeg laten"
+        },
+        "ziel_entitaet": {
+          "name": "Doelentiteit",
+          "description": "In deze entiteit van Home Assistant schrijven in plaats van onder dezelfde naam. Eenheid en soort moeten overeenkomen"
+        },
+        "uebergang": {
+          "name": "Overgang (alleen tellers)",
+          "description": "pruefen: schrijft alleen als de stand van de bron geloofwaardig op die van het doel aansluit; fortlaufend: dezelfde meter onder een nieuwe naam; neuer_zaehler: een andere meter, de sprong telt niet als verbruik"
+        },
+        "zeitraum": {
+          "name": "Periode",
+          "description": "von_bis (van/tot), bis (alles tot een tijdstip), seit (vanaf een tijdstip) of alles (alles) – alleen hele, afgesloten uren"
+        },
+        "von": {
+          "name": "Van",
+          "description": "Begin (voor von_bis en seit)"
+        },
+        "bis": {
+          "name": "Tot",
+          "description": "Einde (voor von_bis en bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: wat lzs volgens zijn regels en profielen opslaat (plus de selectie); alle: alles in het lzs-register; nur_auswahl: alleen de selectie"
+        },
+        "auswahl": {
+          "name": "Selectie",
+          "description": "Entiteiten of patronen met * (bijv. sensor.gas*), aanvullend bij regeln"
+        },
+        "ausschluss": {
+          "name": "Uitsluiting",
+          "description": "Entiteiten of patronen die nooit worden geëxporteerd"
+        },
+        "modus": {
+          "name": "Schrijfmodus",
+          "description": "fehlende: alleen uren die in de HA-statistiek ontbreken (bestaande blijven); ueberschreiben: bestaande uren vervangen, de oude waarden worden eerst bewaard"
+        },
+        "bei_abweichung": {
+          "name": "Bij afwijkende som",
+          "description": "Tellers: als een opgevuld gat niet aansluit op de volgende bestaande rij – ueberspringen (alleen melden) of schreiben (daar blijft een sprong)"
+        },
+        "minmax": {
+          "name": "Minimum/maximum",
+          "description": "Minimum en maximum uit de ruwe gegevens bepalen zolang die er nog zijn; anders blijven ze leeg"
+        },
+        "unveraendert": {
+          "name": "Uren zonder nieuwe waarde",
+          "description": "Ook uren schrijven waarin geen nieuwe waarde kwam (lzs zet de laatste voort). Standaard uit: lzs weet alleen met foutentiteiten of storingsmarkeringen of de sensor in die tijd beschikbaar was; bij tellers verandert weglaten niets aan het verbruik"
+        },
+        "neu_anlegen": {
+          "name": "Statistiek aanmaken",
+          "description": "Ook entiteiten schrijven waarvoor Home Assistant nog geen langetermijnstatistiek bijhoudt. Soort volgens de state_class van de entiteit; kent Home Assistant de entiteit niet, dan volgens het lzs-logboek (laatst bekende state_class en eenheid)"
+        },
+        "art_unbekannt": {
+          "name": "Soort van onbekende entiteiten",
+          "description": "Voor entiteiten die Home Assistant niet kent en waarvan ook het lzs-logboek de state_class niet kent: ueberspringen (overslaan, standaard), messwert (uurgemiddelde) of zaehler (stand en som, zoals total_increasing). Beslist ook tegenstrijdige tellers (zaehler). Alleen met filter nur_auswahl en één voor één genoemde entiteiten, zonder patronen – er wordt nooit gegokt"
+        }
+      }
+    },
+    "export_starten": {
+      "name": "Export: starten",
+      "description": "Schrijft uurwaarden uit lzs naar de langetermijnstatistiek van HA (op de achtergrond, entiteit voor entiteit). Standaard: alleen ontbrekende uren.",
+      "fields": {
+        "entry_id": {
+          "name": "Item",
+          "description": "Alleen nodig als meerdere items geladen zijn."
+        },
+        "quelle_entitaet": {
+          "name": "Bronentiteit",
+          "description": "Eén entiteit uit lzs. Zonder doelentiteit komt ze onder dezelfde naam in Home Assistant (1:1). Filter, selectie en uitsluiting dan leeg laten"
+        },
+        "ziel_entitaet": {
+          "name": "Doelentiteit",
+          "description": "In deze entiteit van Home Assistant schrijven in plaats van onder dezelfde naam. Eenheid en soort moeten overeenkomen"
+        },
+        "uebergang": {
+          "name": "Overgang (alleen tellers)",
+          "description": "pruefen: schrijft alleen als de stand van de bron geloofwaardig op die van het doel aansluit; fortlaufend: dezelfde meter onder een nieuwe naam; neuer_zaehler: een andere meter, de sprong telt niet als verbruik"
+        },
+        "zeitraum": {
+          "name": "Periode",
+          "description": "von_bis (van/tot), bis (alles tot een tijdstip), seit (vanaf een tijdstip) of alles (alles) – alleen hele, afgesloten uren"
+        },
+        "von": {
+          "name": "Van",
+          "description": "Begin (voor von_bis en seit)"
+        },
+        "bis": {
+          "name": "Tot",
+          "description": "Einde (voor von_bis en bis)"
+        },
+        "filter": {
+          "name": "Filter",
+          "description": "regeln: wat lzs volgens zijn regels en profielen opslaat (plus de selectie); alle: alles in het lzs-register; nur_auswahl: alleen de selectie"
+        },
+        "auswahl": {
+          "name": "Selectie",
+          "description": "Entiteiten of patronen met * (bijv. sensor.gas*), aanvullend bij regeln"
+        },
+        "ausschluss": {
+          "name": "Uitsluiting",
+          "description": "Entiteiten of patronen die nooit worden geëxporteerd"
+        },
+        "modus": {
+          "name": "Schrijfmodus",
+          "description": "fehlende: alleen uren die in de HA-statistiek ontbreken (bestaande blijven); ueberschreiben: bestaande uren vervangen, de oude waarden worden eerst bewaard"
+        },
+        "bei_abweichung": {
+          "name": "Bij afwijkende som",
+          "description": "Tellers: als een opgevuld gat niet aansluit op de volgende bestaande rij – ueberspringen (alleen melden) of schreiben (daar blijft een sprong)"
+        },
+        "minmax": {
+          "name": "Minimum/maximum",
+          "description": "Minimum en maximum uit de ruwe gegevens bepalen zolang die er nog zijn; anders blijven ze leeg"
+        },
+        "unveraendert": {
+          "name": "Uren zonder nieuwe waarde",
+          "description": "Ook uren schrijven waarin geen nieuwe waarde kwam (lzs zet de laatste voort). Standaard uit: lzs weet alleen met foutentiteiten of storingsmarkeringen of de sensor in die tijd beschikbaar was; bij tellers verandert weglaten niets aan het verbruik"
+        },
+        "neu_anlegen": {
+          "name": "Statistiek aanmaken",
+          "description": "Ook entiteiten schrijven waarvoor Home Assistant nog geen langetermijnstatistiek bijhoudt. Soort volgens de state_class van de entiteit; kent Home Assistant de entiteit niet, dan volgens het lzs-logboek (laatst bekende state_class en eenheid)"
+        },
+        "art_unbekannt": {
+          "name": "Soort van onbekende entiteiten",
+          "description": "Voor entiteiten die Home Assistant niet kent en waarvan ook het lzs-logboek de state_class niet kent: ueberspringen (overslaan, standaard), messwert (uurgemiddelde) of zaehler (stand en som, zoals total_increasing). Beslist ook tegenstrijdige tellers (zaehler). Alleen met filter nur_auswahl en één voor één genoemde entiteiten, zonder patronen – er wordt nooit gegokt"
+        }
+      }
+    },
+    "export_abbrechen": {
+      "name": "Export: afbreken",
+      "description": "Stopt de lopende export; wat al geschreven is, blijft.",
       "fields": {
         "entry_id": {
           "name": "Item",

@@ -156,6 +156,20 @@ import_vorschau:
       selector:
         config_entry:
           integration: lzs
+    quelle_entitaet:
+      selector:
+        text:
+    ziel_entitaet:
+      selector:
+        text:
+    uebergang:
+      default: pruefen
+      selector:
+        select:
+          options:
+            - pruefen
+            - fortlaufend
+            - neuer_zaehler
     zeitraum:
       default: alles
       selector:
@@ -214,6 +228,20 @@ import_starten:
       selector:
         config_entry:
           integration: lzs
+    quelle_entitaet:
+      selector:
+        text:
+    ziel_entitaet:
+      selector:
+        text:
+    uebergang:
+      default: pruefen
+      selector:
+        select:
+          options:
+            - pruefen
+            - fortlaufend
+            - neuer_zaehler
     zeitraum:
       default: alles
       selector:
@@ -267,6 +295,186 @@ import_starten:
         boolean:
 
 import_abbrechen:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+
+# Export in die HA-Langzeitstatistik (0.1.62)
+export_vorschau:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    quelle_entitaet:
+      selector:
+        text:
+    ziel_entitaet:
+      selector:
+        entity:
+    uebergang:
+      default: pruefen
+      selector:
+        select:
+          options:
+            - pruefen
+            - fortlaufend
+            - neuer_zaehler
+    zeitraum:
+      default: alles
+      selector:
+        select:
+          options:
+            - von_bis
+            - bis
+            - seit
+            - alles
+    von:
+      selector:
+        datetime:
+    bis:
+      selector:
+        datetime:
+    filter:
+      default: regeln
+      selector:
+        select:
+          options:
+            - regeln
+            - alle
+            - nur_auswahl
+    auswahl:
+      selector:
+        text:
+          multiple: true
+    ausschluss:
+      selector:
+        text:
+          multiple: true
+    modus:
+      default: fehlende
+      selector:
+        select:
+          options:
+            - fehlende
+            - ueberschreiben
+    bei_abweichung:
+      default: ueberspringen
+      selector:
+        select:
+          options:
+            - ueberspringen
+            - schreiben
+    minmax:
+      default: true
+      selector:
+        boolean:
+    unveraendert:
+      default: false
+      selector:
+        boolean:
+    neu_anlegen:
+      default: true
+      selector:
+        boolean:
+    art_unbekannt:
+      default: ueberspringen
+      selector:
+        select:
+          options:
+            - ueberspringen
+            - messwert
+            - zaehler
+
+export_starten:
+  fields:
+    entry_id:
+      selector:
+        config_entry:
+          integration: lzs
+    quelle_entitaet:
+      selector:
+        text:
+    ziel_entitaet:
+      selector:
+        entity:
+    uebergang:
+      default: pruefen
+      selector:
+        select:
+          options:
+            - pruefen
+            - fortlaufend
+            - neuer_zaehler
+    zeitraum:
+      default: alles
+      selector:
+        select:
+          options:
+            - von_bis
+            - bis
+            - seit
+            - alles
+    von:
+      selector:
+        datetime:
+    bis:
+      selector:
+        datetime:
+    filter:
+      default: regeln
+      selector:
+        select:
+          options:
+            - regeln
+            - alle
+            - nur_auswahl
+    auswahl:
+      selector:
+        text:
+          multiple: true
+    ausschluss:
+      selector:
+        text:
+          multiple: true
+    modus:
+      default: fehlende
+      selector:
+        select:
+          options:
+            - fehlende
+            - ueberschreiben
+    bei_abweichung:
+      default: ueberspringen
+      selector:
+        select:
+          options:
+            - ueberspringen
+            - schreiben
+    minmax:
+      default: true
+      selector:
+        boolean:
+    unveraendert:
+      default: false
+      selector:
+        boolean:
+    neu_anlegen:
+      default: true
+      selector:
+        boolean:
+    art_unbekannt:
+      default: ueberspringen
+      selector:
+        select:
+          options:
+            - ueberspringen
+            - messwert
+            - zaehler
+
+export_abbrechen:
   fields:
     entry_id:
       selector:

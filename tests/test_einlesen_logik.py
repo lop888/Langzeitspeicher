@@ -69,6 +69,17 @@ def test_zeitraum_modi():
         zeitraum("irgendwas", None, None, J, alt)
 
 
+@pytest.mark.parametrize(("modus", "von", "bis", "passt"), [
+    ("alles", -120, None, "seit"), ("alles", None, -60, "bis"), ("alles", -120, -60, "von_bis"),
+    ("seit", -120, -60, "von_bis"), ("bis", -120, -60, "von_bis")])
+def test_zeitangabe_die_nicht_gilt(modus, von, bis, passt):
+    """0.1.62: Ein Datum, das der gewählte Zeitraum nicht beachtet, wird abgelehnt statt übergangen."""
+    a, b = (None if x is None else t(x) for x in (von, bis))
+    with pytest.raises(ValueError, match=f"zeitraum {modus} beachtet .* nicht – dafür zeitraum {passt} wählen"):
+        zeitraum(modus, a, b, J, J - timedelta(days=100))
+    zeitraum(passt, a, b, J, J - timedelta(days=100))       # der Vorschlag passt
+
+
 def test_fenster_fortsetzen():
     f = list(fenster(t(0), t(150), timedelta(hours=1)))
     assert f == [(t(0), t(60)), (t(60), t(120)), (t(120), t(150))]

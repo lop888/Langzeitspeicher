@@ -15,6 +15,7 @@ from datetime import timedelta
 import importlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 from unittest.mock import AsyncMock, patch
@@ -168,7 +169,7 @@ async def test_packet_quarantine_must_be_durable_before_deletion(factory, mixed)
             await tick(t)
         except OSError:
             pass
-    first_packets = len(t.warteschlange.pakete)
+    first_packets = len([f for f in os.listdir(t.warteschlange.ordner) if f.endswith('.json')])   # 0.1.63: die Datei zählt
     await tick(t, 2)  # disk healthy again; ordinary retry, no shutdown save
     durable = diskq(await t._store.async_load()); u = await boot(factory()); await tick(u)
     observed = (nums(u.db), qvals(t.quarantaene), durable, qvals(u.quarantaene), len(u.warteschlange.pakete))

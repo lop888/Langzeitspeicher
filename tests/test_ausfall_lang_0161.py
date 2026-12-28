@@ -152,7 +152,7 @@ async def test_verworfene_zeit_bleibt_luecke_und_stand_kommt_an(hass: HomeAssist
     assert len(db.messung) + s.stats["verworfen_warteschlange"] == erfasst
     ende = [r.getMessage() for r in caplog.records if "Nach dem Ausfall wieder vollständig" in r.getMessage()]
     assert len(ende) == 1 and f"{dt_util.as_local(von):%H:%M}" in ende[0]
-    assert beginn <= von, "die ältesten Werte des Ausfalls zuerst"
+    assert beginn.replace(second=0, microsecond=0) <= von, "die ältesten Werte des Ausfalls zuerst"   # 0.1.63: ab Minutenbeginn
     # danach läuft es normal weiter: keine alte Lücke, keine zweite Meldung
     assert s._verworfen_zeiten == []
     freezer.tick(timedelta(seconds=61))
@@ -263,16 +263,45 @@ async def test_stand_verworfener_werte_uebersteht_den_neustart(hass: HomeAssista
 
 
 def test_attributsatz_wandert_auf_den_letzten_stand() -> None:
-    from types import SimpleNamespace
     from custom_components.lzs.schreiber_ereignisse import EreignisTeil
-    s = SimpleNamespace(_verworfen_stand={}, _luecke_merken=lambda a, b: None)
-    assert EreignisTeil._verwerfen(s, []) == 0
-    assert EreignisTeil._verwerfen(s, [_zeile("sensor.x", 0, attr=b"alt"), _zeile("sensor.x", 5, 2.0, attr=b"neu"),
-                                       _zeile("sensor.x", 9, 3.0)]) == 2
+
+    class Teil(EreignisTeil):
+        def __init__(self) -> None:
+            self._verworfen_stand, self._letzter_attr = {}, {}
+
+        def _luecke_merken(self, von, bis) -> bool:
+            return False
+
+    s = Teil()
+    assert s._verwerfen([]) == 0
+    assert s._verwerfen([_zeile("sensor.x", 0, attr=b"alt"), _zeile("sensor.x", 5, 2.0, attr=b"neu"), _zeile("sensor.x", 9, 3.0)]) == 2
     z = s._verworfen_stand["sensor.x"]
     assert (z.wert_num, z.attr_hash) == (3.0, b"neu")
-    assert EreignisTeil._verwerfen(s, [_zeile("sensor.x", 7, 9.0)]) == 1      # älter als der gemerkte Stand
+    assert s._verwerfen([_zeile("sensor.x", 7, 9.0)]) == 1                    # älter als der gemerkte Stand
     assert s._verworfen_stand["sensor.x"] is z
+
+    # 0.1.64: Zwischen der verworfenen und der nächsten verworfenen Zeile liegt eine mit eigenem Satz, die schon unterwegs ist
+    # (Zufallstest, Saat 1147). Jede Zeile weiß, wo ihr Satz steht.
+    for ab, soll in ((_t(0), b"alt"), (_t(5), None)):
+        s = Teil()
+        s._letzter_attr["sensor.x"] = (b"ganz neu", _t(20).date(), _t(20))    # der neueste Satz sagt darüber nichts
+        s._verwerfen([_zeile("sensor.x", 0, attr=b"alt")])
+        spaeter = _zeile("sensor.x", 9, 3.0)
+        spaeter.attr_ab = ab
+        s._verwerfen([spaeter])
+        assert s._verworfen_stand["sensor.x"] is spaeter and spaeter.attr_hash == soll
+        naechste = _zeile("sensor.x", 10, 4.0)       # hängt am selben Satz, der inzwischen eine Zeile weiter steht
+        naechste.attr_ab = ab
+        s._verwerfen([naechste])
+        assert s._verworfen_stand["sensor.x"] is naechste and naechste.attr_hash == soll
+    # Fällt die Zeile mit dem Satz später doch noch weg (Warteschlange voll), wandert er auf den gemerkten Stand
+    s._verwerfen([_zeile("sensor.x", 4, 1.0, attr=b"fremd"), _zeile("sensor.x", 5, 2.0, attr=b"unterwegs")])
+    assert s._verworfen_stand["sensor.x"] is naechste and naechste.attr_hash == b"unterwegs"
+    # Aus einer Datei gelesene Zeilen wissen es nicht: Dort hilft nur der zuletzt gesendete Satz
+    s = Teil()
+    s._letzter_attr["sensor.x"] = (b"unterwegs", _t(5).date(), _t(5))
+    s._verwerfen([_zeile("sensor.x", 0, attr=b"alt"), _zeile("sensor.x", 9, 3.0)])
+    assert s._verworfen_stand["sensor.x"].attr_hash is None
 
 
 async def test_zu_alte_werte_sind_auch_eine_luecke(hass: HomeAssistant, db: FalscheDB, freezer) -> None:
@@ -303,6 +332,53 @@ async def test_zu_alte_werte_sind_auch_eine_luecke(hass: HomeAssistant, db: Fals
 
 
 # --------------------------------------------------------------------- Platte
+
+@pytest.mark.parametrize("rest", ["fehlt noch", "liegt schon dort"])
+async def test_nach_einem_neustart_ist_mehr_zu_alt(hass: HomeAssistant, db: FalscheDB, freezer, rest: str) -> None:
+    """0.1.65: Die Grenze von acht Tagen läuft mitten durch ein Paket, der alte Teil kommt in die Quarantäne. Dann startet HA neu, und inzwischen
+    ist das ganze Paket zu alt. Vorher fehlte der zweite Teil danach überall: Das Paket galt als schon einsortiert."""
+    freezer.move_to(T0)
+    entry = await _einrichten(hass, db)
+    s = entry.runtime_data.schreiber
+    hass.states.async_set("sensor.zaehler", "99", {"unit_of_measurement": "kWh", "state_class": "total_increasing"})
+    hass.states.async_set("sensor.m", "499", {"unit_of_measurement": "W", "state_class": "measurement"})
+    await hass.async_block_till_done()
+    await _liefern(hass, entry)
+    db.ausfall = True
+    for i in range(6):                                    # ein Paket mit sechs Werten in einer Minute
+        freezer.tick(12)
+        hass.states.async_set("sensor.zaehler", str(100 + i), {"unit_of_measurement": "kWh", "state_class": "total_increasing"})
+        hass.states.async_set("sensor.m", str(500 + i), {"unit_of_measurement": "W", "state_class": "measurement"})
+    await hass.async_block_till_done()
+    paket, s.puffer = s.puffer, []
+    await s.warteschlange.ablegen(paket)
+    p = s.warteschlange.pakete[0]
+    zeilen = [(z.zeit, z.wert_num) for z in p.zeilen]
+    assert len(zeilen) == 12
+
+    def quarantaene(s) -> list:
+        return sorted((d[0], d[2]) for q in s.quarantaene for d in q.datensaetze)
+
+    freezer.move_to(T0 + timedelta(days=8, seconds=40))
+    assert await s._paket_bilden(p)
+    erst = quarantaene(s)
+    assert 0 < len(erst) < len(zeilen) and len(erst) + s.offen.zeilen == len(zeilen)
+    assert await s._paket_bilden(p) and quarantaene(s) == erst, "zur selben Zeit noch einmal: nichts doppelt"
+    if rest == "liegt schon dort":                        # der Rest wurde im selben Lauf zu alt, HA brach ab, bevor die Datei des Pakets weg war
+        offen, s.offen, s._offen_paket = s.offen, None, None
+        await s._in_quarantaene(offen)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    freezer.tick(600)
+    db.ausfall = False
+    with patch("custom_components.lzs.Datenbank", return_value=db):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    await _liefern(hass, entry)
+    s = entry.runtime_data.schreiber
+    assert quarantaene(s) == sorted(zeilen), "jeder Wert liegt genau einmal in der Quarantäne"
+    assert len(s.quarantaene) == 2 and not s.warteschlange.pakete
+    assert all({d[1] for d in q.datensaetze} <= set(q.namen) for q in s.quarantaene)
+
 
 def _nur_lesbar(_pfad: str) -> None:
     raise OSError(errno.EROFS, "Read-only file system")
@@ -345,6 +421,7 @@ async def test_sicherung_scheitert_pakete_laufen_trotzdem(hass: HomeAssistant, d
     await _ausfall_lang(hass, entry, db)
     db.ausfall = False
     s._sicherung_offen = True
+    s._nur_in_datei = {p.id for p in s.warteschlange.pakete}     # 0.1.63: ein Teil davon liegt ungesichert in der Quarantäne
     vorher = db.liefer_aufrufe
 
     async def voll(_daten):

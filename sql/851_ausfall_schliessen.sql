@@ -3,8 +3,8 @@
 --        -v namen='sensor.a,switch.b' -f 851_ausfall_schliessen.sql
 --
 -- Wofür: Vor 0.1.47 blieb der Ausfall einer Entität offen, wenn sie entfernt oder umbenannt wurde,
--- während sie ausgefallen war. Die Integration schließt solche Altfälle nicht selbst (die Entität
--- gibt es in HA nicht mehr). Dieses Skript schreibt für jeden genannten Namen, dessen Ausfall noch
+-- während sie ausgefallen war. Ab 0.1.64 schließt die Integration solche Altfälle selbst, eine Stunde nach dem
+-- HA-Start; dann braucht es dieses Skript nicht mehr. Es schreibt für jeden genannten Namen, dessen Ausfall noch
 -- offen ist, eine 0 ("wieder gültig") mit dem Zeitpunkt jetzt in die Fehler-Entität "<name>#f1g" –
 -- dasselbe, was die Integration ab 0.1.47 beim Entfernen schreibt.
 --

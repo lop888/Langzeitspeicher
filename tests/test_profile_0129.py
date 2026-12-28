@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -91,15 +92,29 @@ async def test_mindestdauer_kurze_fallen_weg_lange_mit_beginn(hass: HomeAssistan
     assert [w for _, w in _zeilen(db, "sensor.anders#f1g")] == [2.0]
 
 
-async def test_mindestdauer_beim_beenden_nicht_verloren(hass: HomeAssistant) -> None:
+async def test_mindestdauer_beim_beenden_erst_danach_erfasst(hass: HomeAssistant) -> None:
+    """Bis 0.1.63 schrieb das Beenden jeden wartenden Ausfall, auch einen von einer Sekunde. Besteht er nach dem Neustart
+    noch, erfasst ihn die Prüfung am Ende der Startsperre – mit der ganzen Mindestdauer."""
     db = _db()
-    entry = await _einrichten(hass, db, profile=[P(mindestdauer=600, ziele=["sensor.t"])])
-    hass.states.async_set("sensor.t", "1")
-    hass.states.async_set("sensor.t", "unavailable")
+    entry = await _einrichten(hass, db, profile=[P(mindestdauer=600, ziele=["sensor.t", "sensor.u"])])
+    for e in ("sensor.t", "sensor.u"):
+        hass.states.async_set(e, "1")
+        hass.states.async_set(e, "unavailable")
     await hass.async_block_till_done()
-    assert await hass.config_entries.async_unload(entry.entry_id)
-    await hass.async_block_till_done()
+    with patch("custom_components.lzs.Datenbank", return_value=db):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert "sensor.t#f1g" not in db.register
+        hass.states.async_set("sensor.u", "2")            # nach dem Neustart wieder da: war kurz, fällt weg
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    s = entry.runtime_data.schreiber
+    assert list(s._fehler_wartet) == ["sensor.t"]
+    s._fehler_wartet["sensor.t"][2] = dt_util.utcnow() - timedelta(seconds=1)
+    s._fehler_faellig()
+    await _liefern(hass, entry)
     assert [w for _, w in _zeilen(db, "sensor.t#f1g")] == [2.0]
+    assert "sensor.u#f1g" not in db.register
 
 
 # ---------------------------------------------------------------- Zeitfenster
@@ -120,6 +135,7 @@ async def test_fehler_im_fenster_gesperrt_und_zum_ende_nachgeholt(hass: HomeAssi
     assert list(s._fehler_unterdrueckt) == ["sensor.growatt_pv"]
     # Fenster vorbei, Wechselrichter noch weg: Ausfall ab Fensterende
     await _optionen(hass, entry, profile=[P(id="nacht", name="Nachts", wann=FENSTER_VORBEI(), ziele=["sensor.growatt_*"])])
+    s._karenz.clear()      # hier endet das Fenster, es ändert niemand ein Profil (0.1.64)
     vorher = dt_util.utcnow()
     s._profil_minute(dt_util.utcnow())
     await _liefern(hass, entry)

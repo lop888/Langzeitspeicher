@@ -289,7 +289,7 @@
         },
         "profil": {
           "name": "Profil",
-          "description": "id, name, prio, art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer, ziele"
+          "description": "id, name, prio (liczba całkowita 1–99), art (sperre/freigabe), was (entitaet/attribute/fehler), wann, mindestdauer (pełne sekundy, 0–3600), ziele"
         }
       }
     },
@@ -359,6 +359,18 @@
           "name": "Wpis",
           "description": "Potrzebne tylko, gdy załadowano kilka wpisów."
         },
+        "quelle_entitaet": {
+          "name": "Encja źródłowa",
+          "description": "Pojedyncza encja z Home Assistant, np. sensor.strom1 – także taka, która została tam już usunięta. Bez encji docelowej trafia do lzs pod tą samą nazwą (1:1). Filtr, wybór i wykluczenie pozostawić wtedy puste"
+        },
+        "ziel_entitaet": {
+          "name": "Encja docelowa",
+          "description": "Zapis do tej encji w lzs zamiast pod tą samą nazwą – tylko tam, gdzie nie ma ona własnej wartości. Jednostka i rodzaj muszą się zgadzać"
+        },
+        "uebergang": {
+          "name": "Przejście (tylko liczniki)",
+          "description": "pruefen: zapisuje tylko wtedy, gdy stan źródła wiarygodnie łączy się ze stanem celu; fortlaufend: ten sam licznik pod nową nazwą; neuer_zaehler: inny licznik, stan wtedy przeskakuje"
+        },
         "zeitraum": {
           "name": "Okres",
           "description": "von_bis, bis (wszystko do pewnego momentu), seit (od pewnego momentu do teraz) lub alles (wszystko)"
@@ -409,6 +421,18 @@
           "name": "Wpis",
           "description": "Potrzebne tylko, gdy załadowano kilka wpisów."
         },
+        "quelle_entitaet": {
+          "name": "Encja źródłowa",
+          "description": "Pojedyncza encja z Home Assistant, np. sensor.strom1 – także taka, która została tam już usunięta. Bez encji docelowej trafia do lzs pod tą samą nazwą (1:1). Filtr, wybór i wykluczenie pozostawić wtedy puste"
+        },
+        "ziel_entitaet": {
+          "name": "Encja docelowa",
+          "description": "Zapis do tej encji w lzs zamiast pod tą samą nazwą – tylko tam, gdzie nie ma ona własnej wartości. Jednostka i rodzaj muszą się zgadzać"
+        },
+        "uebergang": {
+          "name": "Przejście (tylko liczniki)",
+          "description": "pruefen: zapisuje tylko wtedy, gdy stan źródła wiarygodnie łączy się ze stanem celu; fortlaufend: ten sam licznik pod nową nazwą; neuer_zaehler: inny licznik, stan wtedy przeskakuje"
+        },
         "zeitraum": {
           "name": "Okres",
           "description": "von_bis, bis (wszystko do pewnego momentu), seit (od pewnego momentu do teraz) lub alles (wszystko)"
@@ -454,6 +478,156 @@
     "import_abbrechen": {
       "name": "Import: anuluj",
       "description": "Zatrzymuje trwający import; to, co zaimportowano, zostaje.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko, gdy załadowano kilka wpisów."
+        }
+      }
+    },
+    "export_vorschau": {
+      "name": "Eksport: podgląd",
+      "description": "Planuje eksport wartości godzinowych z lzs do statystyk długoterminowych HA i liczy, co zostałoby zapisane – niczego nie zapisuje.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko, gdy załadowano kilka wpisów."
+        },
+        "quelle_entitaet": {
+          "name": "Encja źródłowa",
+          "description": "Pojedyncza encja z lzs. Bez encji docelowej trafia do Home Assistant pod tą samą nazwą (1:1). Filtr, wybór i wykluczenie pozostawić wtedy puste"
+        },
+        "ziel_entitaet": {
+          "name": "Encja docelowa",
+          "description": "Zapis do tej encji w Home Assistant zamiast pod tą samą nazwą. Jednostka i rodzaj muszą się zgadzać"
+        },
+        "uebergang": {
+          "name": "Przejście (tylko liczniki)",
+          "description": "pruefen: zapisuje tylko wtedy, gdy stan źródła wiarygodnie łączy się ze stanem celu; fortlaufend: ten sam licznik pod nową nazwą; neuer_zaehler: inny licznik, skok nie liczy się jako zużycie"
+        },
+        "zeitraum": {
+          "name": "Okres",
+          "description": "von_bis (od/do), bis (wszystko do pewnego momentu), seit (od pewnego momentu) lub alles (wszystko) – tylko pełne, zakończone godziny"
+        },
+        "von": {
+          "name": "Od",
+          "description": "Początek (dla von_bis i seit)"
+        },
+        "bis": {
+          "name": "Do",
+          "description": "Koniec (dla von_bis i bis)"
+        },
+        "filter": {
+          "name": "Filtr",
+          "description": "regeln: to, co lzs zapisuje według swoich reguł i profili (plus wybór); alle: cały rejestr lzs; nur_auswahl: tylko wybór"
+        },
+        "auswahl": {
+          "name": "Wybór",
+          "description": "Encje lub wzorce z * (np. sensor.gas*), dodawane przy regeln"
+        },
+        "ausschluss": {
+          "name": "Wykluczenie",
+          "description": "Encje lub wzorce nigdy nieeksportowane"
+        },
+        "modus": {
+          "name": "Tryb zapisu",
+          "description": "fehlende: tylko godziny brakujące w statystykach HA (istniejące zostają); ueberschreiben: zastępuje istniejące godziny, stare wartości są najpierw zabezpieczane"
+        },
+        "bei_abweichung": {
+          "name": "Przy niezgodnej sumie",
+          "description": "Liczniki: jeśli uzupełniona luka nie łączy się z następnym istniejącym wierszem – ueberspringen (tylko zgłoś) lub schreiben (zostaje tam skok)"
+        },
+        "minmax": {
+          "name": "Minimum/maksimum",
+          "description": "Wyznaczać minimum i maksimum z danych surowych, póki istnieją; w przeciwnym razie zostają puste"
+        },
+        "unveraendert": {
+          "name": "Godziny bez nowej wartości",
+          "description": "Zapisywać też godziny bez nowej wartości (lzs przenosi ostatnią). Domyślnie wyłączone: lzs wie, czy czujnik był w tym czasie dostępny, tylko dzięki encjom błędów lub znacznikom awarii; dla liczników pominięcie nie zmienia zużycia"
+        },
+        "neu_anlegen": {
+          "name": "Tworzenie statystyk",
+          "description": "Zapisywać też encje, dla których Home Assistant nie prowadzi jeszcze statystyk długoterminowych. Rodzaj według state_class encji; jeśli Home Assistant nie zna encji, według dziennika lzs (ostatnia znana state_class i jednostka)"
+        },
+        "art_unbekannt": {
+          "name": "Rodzaj nieznanych encji",
+          "description": "Dla encji, których Home Assistant nie zna i których state_class nie zna też dziennik lzs: ueberspringen (pomiń, domyślnie), messwert (średnia godzinowa) lub zaehler (stan i suma, jak total_increasing). Rozstrzyga też sprzeczne liczniki (zaehler). Tylko z filter nur_auswahl i encjami wymienionymi pojedynczo, bez wzorców – nic nie jest zgadywane"
+        }
+      }
+    },
+    "export_starten": {
+      "name": "Eksport: start",
+      "description": "Zapisuje wartości godzinowe z lzs do statystyk długoterminowych HA (w tle, encja po encji). Domyślnie: tylko brakujące godziny.",
+      "fields": {
+        "entry_id": {
+          "name": "Wpis",
+          "description": "Potrzebne tylko, gdy załadowano kilka wpisów."
+        },
+        "quelle_entitaet": {
+          "name": "Encja źródłowa",
+          "description": "Pojedyncza encja z lzs. Bez encji docelowej trafia do Home Assistant pod tą samą nazwą (1:1). Filtr, wybór i wykluczenie pozostawić wtedy puste"
+        },
+        "ziel_entitaet": {
+          "name": "Encja docelowa",
+          "description": "Zapis do tej encji w Home Assistant zamiast pod tą samą nazwą. Jednostka i rodzaj muszą się zgadzać"
+        },
+        "uebergang": {
+          "name": "Przejście (tylko liczniki)",
+          "description": "pruefen: zapisuje tylko wtedy, gdy stan źródła wiarygodnie łączy się ze stanem celu; fortlaufend: ten sam licznik pod nową nazwą; neuer_zaehler: inny licznik, skok nie liczy się jako zużycie"
+        },
+        "zeitraum": {
+          "name": "Okres",
+          "description": "von_bis (od/do), bis (wszystko do pewnego momentu), seit (od pewnego momentu) lub alles (wszystko) – tylko pełne, zakończone godziny"
+        },
+        "von": {
+          "name": "Od",
+          "description": "Początek (dla von_bis i seit)"
+        },
+        "bis": {
+          "name": "Do",
+          "description": "Koniec (dla von_bis i bis)"
+        },
+        "filter": {
+          "name": "Filtr",
+          "description": "regeln: to, co lzs zapisuje według swoich reguł i profili (plus wybór); alle: cały rejestr lzs; nur_auswahl: tylko wybór"
+        },
+        "auswahl": {
+          "name": "Wybór",
+          "description": "Encje lub wzorce z * (np. sensor.gas*), dodawane przy regeln"
+        },
+        "ausschluss": {
+          "name": "Wykluczenie",
+          "description": "Encje lub wzorce nigdy nieeksportowane"
+        },
+        "modus": {
+          "name": "Tryb zapisu",
+          "description": "fehlende: tylko godziny brakujące w statystykach HA (istniejące zostają); ueberschreiben: zastępuje istniejące godziny, stare wartości są najpierw zabezpieczane"
+        },
+        "bei_abweichung": {
+          "name": "Przy niezgodnej sumie",
+          "description": "Liczniki: jeśli uzupełniona luka nie łączy się z następnym istniejącym wierszem – ueberspringen (tylko zgłoś) lub schreiben (zostaje tam skok)"
+        },
+        "minmax": {
+          "name": "Minimum/maksimum",
+          "description": "Wyznaczać minimum i maksimum z danych surowych, póki istnieją; w przeciwnym razie zostają puste"
+        },
+        "unveraendert": {
+          "name": "Godziny bez nowej wartości",
+          "description": "Zapisywać też godziny bez nowej wartości (lzs przenosi ostatnią). Domyślnie wyłączone: lzs wie, czy czujnik był w tym czasie dostępny, tylko dzięki encjom błędów lub znacznikom awarii; dla liczników pominięcie nie zmienia zużycia"
+        },
+        "neu_anlegen": {
+          "name": "Tworzenie statystyk",
+          "description": "Zapisywać też encje, dla których Home Assistant nie prowadzi jeszcze statystyk długoterminowych. Rodzaj według state_class encji; jeśli Home Assistant nie zna encji, według dziennika lzs (ostatnia znana state_class i jednostka)"
+        },
+        "art_unbekannt": {
+          "name": "Rodzaj nieznanych encji",
+          "description": "Dla encji, których Home Assistant nie zna i których state_class nie zna też dziennik lzs: ueberspringen (pomiń, domyślnie), messwert (średnia godzinowa) lub zaehler (stan i suma, jak total_increasing). Rozstrzyga też sprzeczne liczniki (zaehler). Tylko z filter nur_auswahl i encjami wymienionymi pojedynczo, bez wzorców – nic nie jest zgadywane"
+        }
+      }
+    },
+    "export_abbrechen": {
+      "name": "Eksport: anuluj",
+      "description": "Zatrzymuje trwający eksport; to, co zapisano, zostaje.",
       "fields": {
         "entry_id": {
           "name": "Wpis",
