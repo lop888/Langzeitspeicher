@@ -56,7 +56,7 @@ e2e/test_e2e_keine_gerade_linie.py – (0.1.65) HA stürzt ab, endet oder steht 
     18 von 40 Abläufen gescheitert. test_e2e_letzte_lieferungen.py prüft die Abfrage dazu einzeln.
 e2e/test_e2e_zurueckgespielt.py – (0.1.65) Die Datenbank wird mit pg_dump gesichert und später mit pg_restore zurückgespielt, während HA
     weiterläuft, neu startet, aus ist oder mittendrin schreibt. Danach muss jeder Wert unter seinem Namen stehen, die verlorene Zeit eine
-    Lücke sein. LZS_SAATEN und LZS_SAAT_AB wählen die Folgen. Dazu die Befehle aus der README Wort für Wort, die
+    Lücke sein. LZS_SAATEN und LZS_SAAT_AB wählen die Folgen. Dazu die Befehle aus docs/BETRIEB.md Wort für Wort, die
     Sicherung von vor dem Umstieg der stabilen Fassung und eine Entität, die in der Datenbank gelöscht wird. Gegen 0.1.64 landen Werte
     unter fremden Namen.
 e2e/test_e2e_db_platte_voll.py – (0.1.65) Die Festplatte des db-servers läuft mehrmals voll und wird wieder frei, HA schreibt weiter.

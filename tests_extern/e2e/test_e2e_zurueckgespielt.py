@@ -417,11 +417,11 @@ async def test_zufall(schema, hass: HomeAssistant, freezer, tmp_path, monkeypatc
         assert all(v <= t < (b or t + timedelta(1)) for t in weg for v, b in treffer[:1]), f"{text}: verloren, aber nicht in der Lücke {treffer[0]}: {weg}"
 
 
-async def test_die_befehle_aus_dem_readme(schema, hass: HomeAssistant, freezer, tmp_path) -> None:
+async def test_die_befehle_aus_der_anleitung(schema, hass: HomeAssistant, freezer, tmp_path) -> None:
     """Wort für Wort, nur mit den Namen dieses Tests. HA läuft dabei weiter."""
     h.stoerungen_dulden(hass)
-    text = (h.SQL.parent / "README.md").read_text(encoding="utf-8")
-    block = text.split("### Datenbank aus einer Sicherung zurückspielen")[1].split("```")[1]
+    text = (h.SQL.parent / "docs" / "BETRIEB.md").read_text(encoding="utf-8")
+    block = text.split("## Datenbank aus einer Sicherung zurückspielen")[1].split("```")[1]
     befehle = [z for z in block.strip().splitlines() if z]
     assert len(befehle) == 6 and all("sudo -u postgres " in z for z in befehle)
     a = Ablauf(hass, freezer)
