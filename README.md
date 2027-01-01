@@ -1,4 +1,11 @@
-# Langzeitspeicher (lzs)
+<h1>
+  <a href="https://lop888.github.io/langzeitspeicher/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lop888/langzeitspeicher/main/images/titel-dunkel.svg">
+      <img src="https://raw.githubusercontent.com/lop888/langzeitspeicher/main/images/titel-hell.svg" width="100%" alt="Langzeitspeicher (lzs) – Messwerte dauerhaft und platzsparend speichern">
+    </picture>
+  </a>
+</h1>
 
 Home-Assistant-Integration, die Zustände dauerhaft und platzsparend in
 **PostgreSQL + TimescaleDB** auf einem eigenen Server speichert. Der Server verdichtet
