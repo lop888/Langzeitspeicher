@@ -631,6 +631,11 @@ Befund wird zuerst als Test nachgestellt (muss gegen die alte Fassung fehlschlag
 Trotzdem gilt: Nutzung auf eigene Verantwortung, vorher Backups anlegen und den Selbsttest
 laufen lassen.
 
+### Mitwirkende
+
+- [lop888](https://github.com/lop888) – Idee, Anforderungen, Entscheidungen, Tests im echten Betrieb und Abnahme
+- [Claude](https://claude.ai) (KI-Assistent von Anthropic) – Code, SQL, Tests und Dokumentation
+
 ## English summary
 
 **Langzeitspeicher** ("long-term storage") is a Home Assistant custom integration that stores
