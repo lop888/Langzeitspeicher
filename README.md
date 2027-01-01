@@ -1,5 +1,5 @@
 <h1>
-  <a href="https://lop888.github.io/langzeitspeicher/">
+  <a href="https://lop888.github.io/Langzeitspeicher/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lop888/langzeitspeicher/main/images/titel-dunkel.svg">
       <img src="https://raw.githubusercontent.com/lop888/langzeitspeicher/main/images/titel-hell.svg" width="100%" alt="Langzeitspeicher (lzs) – Messwerte dauerhaft und platzsparend speichern">
