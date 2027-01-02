@@ -34,18 +34,22 @@ code{background:var(--code);border-radius:6px;padding:2px 6px;font:14px Consolas
 .tab{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;border-bottom:1px solid var(--rand);padding:9px 14px 9px 0;vertical-align:top;overflow-wrap:break-word}
 input{font:inherit;color:var(--ink);background:var(--flaeche);border:1px solid var(--rand);border-radius:11px;padding:11px 15px;width:min(440px,100%);margin-bottom:14px}input::placeholder{color:var(--sub);opacity:1}
 details{background:var(--flaeche);border:1px solid var(--rand);border-radius:14px;margin-bottom:9px;padding:0 20px;overflow-wrap:anywhere}summary{cursor:pointer;padding:14px 0;font-weight:600}summary small{font-weight:400;color:var(--sub);margin-left:9px;font-size:14px}details>div{padding-bottom:12px;color:var(--sub)}details strong{color:var(--ink)}
+.wege{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:16px 0}.wege button[aria-pressed=true]{background:#0b6b5b;border-color:#0b6b5b;color:#fff}
+.felder{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;background:var(--flaeche);border:1px solid var(--rand);border-radius:15px;padding:17px 20px}.felder label{font-size:14px;color:var(--sub)}.felder input,.felder select{display:block;width:100%;height:46px;margin:4px 0 0;font:inherit;font-size:16px;color:var(--ink);background:var(--flaeche);border:1px solid var(--rand);border-radius:11px;padding:0 13px}.felder [aria-invalid=true]{border-color:#c0492f}
+.befehl{display:flex;gap:12px;align-items:center}.befehl pre{flex:1;min-width:0;margin:6px 0 14px}@media(max-width:560px){.befehl{display:block;margin-bottom:16px}.befehl pre{margin-bottom:8px}}
 .stand{color:var(--sub);font-size:15px}footer{margin:60px 0 34px;color:var(--sub);font-size:15px;display:flex;gap:10px 22px;flex-wrap:wrap;align-items:center}
 @media(max-width:980px){.weg{flex-direction:column}.schritt{flex:none}.schritt:not(:last-child):after{content:"↓";right:50%;top:auto;bottom:-27px;transform:none}}
 @media(max-width:760px){.leiste nav{display:none}.kopf{padding:26px 22px 150px}.kopf svg{width:200px;top:auto;bottom:14px;right:12px;transform:none}section{margin-top:42px}.blatt{padding-inline:17px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 @media print{.leiste,#spur,#pong,#bewegung,#thema{display:none}}
 </style><script>try{let m=localStorage.getItem("thema");if(m=="dunkel"||m!="hell"&&matchMedia("(prefers-color-scheme:dark)").matches)document.documentElement.classList.add("nacht")}catch{}</script></head><body><div id="scenery" aria-hidden="true"></div>
-<header class="leiste"><div class="breit"><b>Langzeitspeicher</b><nav aria-label="Abschnitte"><a href="#funktionen">Funktionen</a><a href="#ablauf">Ablauf</a><a href="#installation">Installation</a><a href="#versionen">Versionen</a></nav><button id="thema"></button></div></header>
+<header class="leiste"><div class="breit"><b>Langzeitspeicher</b><nav aria-label="Abschnitte"><a href="#funktionen">Funktionen</a><a href="#ablauf">Ablauf</a><a href="#installation">Installation</a><a href="#austausch">Import &amp; Export</a><a href="#versionen">Versionen</a></nav><button id="thema"></button></div></header>
 <main class="breit"><div class="kopf" id="kopf"><p class="fassung" id="fassung"></p><h1>Langzeitspeicher</h1><p>Speichert Zustände aus Home Assistant dauerhaft und platzsparend in PostgreSQL und TimescaleDB auf einem eigenen Server.</p><div class="reihe"><a class="knopf haupt" href="#installation">Installieren</a><a class="knopf" href="https://github.com/lop888/langzeitspeicher">Auf GitHub ansehen</a></div></div><div class="hinweis" id="status"></div>
 <section id="funktionen"><h2>Funktionen</h2><div id="fkt"></div></section>
 <section id="ablauf"><h2>Der Weg eines Messwerts</h2><div class="weg" id="weg"></div><div class="erklaert" id="erklaert" aria-live="polite"></div></section>
 <section id="ansichten" hidden><h2>Ansichten</h2><div class="bilder" id="bilder"></div></section>
 <section id="installation"><h2>Installation</h2><div class="blatt" id="einbau"></div></section>
+<section id="austausch"><h2>Import und Export</h2><p class="stand">Weg wählen, Felder ausfüllen und den fertigen Befehl kopieren. In Home Assistant unter Entwicklerwerkzeuge › Aktionen in den YAML-Modus wechseln, einfügen und ausführen.</p><div class="wege" id="wege" role="group" aria-label="Weg"></div><div class="felder" id="felder"></div><p id="wegText"></p><div id="aktionen"></div><p class="stand" id="csvHinweis">Im- und Export als CSV-Datei folgt mit einer der nächsten Versionen.</p></section>
 <section id="versionen"><h2>Versionen</h2><input id="suche" type="search" placeholder="Versionslog durchsuchen" aria-label="Versionslog durchsuchen"><div id="log"></div><button id="mehrLog" hidden></button><p class="stand" id="herkunft"></p></section>
 <section id="en" lang="en" hidden><h2>English summary</h2><div class="blatt" id="enText"></div></section>
 <footer><a href="https://github.com/lop888/langzeitspeicher/issues">Fehler melden</a><a href="https://github.com/lop888/langzeitspeicher/blob/main/LICENSE">Lizenz</a><button id="bewegung"></button></footer></main>
@@ -140,8 +144,42 @@ if(md){const f=funktionen(md);if(f)get('fkt').innerHTML=f
 const inst=(D.einbau||['Installation']).map(n=>{const t=teil(md,n);return t?(D.einbau?'<h3>'+n+'</h3>':'')+lesen(t):''}).join('');if(inst)get('einbau').innerHTML=inst
 const status=md.match(/^> \*\*Status[\s\S]*?(?=\n\n)/m);get('status').innerHTML=status?lesen(status[0]):''
 const en=teil(md,'English summary');get('en').hidden=!en;get('enText').innerHTML=lesen(en)}
-if(log){const l=versionen(log);if(l.length){logs=l;get('fassung').textContent='Version '+l[0].v;logMalen()}}
+if(log){const l=versionen(log);if(l.length){logs=l;get('fassung').textContent='Version '+l[0].v;csvPruefen(l[0].v);logMalen()}}
 messen()}
+// Import und Export: fertige Befehle. CSV gibt es ab 0.1.70 und erscheint, sobald das Versionslog so weit ist
+const BACKUP='Ändert die Datenbank von Home Assistant, deshalb vorher ein Backup machen. ',ROH='Ausgegeben werden Stundenwerte im Excel-Format. Jede einzelne Meldung: Zeile „aufloesung: roh“ ergänzen, für andere Programme „format: neutral“. Die Dateien liegen im Ordner lzs_csv im Konfigurationsordner von Home Assistant.',LESEN='Die Datei muss im Ordner lzs_csv im Konfigurationsordner von Home Assistant liegen. Ist eine Zeile unlesbar, wird nichts eingelesen, und die Vorschau nennt die Zeile.'
+const wege=[
+['ha-db','HA → Server','Holt fehlende Werte aus Home Assistant in den Langzeitspeicher. Schon Vorhandenes bleibt.','import',[],''],
+['db-ha','Server → HA','Schreibt Stundenwerte vom Server in die Langzeitstatistik von Home Assistant. Nur Stunden, die dort fehlen.','export',[],BACKUP],
+['db-csv','Server → CSV','Schreibt Werte vom Server in eine Datei.','csv_export',['quelle: db'],ROH],
+['ha-csv','HA → CSV','Schreibt Werte aus Home Assistant in eine Datei.','csv_export',['quelle: ha'],ROH],
+['csv-db','CSV → Server','Liest eine Datei in den Langzeitspeicher ein. Es kommt nur dazu, was dort fehlt.','csv_import',['datei: "{F}"','ziel: db'],LESEN],
+['csv-ha','CSV → HA','Liest eine Datei in die Langzeitstatistik ein. Nur Stunden, die dort fehlen.','csv_import',['datei: "{F}"','ziel: ha'],BACKUP+LESEN]]
+const wert={weg:'ha-db',art:'alles',von:'2026-12-01T00:00',bis:'2027-01-01T00:00',A:'sensor.alt',B:'sensor.neu',F:'meine_datei.csv'}
+let mitCsv=false
+const feldDa=k=>k==='von'?/^(von_bis|seit)$/.test(wert.art):k==='bis'?/^(von_bis|bis)$/.test(wert.art):k!=='F'||wert.weg.startsWith('csv')
+const yaml=(aktion,z)=>{const d=s=>'"'+s.replace('T',' ')+':00"',zeit=['zeitraum: '+wert.art,...(feldDa('von')?['von: '+d(wert.von)]:[]),...(feldDa('bis')?['bis: '+d(wert.bis)]:[])]
+return ['action: lzs.'+aktion,...(z?['data:',...z.flatMap(x=>x==='{Z}'?zeit:[x.replace(/\{([ABF])\}/g,(_,k)=>wert[k])]).map(x=>'  '+x)]:[])].join('\n')}
+function aktionenMalen(){
+const [,,text,a,fest,hinweis]=wege.find(w=>w[0]===wert.weg),datei=a==='csv_import',mit=a==='csv_export',offen=[...get('aktionen').querySelectorAll('details[open]')].map(d=>d.dataset.n)
+const paar=z=>[['1. Vorschau, schreibt nichts',a+'_vorschau',[...fest,...z]],['2. Starten',a+'_starten',[...fest,...z]]]
+const liste=[
+...(datei?[['ordner','Was liegt im Ordner?','Listet die Dateien in lzs_csv auf',[['Nachsehen, schreibt nichts','csv_import_vorschau',['datei: ""']]]]]:[]),
+['eine','Eine Entität',datei?'Nimmt nur A aus der Datei':'Nur A, unter demselben Namen',paar(['quelle_entitaet: {A}','{Z}']),hinweis],
+['alles',datei?'Ganze Datei':'Ganze Datenbank',datei?'Alles, was in der Datei steht':'Alles, was lzs nach deinen Regeln speichert',[...paar(datei?['{Z}']:['filter: regeln','{Z}']),...(mit?[['Starten, eine Datei je Entität',a+'_starten',[...fest,'aufteilung: je_entitaet','filter: regeln','{Z}']]]:[])],hinweis],
+['paar','Von A nach B',mit?'A steht in der Datei unter dem Namen B':'Die Werte von A landen unter dem Namen B',paar(['quelle_entitaet: {A}','ziel_entitaet: {B}','{Z}',...(mit?[]:['uebergang: pruefen'])]),(mit?'':'Einheit und Art müssen passen. „uebergang“ zählt nur bei Zählern: pruefen schreibt nur, wenn die Stände zusammenpassen, fortlaufend ist derselbe Zähler unter neuem Namen, neuer_zaehler ein anderer Zähler. ')+hinweis],
+['stopp','Abbrechen','Was schon geschrieben ist, bleibt',[['Laufenden Vorgang beenden',a+'_abbrechen',null]]]]
+get('wegText').textContent=text
+get('wege').innerHTML=wege.filter(w=>mitCsv||!w[0].includes('csv')).map(w=>'<button data-weg="'+w[0]+'" aria-pressed="'+(w[0]===wert.weg)+'">'+w[1]+'</button>').join('')
+get('aktionen').innerHTML=liste.map(([n,t,s,b,h])=>'<details data-n="'+n+'"'+(offen.includes(n)?' open':'')+'><summary>'+t+'<small>'+s+'</small></summary><div>'+b.map(([l,x,z])=>l+'<div class="befehl"><pre tabindex="0"><code>'+esc(yaml(x,z))+'</code></pre><button class="kopie">Kopieren</button></div>').join('')+(h?'<p>'+h+'</p>':'')+'</div></details>').join('')
+get('felder').querySelectorAll('[data-k]').forEach(f=>f.parentNode.hidden=!feldDa(f.dataset.k))
+get('csvHinweis').hidden=mitCsv}
+get('felder').innerHTML='<label>Zeitraum<select data-k="art"><option value="alles">Alles</option><option value="von_bis">Von – bis</option><option value="seit">Seit</option><option value="bis">Alles bis</option></select></label>'+[['Von','von','datetime-local'],['Bis','bis','datetime-local'],['Entität A, Quelle','A','text'],['Entität B, Ziel','B','text'],['CSV-Datei oder Ordner','F','text']].map(([l,k,y])=>'<label>'+l+'<input data-k="'+k+'" type="'+y+'" value="'+wert[k]+'" spellcheck="false" autocapitalize="off"></label>').join('')
+get('felder').oninput=e=>{const k=e.target.dataset.k,w=e.target.value.trim(),ok=k==='A'||k==='B'?/^[a-z0-9_]+\.[a-z0-9_]+$/.test(w):k==='F'?!!w&&!/["\\]/.test(w):!!w;e.target.setAttribute('aria-invalid',!ok);if(ok){wert[k]=w;aktionenMalen()}}
+get('wege').onclick=e=>{const b=e.target.closest('button');if(!b)return;wert.weg=b.dataset.weg;aktionenMalen();get('wege').querySelector('[aria-pressed=true]').focus()}
+get('aktionen').onclick=async e=>{const b=e.target.closest('.kopie');if(!b)return;const c=b.parentNode.querySelector('code');try{await navigator.clipboard.writeText(c.textContent);b.textContent='Kopiert ✓'}catch{getSelection().selectAllChildren(c);b.textContent='Strg+C drücken'}setTimeout(()=>b.textContent='Kopieren',1800)}
+const csvPruefen=v=>{const [a,b,c]=v.split('.').map(x=>parseInt(x)||0);mitCsv=a>0||b>1||b===1&&c>=70;aktionenMalen()}
+aktionenMalen()
 get('kopf').insertAdjacentHTML('beforeend',drawing(D.t,...palettes[D.t]));document.documentElement.style.setProperty('--mist',palettes[D.t][1])
 get('weg').innerHTML=D.weg.map((w,i)=>'<button class="schritt" aria-pressed="'+!i+'" style="--h:'+(i*137.5+150)%360+'">'+w[0]+'<small>'+w[1]+'</small></button>').join('')
 const erkl=i=>get('erklaert').innerHTML='<strong>'+D.weg[i][0]+'</strong><p>'+D.weg[i][2]+'</p>';erkl(0)
