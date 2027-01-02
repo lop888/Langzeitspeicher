@@ -36,20 +36,24 @@ input{font:inherit;color:var(--ink);background:var(--flaeche);border:1px solid v
 details{background:var(--flaeche);border:1px solid var(--rand);border-radius:14px;margin-bottom:9px;padding:0 20px;overflow-wrap:anywhere}summary{cursor:pointer;padding:14px 0;font-weight:600}summary small{font-weight:400;color:var(--sub);margin-left:9px;font-size:14px}details>div{padding-bottom:12px;color:var(--sub)}details strong{color:var(--ink)}
 .wege{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:16px 0}.wege button[aria-pressed=true]{background:#0b6b5b;border-color:#0b6b5b;color:#fff}
 .felder{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;background:var(--flaeche);border:1px solid var(--rand);border-radius:15px;padding:17px 20px}.felder label{font-size:14px;color:var(--sub)}.felder input,.felder select{display:block;width:100%;height:46px;margin:4px 0 0;font:inherit;font-size:16px;color:var(--ink);background:var(--flaeche);border:1px solid var(--rand);border-radius:11px;padding:0 13px}.felder [aria-invalid=true]{border-color:#c0492f}
-#login{max-width:620px}.blatt .befehl pre{margin-block:10px}#server{margin-bottom:12px}.befehl{display:flex;gap:12px;align-items:center}.befehl pre{flex:1;min-width:0;margin:6px 0 14px}@media(max-width:560px){.befehl{display:block;margin-bottom:16px}.befehl pre{margin-bottom:8px}}
+[data-liste] pre code{white-space:pre-wrap;overflow-wrap:anywhere}.login{max-width:620px}.gruppe>summary{font-size:20px;padding:17px 0}.gruppe>summary small{font-size:15px}.gruppe>div>h3:first-of-type{margin-top:18px}.gruppe details{background:var(--grund)}.blatt .befehl pre{margin-block:10px}.befehl{display:flex;gap:12px;align-items:center}.befehl pre{flex:1;min-width:0;margin:6px 0 14px}@media(max-width:560px){.befehl{display:block;margin-bottom:16px}.befehl pre{margin-bottom:8px}}
 .stand{color:var(--sub);font-size:15px}footer{margin:60px 0 34px;color:var(--sub);font-size:15px;display:flex;gap:10px 22px;flex-wrap:wrap;align-items:center}
 @media(max-width:980px){.weg{flex-direction:column}.schritt{flex:none}.schritt:not(:last-child):after{content:"↓";right:50%;top:auto;bottom:-27px;transform:none}}
 @media(max-width:760px){.leiste nav{display:none}.kopf{padding:26px 22px 150px}.kopf svg{width:200px;top:auto;bottom:14px;right:12px;transform:none}section{margin-top:42px}.blatt{padding-inline:17px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 @media print{.leiste,#spur,#pong,#bewegung,#thema{display:none}}
 </style><script>try{let m=localStorage.getItem("thema");if(m=="dunkel"||m!="hell"&&matchMedia("(prefers-color-scheme:dark)").matches)document.documentElement.classList.add("nacht")}catch{}</script></head><body><div id="scenery" aria-hidden="true"></div>
-<header class="leiste"><div class="breit"><b>Langzeitspeicher</b><nav aria-label="Abschnitte"><a href="#funktionen">Funktionen</a><a href="#ablauf">Ablauf</a><a href="#installation">Installation</a><a href="#austausch">Import &amp; Export</a><a href="#versionen">Versionen</a></nav><button id="thema"></button></div></header>
+<header class="leiste"><div class="breit"><b>Langzeitspeicher</b><nav aria-label="Abschnitte"><a href="#funktionen">Funktionen</a><a href="#ablauf">Ablauf</a><a href="#installation">Installation</a><a href="#befehle">Befehle</a><a href="#versionen">Versionen</a></nav><button id="thema"></button></div></header>
 <main class="breit"><div class="kopf" id="kopf"><p class="fassung" id="fassung"></p><h1>Langzeitspeicher</h1><p>Speichert Zustände aus Home Assistant dauerhaft und platzsparend in PostgreSQL und TimescaleDB auf einem eigenen Server.</p><div class="reihe"><a class="knopf haupt" href="#installation">Installieren</a><a class="knopf" href="https://github.com/lop888/langzeitspeicher">Auf GitHub ansehen</a></div></div><div class="hinweis" id="status"></div>
 <section id="funktionen"><h2>Funktionen</h2><div id="fkt"></div></section>
 <section id="ablauf"><h2>Der Weg eines Messwerts</h2><div class="weg" id="weg"></div><div class="erklaert" id="erklaert" aria-live="polite"></div></section>
 <section id="ansichten" hidden><h2>Ansichten</h2><div class="bilder" id="bilder"></div></section>
-<section id="installation"><h2>Installation</h2><div class="felder" id="server"><label>IP-Adresse deines DB-Servers<input id="ip" inputmode="decimal" placeholder="192.168.1.10" spellcheck="false" autocomplete="off" aria-describedby="ipText"></label><label>Benutzer auf dem DB-Server<input id="nutzer" placeholder="benutzer" spellcheck="false" autocapitalize="off" autocomplete="off"></label></div><p class="stand" id="ipText" aria-live="polite"></p><div class="befehl" id="login"><pre tabindex="0"><code></code></pre><button class="kopie">Kopieren</button></div><div class="blatt" id="einbau"></div></section>
-<section id="austausch"><h2>Import und Export</h2><p class="stand">Weg wählen, Felder ausfüllen und den fertigen Befehl kopieren. In Home Assistant unter Entwicklerwerkzeuge › Aktionen in den YAML-Modus wechseln, einfügen und ausführen.</p><div class="wege" id="wege" role="group" aria-label="Weg"></div><div class="felder" id="felder"></div><p id="wegText"></p><div id="aktionen"></div><p class="stand" id="csvHinweis">Im- und Export als CSV-Datei folgt mit einer der nächsten Versionen.</p></section>
+<section id="installation"><h2>Installation</h2><div class="felder"><label>IP-Adresse deines DB-Servers<input data-s="ip"></label><label>Benutzer auf dem DB-Server<input data-s="nutzer"></label></div><p class="stand ipText" aria-live="polite"></p><div class="login"></div><div class="blatt" id="einbau"></div></section>
+<section id="befehle"><h2>Befehle</h2><p class="stand">Einmal ausfüllen, dann den passenden Bereich aufklappen. Alle Befehle passen sich an.</p><div class="felder"><label>IP-Adresse deines DB-Servers<input data-s="ip"></label><label>Benutzer auf dem DB-Server<input data-s="nutzer"></label><label>Datenbank<input data-s="db"></label><label>Schema<input data-s="schema"></label><label>Entität<input data-s="A"></label></div><p class="stand ipText"></p>
+<details class="gruppe" id="g-ha"><summary>Home Assistant<small>Import, Export, Regeln</small></summary><div><p>Diese Befehle laufen in Home Assistant: Entwicklerwerkzeuge › Aktionen, in den YAML-Modus wechseln, einfügen und ausführen.</p><h3>Import und Export</h3><div class="wege" id="wege" role="group" aria-label="Weg"></div><div class="felder" id="felder"></div><p id="wegText"></p><div id="aktionen"></div><p class="stand" id="csvHinweis">Im- und Export als CSV-Datei folgt mit einer der nächsten Versionen.</p><h3>Regeln und Kontrolle</h3><div data-liste="ha"></div></div></details>
+<details class="gruppe" id="g-db"><summary>Datenbank<small>Werte, Ausfälle und Aufträge nachsehen</small></summary><div><p>Erst auf dem DB-Server einloggen, dann den Befehl einfügen. Diese Befehle lesen nur.</p><div class="login"></div><div data-liste="db"></div></div></details>
+<details class="gruppe" id="g-server"><summary>DB-Server<small>Zustand, PostgreSQL, Zertifikate</small></summary><div><p>Erst einloggen, dann den Befehl einfügen.</p><div class="login"></div><div data-liste="server"></div></div></details>
+<details class="gruppe" id="g-notfall"><summary>Notfall-Seite<small>Werte ansehen, wenn Home Assistant aus ist</small></summary><div><p>Nur wenn du die Notfall-API eingerichtet hast. Die Seite öffnest du unter <a id="notfallLink" target="_blank" rel="noopener"></a>.</p><div class="login"></div><div data-liste="notfall"></div></div></details></section>
 <section id="versionen"><h2>Versionen</h2><input id="suche" type="search" placeholder="Versionslog durchsuchen" aria-label="Versionslog durchsuchen"><div id="log"></div><button id="mehrLog" hidden></button><p class="stand" id="herkunft"></p></section>
 <section id="en" lang="en" hidden><h2>English summary</h2><div class="blatt" id="enText"></div></section>
 <footer><a href="https://github.com/lop888/langzeitspeicher/issues">Fehler melden</a><a href="https://github.com/lop888/langzeitspeicher/blob/main/LICENSE">Lizenz</a><button id="bewegung"></button></footer></main>
@@ -141,23 +145,48 @@ get('mehrLog').hidden=n>=t.length;get('mehrLog').textContent='Alle '+t.length+' 
 function messen(){document.querySelectorAll('.karte').forEach(k=>{const t=k.querySelector('.text'),b=k.querySelector('.mehr');if(!k.classList.contains('auf'))b.hidden=t.scrollHeight<=t.clientHeight+2})}
 function fuellen(md,log){
 if(md){const f=funktionen(md);if(f)get('fkt').innerHTML=f
-const inst=(D.einbau||['Installation']).map(n=>{const t=teil(md,n);return t?(D.einbau?'<h3>'+n+'</h3>':'')+lesen(t):''}).join('');if(inst){einbauRoh=inst;serverMalen()}
+const inst=(D.einbau||['Installation']).map(n=>{const t=teil(md,n);return t?(D.einbau?'<h3>'+n+'</h3>':'')+lesen(t):''}).join('');if(inst){einbauRoh=inst;angabenMalen()}
 const status=md.match(/^> \*\*Status[\s\S]*?(?=\n\n)/m);get('status').innerHTML=status?lesen(status[0]):''
 const en=teil(md,'English summary');get('en').hidden=!en;get('enText').innerHTML=lesen(en)}
 if(log){const l=versionen(log);if(l.length){logs=l;get('fassung').textContent='Version '+l[0].v;csvPruefen(l[0].v);logMalen()}}
 messen()}
-// Server-Adresse: ersetzt die Beispieladressen der README nur in der Anzeige und bleibt im Browser des Besuchers
-let einbauRoh=''
-const server={ip:'',nutzer:''};try{Object.assign(server,JSON.parse(localStorage.getItem('lzs.server'))||{})}catch{}
-const ipOk=s=>/^(\d{1,3}\.){3}\d{1,3}$/.test(s)&&s.split('.').every(x=>+x<256&&String(+x)===x)&&!/^(0|127)\./.test(s),nutzerOk=s=>/^[a-z_][a-z0-9_-]*$/i.test(s)
-if(!ipOk(server.ip))server.ip='';if(!nutzerOk(server.nutzer))server.nutzer=''
-function serverMalen(){
-const ip=server.ip||'192.168.1.10',netz=ip.replace(/\d+$/,'0')+'/24'
-get('login').querySelector('code').textContent='ssh '+(server.nutzer||'benutzer')+'@'+ip
+// Angaben des Besuchers: nur in der Anzeige eingesetzt, sie bleiben in seinem Browser
+let einbauRoh='',fassungZahl=0
+const ipOk=s=>/^(\d{1,3}\.){3}\d{1,3}$/.test(s)&&s.split('.').every(x=>+x<256&&String(+x)===x)&&!/^(0|127)\./.test(s),nameOk=s=>/^[a-z_][a-z0-9_]*$/.test(s)
+const angaben={ip:['192.168.1.10',ipOk],nutzer:['benutzer',s=>/^[a-z_][a-z0-9_-]*$/i.test(s)],db:['homeassistant',nameOk],schema:['lzs',nameOk],A:['sensor.beispiel',s=>/^[a-z0-9_]+\.[a-z0-9_]+$/.test(s)]}
+const eingabe={};try{const g=JSON.parse(localStorage.getItem('lzs.angaben'))||{};for(const k in angaben)if(typeof g[k]==='string'&&angaben[k][1](g[k]))eingabe[k]=g[k]}catch{}
+const wertVon=k=>eingabe[k]||angaben[k][0]
+// Befehlslisten: [Überschrift, Erklärung, [[Beschriftung, Befehl]], ab Version]
+const SQL=q=>'sudo -u postgres psql -X -d {db} -P pager=off -c "'+q+'"',HA=(a,...z)=>['action: lzs.'+a,...(z.length?['data:',...z.map(x=>'  '+x)]:['data: {}'])].join('\n')
+const listen={
+ha:[['Wird meine Entität gespeichert?','Nennt auch die Regel, die greift.',[['Prüfen, ändert nichts',HA('regel_erklaeren','entity_id: {A}')]]],
+['Zurückgelegte Lieferungen noch einmal senden','Wenn der Sensor „Quarantäne“ nicht auf 0 steht. Schon Angekommenes wird nicht doppelt geschrieben.',[['Erneut senden',HA('quarantaene_wiederholen')]]],
+['Probefahrt nach einem Update','Prüft jeden Weg bis in die Datenbank und räumt den Testwert wieder weg. Es muss „in_ordnung“ herauskommen.',[['Starten',HA('probefahrt')]],200]],
+db:[['Kommen Werte an?','„abweichungen“ muss 0 sein, „letzte“ nur kurz her.',[['Lieferungen der letzten 24 Stunden',SQL('SELECT * FROM {schema}.lieferung_24h')],['Die 10 neuesten Werte',SQL('SELECT entity_id, zeit, wert_num, wert_text FROM {schema}.aktuell ORDER BY zeit DESC LIMIT 10')]]],
+['Eine Entität nachsehen','„ausfall“ oder „keine_daten“ in der Spalte status ist eine echte Lücke. Keine Zeile heißt: Die Entität ist nicht gespeichert.',[['Letzter Wert',SQL("SELECT entity_id, einheit, zeit, wert_num, wert_text, ausfall_seit FROM {schema}.aktuell WHERE entity_id = '{A}'")],['Letzte 24 Stunden, je Stunde',SQL("SELECT zeit, wert, text_wert, status FROM {schema}.werte('{A}', now() - INTERVAL '24 hours', now(), '60')")],['Letzte 30 Tage, je Tag',SQL("SELECT zeit, wert, text_wert, status FROM {schema}.werte('{A}', now() - INTERVAL '30 days', now(), 'tag')")]]],
+['Laufen die Aufträge?','Verdichten, Mittelwerte und Aufräumen. „last_run_status“ sollte Success sein.',[['Aufträge',SQL('SELECT proc_name, hypertable_name, last_run_status, last_successful_finish, next_start, total_failures FROM {schema}.system_zustand WHERE aktiv ORDER BY next_start')],['Rückstand beim Verdichten',SQL('SELECT * FROM {schema}.verdichtung_rueckstand')]]],
+['Häufigste Ausfälle','Die letzten sieben Tage.',[['Rangliste',SQL('SELECT entity_id, anzahl, gesamt, laengster, laeuft FROM {schema}.ausfall_rangliste(7) LIMIT 15')]]],
+['Größe und Schema-Version','',[['Größe der Datenbank',SQL("SELECT pg_size_pretty(pg_database_size('{db}'))")],['Schema-Version',SQL('SELECT version, skript, eingespielt FROM {schema}.schema_version ORDER BY version DESC LIMIT 5')]]]],
+server:[['Wie geht es dem Server?','Nur nachsehen, ändert nichts.',[['Laufzeit und Last','uptime'],['Arbeitsspeicher','free -h'],['Plattenplatz','df -h'],['Ausgefallene Dienste','systemctl --failed --no-pager']]],
+['PostgreSQL','Beim Neustart hält lzs die Werte fest und liefert sie nach.',[['Läuft es?',"systemctl status 'postgresql@*' --no-pager"],['Letzte Meldungen',"sudo journalctl -u 'postgresql@*' -n 40 --no-pager"],['Neu starten','sudo systemctl restart postgresql']]],
+['Zertifikate','Nur wenn du pg_tls.sh eingerichtet hast.',[['Aktives Zertifikat, Reserve und nächster Wechsel','sudo /usr/local/sbin/pg_tls.sh status']]]],
+notfall:[['Starten und stoppen','',[['Läuft sie?','systemctl is-active lzs-notfall-api'],['Starten','sudo systemctl start lzs-notfall-api'],['Stoppen','sudo systemctl stop lzs-notfall-api'],['Letzte Meldungen','sudo journalctl -u lzs-notfall-api -n 50 --no-pager']]],
+['„Abfrage gesperrt“, und Home Assistant ist aus','Sonst gibst du die Seite in der Integration unter „Konfigurieren“ frei. Beim nächsten Start setzt Home Assistant wieder seinen eigenen Wert.',[['Freigeben',SQL("SELECT {schema}_notfall.notfall_sperre_setzen(true, 'von Hand')")],['Wieder sperren',SQL("SELECT {schema}_notfall.notfall_sperre_setzen(false, 'von Hand')")]]]]}
+const befehlZeile=(l,c)=>l+'<div class="befehl"><pre tabindex="0"><code>'+esc(c)+'</code></pre><button class="kopie">Kopieren</button></div>'
+function angabenMalen(){
+const ip=wertVon('ip'),netz=ip.replace(/\d+$/,'0')+'/24',fuelle=c=>c.replace(/\{(db|schema|A)\}/g,(_,k)=>wertVon(k))
+document.querySelectorAll('.login').forEach(l=>l.innerHTML=befehlZeile('Einloggen','ssh '+wertVon('nutzer')+'@'+ip))
 get('einbau').innerHTML=einbauRoh.replace(/192\.168\.1\.0\/24|192\.168\.1\.10(?!\d)/g,x=>x.endsWith('/24')?netz:ip)
 get('einbau').querySelectorAll('pre').forEach(p=>{const d=document.createElement('div');d.className='befehl';p.replaceWith(d);d.append(p);d.insertAdjacentHTML('beforeend','<button class="kopie">Kopieren</button>')})
-get('ipText').textContent=server.ip?'Alle Befehle unten nutzen jetzt '+ip+'. Für Home Assistant ist das Netz '+netz+' eingetragen. Steht es in einem anderen Netz, dort anpassen.':'Trag die Adresse ein, dann stehen unten überall fertige Befehle. Ohne Eingabe siehst du Beispielwerte. Die Eingaben bleiben in deinem Browser.'}
-for(const [k,ok] of [['ip',ipOk],['nutzer',nutzerOk]]){get(k).value=server[k];get(k).oninput=e=>{const w=e.target.value.trim(),gut=!w||ok(w);e.target.setAttribute('aria-invalid',!gut);server[k]=gut?w:'';try{localStorage.setItem('lzs.server',JSON.stringify(server))}catch{}serverMalen();if(!gut&&k==='ip')get('ipText').textContent='Das ist noch keine vollständige IP-Adresse, zum Beispiel 192.168.1.10.'}}
+document.querySelectorAll('[data-liste]').forEach(l=>{const auf=[...l.children].map(d=>d.open);l.innerHTML=listen[l.dataset.liste].filter(x=>!x[3]||fassungZahl>=x[3]).map(([t,e,b],i)=>'<details'+(auf[i]?' open':'')+'><summary>'+t+'</summary><div>'+(e?'<p>'+e+'</p>':'')+b.map(([n,c])=>befehlZeile(n,fuelle(c))).join('')+'</div></details>').join('')})
+get('notfallLink').href=get('notfallLink').textContent='https://'+ip+':8765'
+document.querySelectorAll('.ipText').forEach(x=>x.textContent=eingabe.ip?'Alle Befehle nutzen jetzt '+ip+'. In pg_hba.conf steht für Home Assistant das Netz '+netz+'. Steht es in einem anderen Netz, dort anpassen.':'Ohne Eingabe siehst du Beispielwerte. Was du einträgst, bleibt in deinem Browser.')
+wert.A=wertVon('A');aktionenMalen()}
+document.querySelectorAll('[data-s]').forEach(f=>{const k=f.dataset.s;Object.assign(f,{value:eingabe[k]||'',placeholder:angaben[k][0],spellcheck:false,autocomplete:'off'});f.setAttribute('autocapitalize','off');if(k==='ip')f.inputMode='decimal'
+f.oninput=()=>{const w=f.value.trim(),gut=!w||angaben[k][1](w);if(gut&&w)eingabe[k]=w;else delete eingabe[k]
+document.querySelectorAll('[data-s='+k+']').forEach(x=>{if(x!==f)x.value=f.value;x.setAttribute('aria-invalid',!gut)})
+try{localStorage.setItem('lzs.angaben',JSON.stringify(eingabe))}catch{}
+angabenMalen();if(!gut&&k==='ip')document.querySelectorAll('.ipText').forEach(x=>x.textContent='Das ist noch keine vollständige IP-Adresse, zum Beispiel 192.168.1.10.')}})
 // Import und Export: fertige Befehle. CSV gibt es ab 0.1.70 und erscheint, sobald das Versionslog so weit ist
 const BACKUP='Ändert die Datenbank von Home Assistant, deshalb vorher ein Backup machen. ',ROH='Ausgegeben werden Stundenwerte im Excel-Format. Jede einzelne Meldung: Zeile „aufloesung: roh“ ergänzen, für andere Programme „format: neutral“. Die Dateien liegen im Ordner lzs_csv im Konfigurationsordner von Home Assistant.',LESEN='Die Datei muss im Ordner lzs_csv im Konfigurationsordner von Home Assistant liegen. Ist eine Zeile unlesbar, wird nichts eingelesen, und die Vorschau nennt die Zeile.'
 const wege=[
@@ -167,7 +196,7 @@ const wege=[
 ['ha-csv','HA → CSV','Schreibt Werte aus Home Assistant in eine Datei.','csv_export',['quelle: ha'],ROH],
 ['csv-db','CSV → Server','Liest eine Datei in den Langzeitspeicher ein. Es kommt nur dazu, was dort fehlt.','csv_import',['datei: "{F}"','ziel: db'],LESEN],
 ['csv-ha','CSV → HA','Liest eine Datei in die Langzeitstatistik ein. Nur Stunden, die dort fehlen.','csv_import',['datei: "{F}"','ziel: ha'],BACKUP+LESEN]]
-const wert={weg:'ha-db',art:'alles',von:'2026-12-01T00:00',bis:'2027-01-01T00:00',A:'sensor.alt',B:'sensor.neu',F:'meine_datei.csv'}
+const wert={weg:'ha-db',art:'alles',von:'2026-12-01T00:00',bis:'2027-01-01T00:00',A:'sensor.beispiel',B:'sensor.neu',F:'meine_datei.csv'}
 let mitCsv=false
 const feldDa=k=>k==='von'?/^(von_bis|seit)$/.test(wert.art):k==='bis'?/^(von_bis|bis)$/.test(wert.art):k!=='F'||wert.weg.startsWith('csv')
 const yaml=(aktion,z)=>{const d=s=>'"'+s.replace('T',' ')+':00"',zeit=['zeitraum: '+wert.art,...(feldDa('von')?['von: '+d(wert.von)]:[]),...(feldDa('bis')?['bis: '+d(wert.bis)]:[])]
@@ -177,21 +206,21 @@ const [,,text,a,fest,hinweis]=wege.find(w=>w[0]===wert.weg),datei=a==='csv_impor
 const paar=z=>[['1. Vorschau, schreibt nichts',a+'_vorschau',[...fest,...z]],['2. Starten',a+'_starten',[...fest,...z]]]
 const liste=[
 ...(datei?[['ordner','Was liegt im Ordner?','Listet die Dateien in lzs_csv auf',[['Nachsehen, schreibt nichts','csv_import_vorschau',['datei: ""']]]]]:[]),
-['eine','Eine Entität',datei?'Nimmt nur A aus der Datei':'Nur A, unter demselben Namen',paar(['quelle_entitaet: {A}','{Z}']),hinweis],
+['eine','Eine Entität',datei?'Nimmt nur die Entität von oben aus der Datei':'Nur die Entität von oben, unter demselben Namen',paar(['quelle_entitaet: {A}','{Z}']),hinweis],
 ['alles',datei?'Ganze Datei':'Ganze Datenbank',datei?'Alles, was in der Datei steht':'Alles, was lzs nach deinen Regeln speichert',[...paar(datei?['{Z}']:['filter: regeln','{Z}']),...(mit?[['Starten, eine Datei je Entität',a+'_starten',[...fest,'aufteilung: je_entitaet','filter: regeln','{Z}']]]:[])],hinweis],
-['paar','Von A nach B',mit?'A steht in der Datei unter dem Namen B':'Die Werte von A landen unter dem Namen B',paar(['quelle_entitaet: {A}','ziel_entitaet: {B}','{Z}',...(mit?[]:['uebergang: pruefen'])]),(mit?'':'Einheit und Art müssen passen. „uebergang“ zählt nur bei Zählern: pruefen schreibt nur, wenn die Stände zusammenpassen, fortlaufend ist derselbe Zähler unter neuem Namen, neuer_zaehler ein anderer Zähler. ')+hinweis],
+['paar','Von A nach B',mit?'A ist die Entität von oben und heißt in der Datei B':'A ist die Entität von oben, ihre Werte landen unter dem Namen B',paar(['quelle_entitaet: {A}','ziel_entitaet: {B}','{Z}',...(mit?[]:['uebergang: pruefen'])]),(mit?'':'Einheit und Art müssen passen. „uebergang“ zählt nur bei Zählern: pruefen schreibt nur, wenn die Stände zusammenpassen, fortlaufend ist derselbe Zähler unter neuem Namen, neuer_zaehler ein anderer Zähler. ')+hinweis],
 ['stopp','Abbrechen','Was schon geschrieben ist, bleibt',[['Laufenden Vorgang beenden',a+'_abbrechen',null]]]]
 get('wegText').textContent=text
 get('wege').innerHTML=wege.filter(w=>mitCsv||!w[0].includes('csv')).map(w=>'<button data-weg="'+w[0]+'" aria-pressed="'+(w[0]===wert.weg)+'">'+w[1]+'</button>').join('')
 get('aktionen').innerHTML=liste.map(([n,t,s,b,h])=>'<details data-n="'+n+'"'+(offen.includes(n)?' open':'')+'><summary>'+t+'<small>'+s+'</small></summary><div>'+b.map(([l,x,z])=>l+'<div class="befehl"><pre tabindex="0"><code>'+esc(yaml(x,z))+'</code></pre><button class="kopie">Kopieren</button></div>').join('')+(h?'<p>'+h+'</p>':'')+'</div></details>').join('')
 get('felder').querySelectorAll('[data-k]').forEach(f=>f.parentNode.hidden=!feldDa(f.dataset.k))
 get('csvHinweis').hidden=mitCsv}
-get('felder').innerHTML='<label>Zeitraum<select data-k="art"><option value="alles">Alles</option><option value="von_bis">Von – bis</option><option value="seit">Seit</option><option value="bis">Alles bis</option></select></label>'+[['Von','von','datetime-local'],['Bis','bis','datetime-local'],['Entität A, Quelle','A','text'],['Entität B, Ziel','B','text'],['CSV-Datei oder Ordner','F','text']].map(([l,k,y])=>'<label>'+l+'<input data-k="'+k+'" type="'+y+'" value="'+wert[k]+'" spellcheck="false" autocapitalize="off"></label>').join('')
-get('felder').oninput=e=>{const k=e.target.dataset.k,w=e.target.value.trim(),ok=k==='A'||k==='B'?/^[a-z0-9_]+\.[a-z0-9_]+$/.test(w):k==='F'?!!w&&!/["\\]/.test(w):!!w;e.target.setAttribute('aria-invalid',!ok);if(ok){wert[k]=w;aktionenMalen()}}
+get('felder').innerHTML='<label>Zeitraum<select data-k="art"><option value="alles">Alles</option><option value="von_bis">Von – bis</option><option value="seit">Seit</option><option value="bis">Alles bis</option></select></label>'+[['Von','von','datetime-local'],['Bis','bis','datetime-local'],['Entität B, Ziel','B','text'],['CSV-Datei oder Ordner','F','text']].map(([l,k,y])=>'<label>'+l+'<input data-k="'+k+'" type="'+y+'" value="'+wert[k]+'" spellcheck="false" autocapitalize="off"></label>').join('')
+get('felder').oninput=e=>{const k=e.target.dataset.k,w=e.target.value.trim(),ok=k==='B'?/^[a-z0-9_]+\.[a-z0-9_]+$/.test(w):k==='F'?!!w&&!/["\\]/.test(w):!!w;e.target.setAttribute('aria-invalid',!ok);if(ok){wert[k]=w;aktionenMalen()}}
 get('wege').onclick=e=>{const b=e.target.closest('button');if(!b)return;wert.weg=b.dataset.weg;aktionenMalen();get('wege').querySelector('[aria-pressed=true]').focus()}
 document.addEventListener('click',async e=>{const b=e.target.closest('.kopie');if(!b)return;const c=b.parentNode.querySelector('code');try{await navigator.clipboard.writeText(c.textContent);b.textContent='Kopiert ✓'}catch{getSelection().selectAllChildren(c);b.textContent='Strg+C drücken'}setTimeout(()=>b.textContent='Kopieren',1800)})
-const csvPruefen=v=>{const [a,b,c]=v.split('.').map(x=>parseInt(x)||0);mitCsv=a>0||b>1||b===1&&c>=70;aktionenMalen()}
-aktionenMalen()
+const csvPruefen=v=>{const [a,b,c]=v.split('.').map(x=>parseInt(x)||0);fassungZahl=a*10000+b*100+c;mitCsv=fassungZahl>=170;angabenMalen()}
+angabenMalen()
 get('kopf').insertAdjacentHTML('beforeend',drawing(D.t,...palettes[D.t]));document.documentElement.style.setProperty('--mist',palettes[D.t][1])
 get('weg').innerHTML=D.weg.map((w,i)=>'<button class="schritt" aria-pressed="'+!i+'" style="--h:'+(i*137.5+150)%360+'">'+w[0]+'<small>'+w[1]+'</small></button>').join('')
 const erkl=i=>get('erklaert').innerHTML='<strong>'+D.weg[i][0]+'</strong><p>'+D.weg[i][2]+'</p>';erkl(0)
