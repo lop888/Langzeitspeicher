@@ -49,7 +49,7 @@ details{background:var(--flaeche);border:1px solid var(--rand);border-radius:14p
 <section id="ablauf"><h2>Der Weg eines Messwerts</h2><div class="weg" id="weg"></div><div class="erklaert" id="erklaert" aria-live="polite"></div></section>
 <section id="ansichten" hidden><h2>Ansichten</h2><div class="bilder" id="bilder"></div></section>
 <section id="installation"><h2>Installation</h2><div class="felder"><label>IP-Adresse deines DB-Servers<input data-s="ip"></label><label>Benutzer auf dem DB-Server<input data-s="nutzer"></label></div><p class="stand ipText" aria-live="polite"></p><div class="login"></div><div class="blatt" id="einbau"></div></section>
-<section id="befehle"><h2>Befehle</h2><p class="stand">Einmal ausfüllen, dann den passenden Bereich aufklappen. Alle Befehle passen sich an.</p><div class="felder"><label>IP-Adresse deines DB-Servers<input data-s="ip"></label><label>Benutzer auf dem DB-Server<input data-s="nutzer"></label><label>Datenbank<input data-s="db"></label><label>Schema<input data-s="schema"></label><label>Entität<input data-s="A"></label></div><p class="stand ipText"></p>
+<section id="befehle"><h2>Befehle</h2><p class="stand">Einmal ausfüllen, dann den passenden Bereich aufklappen. Alle Befehle passen sich an.</p><div class="felder"><label>IP-Adresse deines DB-Servers<input data-s="ip"></label><label>Benutzer auf dem DB-Server<input data-s="nutzer"></label><label>Datenbank<input data-s="db"></label><label>Schema<input data-s="schema"></label></div><p class="stand ipText"></p>
 <details class="gruppe" id="g-ha"><summary>Home Assistant<small>Import, Export, Regeln</small></summary><div><p>Diese Befehle laufen in Home Assistant: Entwicklerwerkzeuge › Aktionen, in den YAML-Modus wechseln, einfügen und ausführen.</p><h3>Import und Export</h3><div class="wege" id="wege" role="group" aria-label="Weg"></div><div class="felder" id="felder"></div><p id="wegText"></p><div id="aktionen"></div><p class="stand" id="csvHinweis">Im- und Export als CSV-Datei folgt mit einer der nächsten Versionen.</p><h3>Regeln und Kontrolle</h3><div data-liste="ha"></div></div></details>
 <details class="gruppe" id="g-db"><summary>Datenbank<small>Werte, Ausfälle und Aufträge nachsehen</small></summary><div><p>Erst auf dem DB-Server einloggen, dann den Befehl einfügen. Diese Befehle lesen nur.</p><div class="login"></div><div data-liste="db"></div></div></details>
 <details class="gruppe" id="g-server"><summary>DB-Server<small>Zustand, PostgreSQL, Zertifikate</small></summary><div><p>Erst einloggen, dann den Befehl einfügen.</p><div class="login"></div><div data-liste="server"></div></div></details>
@@ -178,15 +178,18 @@ const ip=wertVon('ip'),netz=ip.replace(/\d+$/,'0')+'/24',fuelle=c=>c.replace(/\{
 document.querySelectorAll('.login').forEach(l=>l.innerHTML=befehlZeile('Einloggen','ssh '+wertVon('nutzer')+'@'+ip))
 get('einbau').innerHTML=einbauRoh.replace(/192\.168\.1\.0\/24|192\.168\.1\.10(?!\d)/g,x=>x.endsWith('/24')?netz:ip)
 get('einbau').querySelectorAll('pre').forEach(p=>{const d=document.createElement('div');d.className='befehl';p.replaceWith(d);d.append(p);d.insertAdjacentHTML('beforeend','<button class="kopie">Kopieren</button>')})
-document.querySelectorAll('[data-liste]').forEach(l=>{const auf=[...l.children].map(d=>d.open);l.innerHTML=listen[l.dataset.liste].filter(x=>!x[3]||fassungZahl>=x[3]).map(([t,e,b],i)=>'<details'+(auf[i]?' open':'')+'><summary>'+t+'</summary><div>'+(e?'<p>'+e+'</p>':'')+b.map(([n,c])=>befehlZeile(n,fuelle(c))).join('')+'</div></details>').join('')})
+document.querySelectorAll('[data-c]').forEach(c=>c.textContent=fuelle(c.dataset.c))
 get('notfallLink').href=get('notfallLink').textContent='https://'+ip+':8765'
 document.querySelectorAll('.ipText').forEach(x=>x.textContent=eingabe.ip?'Alle Befehle nutzen jetzt '+ip+'. In pg_hba.conf steht für Home Assistant das Netz '+netz+'. Steht es in einem anderen Netz, dort anpassen.':'Ohne Eingabe siehst du Beispielwerte. Was du einträgst, bleibt in deinem Browser.')
 wert.A=wertVon('A');aktionenMalen()}
-document.querySelectorAll('[data-s]').forEach(f=>{const k=f.dataset.s;Object.assign(f,{value:eingabe[k]||'',placeholder:angaben[k][0],spellcheck:false,autocomplete:'off'});f.setAttribute('autocapitalize','off');if(k==='ip')f.inputMode='decimal'
-f.oninput=()=>{const w=f.value.trim(),gut=!w||angaben[k][1](w);if(gut&&w)eingabe[k]=w;else delete eingabe[k]
-document.querySelectorAll('[data-s='+k+']').forEach(x=>{if(x!==f)x.value=f.value;x.setAttribute('aria-invalid',!gut)})
+const melden=k=>{const gut=!eingabeRoh[k]||angaben[k][1](eingabeRoh[k]);document.querySelectorAll('[data-s='+k+']').forEach(x=>x.setAttribute('aria-invalid',!gut));return gut},eingabeRoh={...eingabe}
+function felderRichten(){document.querySelectorAll('[data-s]').forEach(f=>{const k=f.dataset.s;Object.assign(f,{value:eingabeRoh[k]||'',placeholder:angaben[k][0],spellcheck:false,autocomplete:'off'});f.setAttribute('autocapitalize','off');if(k==='ip')f.inputMode='decimal'})}
+function listenBauen(){document.querySelectorAll('[data-liste]').forEach(l=>{l.innerHTML=listen[l.dataset.liste].filter(x=>!x[3]||fassungZahl>=x[3]).map(([t,e,b])=>'<details><summary>'+t+'</summary><div>'+(e?'<p>'+e+'</p>':'')+(b.some(x=>x[1].includes('{A}'))?'<div class="felder"><label>Entität<input data-s="A"></label></div>':'')+b.map(([n,c])=>n+'<div class="befehl"><pre tabindex="0"><code data-c="'+esc(c)+'"></code></pre><button class="kopie">Kopieren</button></div>').join('')+'</div></details>').join('')});felderRichten()}
+document.addEventListener('input',e=>{const f=e.target,k=f.dataset.s;if(!k)return
+const w=f.value.trim();eingabeRoh[k]=w;const gut=melden(k);if(gut&&w)eingabe[k]=w;else delete eingabe[k]
+document.querySelectorAll('[data-s='+k+']').forEach(x=>{if(x!==f)x.value=f.value})
 try{localStorage.setItem('lzs.angaben',JSON.stringify(eingabe))}catch{}
-angabenMalen();if(!gut&&k==='ip')document.querySelectorAll('.ipText').forEach(x=>x.textContent='Das ist noch keine vollständige IP-Adresse, zum Beispiel 192.168.1.10.')}})
+angabenMalen();if(!gut&&k==='ip')document.querySelectorAll('.ipText').forEach(x=>x.textContent='Das ist noch keine vollständige IP-Adresse, zum Beispiel 192.168.1.10.')})
 // Import und Export: fertige Befehle. CSV gibt es ab 0.1.70 und erscheint, sobald das Versionslog so weit ist
 const BACKUP='Ändert die Datenbank von Home Assistant, deshalb vorher ein Backup machen. ',ROH='Ausgegeben werden Stundenwerte im Excel-Format. Jede einzelne Meldung: Zeile „aufloesung: roh“ ergänzen, für andere Programme „format: neutral“. Die Dateien liegen im Ordner lzs_csv im Konfigurationsordner von Home Assistant.',LESEN='Die Datei muss im Ordner lzs_csv im Konfigurationsordner von Home Assistant liegen. Ist eine Zeile unlesbar, wird nichts eingelesen, und die Vorschau nennt die Zeile.'
 const wege=[
@@ -196,31 +199,33 @@ const wege=[
 ['ha-csv','HA → CSV','Schreibt Werte aus Home Assistant in eine Datei.','csv_export',['quelle: ha'],ROH],
 ['csv-db','CSV → Server','Liest eine Datei in den Langzeitspeicher ein. Es kommt nur dazu, was dort fehlt.','csv_import',['datei: "{F}"','ziel: db'],LESEN],
 ['csv-ha','CSV → HA','Liest eine Datei in die Langzeitstatistik ein. Nur Stunden, die dort fehlen.','csv_import',['datei: "{F}"','ziel: ha'],BACKUP+LESEN]]
-const wert={weg:'ha-db',art:'alles',von:'2026-12-01T00:00',bis:'2027-01-01T00:00',A:'sensor.beispiel',B:'sensor.neu',F:'meine_datei.csv'}
+const wert={weg:'ha-db',umfang:'eine',art:'alles',von:'2026-12-01T00:00',bis:'2027-01-01T00:00',A:'sensor.beispiel',B:'sensor.neu',F:'meine_datei.csv'}
 let mitCsv=false
-const feldDa=k=>k==='von'?/^(von_bis|seit)$/.test(wert.art):k==='bis'?/^(von_bis|bis)$/.test(wert.art):k!=='F'||wert.weg.startsWith('csv')
+const feldDa=k=>k==='A'?wert.umfang!=='alles':k==='B'?wert.umfang==='paar':k==='von'?/^(von_bis|seit)$/.test(wert.art):k==='bis'?/^(von_bis|bis)$/.test(wert.art):k!=='F'||wert.weg.startsWith('csv')
 const yaml=(aktion,z)=>{const d=s=>'"'+s.replace('T',' ')+':00"',zeit=['zeitraum: '+wert.art,...(feldDa('von')?['von: '+d(wert.von)]:[]),...(feldDa('bis')?['bis: '+d(wert.bis)]:[])]
 return ['action: lzs.'+aktion,...(z?['data:',...z.flatMap(x=>x==='{Z}'?zeit:[x.replace(/\{([ABF])\}/g,(_,k)=>wert[k])]).map(x=>'  '+x)]:[])].join('\n')}
 function aktionenMalen(){
 const [,,text,a,fest,hinweis]=wege.find(w=>w[0]===wert.weg),datei=a==='csv_import',mit=a==='csv_export',offen=[...get('aktionen').querySelectorAll('details[open]')].map(d=>d.dataset.n)
 const paar=z=>[['1. Vorschau, schreibt nichts',a+'_vorschau',[...fest,...z]],['2. Starten',a+'_starten',[...fest,...z]]]
-const liste=[
-...(datei?[['ordner','Was liegt im Ordner?','Listet die Dateien in lzs_csv auf',[['Nachsehen, schreibt nichts','csv_import_vorschau',['datei: ""']]]]]:[]),
-['eine','Eine Entität',datei?'Nimmt nur die Entität von oben aus der Datei':'Nur die Entität von oben, unter demselben Namen',paar(['quelle_entitaet: {A}','{Z}']),hinweis],
-['alles',datei?'Ganze Datei':'Ganze Datenbank',datei?'Alles, was in der Datei steht':'Alles, was lzs nach deinen Regeln speichert',[...paar(datei?['{Z}']:['filter: regeln','{Z}']),...(mit?[['Starten, eine Datei je Entität',a+'_starten',[...fest,'aufteilung: je_entitaet','filter: regeln','{Z}']]]:[])],hinweis],
-['paar','Von A nach B',mit?'A ist die Entität von oben und heißt in der Datei B':'A ist die Entität von oben, ihre Werte landen unter dem Namen B',paar(['quelle_entitaet: {A}','ziel_entitaet: {B}','{Z}',...(mit?[]:['uebergang: pruefen'])]),(mit?'':'Einheit und Art müssen passen. „uebergang“ zählt nur bei Zählern: pruefen schreibt nur, wenn die Stände zusammenpassen, fortlaufend ist derselbe Zähler unter neuem Namen, neuer_zaehler ein anderer Zähler. ')+hinweis],
-['stopp','Abbrechen','Was schon geschrieben ist, bleibt',[['Laufenden Vorgang beenden',a+'_abbrechen',null]]]]
-get('wegText').textContent=text
+const liste={
+eine:[datei?'Liest nur diese Entität aus der Datei.':'Nur diese Entität, unter demselben Namen.',paar(['quelle_entitaet: {A}','{Z}']),hinweis],
+paar:[mit?'A steht in der Datei unter dem Namen B.':'Die Werte von A landen unter dem Namen B.',paar(['quelle_entitaet: {A}','ziel_entitaet: {B}','{Z}',...(mit?[]:['uebergang: pruefen'])]),(mit?'':'Einheit und Art müssen passen. „uebergang“ zählt nur bei Zählern: pruefen schreibt nur, wenn die Stände zusammenpassen, fortlaufend ist derselbe Zähler unter neuem Namen, neuer_zaehler ein anderer Zähler. ')+hinweis],
+alles:[datei?'Alles, was in der Datei steht.':'Alles, was lzs nach deinen Regeln speichert.',[...paar(datei?['{Z}']:['filter: regeln','{Z}']),...(mit?[['Starten, eine Datei je Entität',a+'_starten',[...fest,'aufteilung: je_entitaet','filter: regeln','{Z}']]]:[])],hinweis]}[wert.umfang]
+const neben=[...(datei?[['ordner','Was liegt im Ordner?',[['Nachsehen, schreibt nichts','csv_import_vorschau',['datei: ""']]]]]:[]),['stopp','Laufenden Vorgang abbrechen',[['Was schon geschrieben ist, bleibt',a+'_abbrechen',null]]]]
+const zeilen=b=>b.map(([l,x,z])=>befehlZeile(l,yaml(x,z))).join('')
+get('wegText').textContent=text+' '+liste[0]
 get('wege').innerHTML=wege.filter(w=>mitCsv||!w[0].includes('csv')).map(w=>'<button data-weg="'+w[0]+'" aria-pressed="'+(w[0]===wert.weg)+'">'+w[1]+'</button>').join('')
-get('aktionen').innerHTML=liste.map(([n,t,s,b,h])=>'<details data-n="'+n+'"'+(offen.includes(n)?' open':'')+'><summary>'+t+'<small>'+s+'</small></summary><div>'+b.map(([l,x,z])=>l+'<div class="befehl"><pre tabindex="0"><code>'+esc(yaml(x,z))+'</code></pre><button class="kopie">Kopieren</button></div>').join('')+(h?'<p>'+h+'</p>':'')+'</div></details>').join('')
-get('felder').querySelectorAll('[data-k]').forEach(f=>f.parentNode.hidden=!feldDa(f.dataset.k))
+get('aktionen').innerHTML=zeilen(liste[1])+(liste[2]?'<p>'+liste[2]+'</p>':'')+neben.map(([n,t,b])=>'<details data-n="'+n+'"'+(offen.includes(n)?' open':'')+'><summary>'+t+'</summary><div>'+zeilen(b)+'</div></details>').join('')
+get('felder').querySelector('[value=alles][data-u]').textContent=datei?'Ganze Datei':'Gesamt'
+get('felder').querySelector('[data-a]').textContent=wert.umfang==='paar'?'Entität A, Quelle':'Entität'
+get('felder').querySelectorAll('[data-k]').forEach(f=>f.parentNode.hidden=!feldDa(f.dataset.k));get('felder').querySelector('[data-s=A]').parentNode.hidden=!feldDa('A')
 get('csvHinweis').hidden=mitCsv}
-get('felder').innerHTML='<label>Zeitraum<select data-k="art"><option value="alles">Alles</option><option value="von_bis">Von – bis</option><option value="seit">Seit</option><option value="bis">Alles bis</option></select></label>'+[['Von','von','datetime-local'],['Bis','bis','datetime-local'],['Entität B, Ziel','B','text'],['CSV-Datei oder Ordner','F','text']].map(([l,k,y])=>'<label>'+l+'<input data-k="'+k+'" type="'+y+'" value="'+wert[k]+'" spellcheck="false" autocapitalize="off"></label>').join('')
-get('felder').oninput=e=>{const k=e.target.dataset.k,w=e.target.value.trim(),ok=k==='B'?/^[a-z0-9_]+\.[a-z0-9_]+$/.test(w):k==='F'?!!w&&!/["\\]/.test(w):!!w;e.target.setAttribute('aria-invalid',!ok);if(ok){wert[k]=w;aktionenMalen()}}
+get('felder').innerHTML='<label>Umfang<select data-k="umfang"><option value="eine">Einzelne Entität</option><option value="paar">Von A nach B</option><option value="alles" data-u>Gesamt</option></select></label><label><span data-a>Entität</span><input data-s="A"></label>'+[['Entität B, Ziel','B','text']].map(([l,k,y])=>'<label>'+l+'<input data-k="'+k+'" type="'+y+'" value="'+wert[k]+'" spellcheck="false" autocapitalize="off"></label>').join('')+'<label>Zeitraum<select data-k="art"><option value="alles">Alles</option><option value="von_bis">Von – bis</option><option value="seit">Seit</option><option value="bis">Alles bis</option></select></label>'+[['Von','von','datetime-local'],['Bis','bis','datetime-local'],['CSV-Datei oder Ordner','F','text']].map(([l,k,y])=>'<label>'+l+'<input data-k="'+k+'" type="'+y+'" value="'+wert[k]+'" spellcheck="false" autocapitalize="off"></label>').join('')
+get('felder').oninput=e=>{const k=e.target.dataset.k;if(!k)return;const w=e.target.value.trim(),ok=k==='B'?/^[a-z0-9_]+\.[a-z0-9_]+$/.test(w):k==='F'?!!w&&!/["\\]/.test(w):!!w;e.target.setAttribute('aria-invalid',!ok);if(ok){wert[k]=w;aktionenMalen()}}
 get('wege').onclick=e=>{const b=e.target.closest('button');if(!b)return;wert.weg=b.dataset.weg;aktionenMalen();get('wege').querySelector('[aria-pressed=true]').focus()}
 document.addEventListener('click',async e=>{const b=e.target.closest('.kopie');if(!b)return;const c=b.parentNode.querySelector('code');try{await navigator.clipboard.writeText(c.textContent);b.textContent='Kopiert ✓'}catch{getSelection().selectAllChildren(c);b.textContent='Strg+C drücken'}setTimeout(()=>b.textContent='Kopieren',1800)})
-const csvPruefen=v=>{const [a,b,c]=v.split('.').map(x=>parseInt(x)||0);fassungZahl=a*10000+b*100+c;mitCsv=fassungZahl>=170;angabenMalen()}
-angabenMalen()
+const csvPruefen=v=>{const [a,b,c]=v.split('.').map(x=>parseInt(x)||0);fassungZahl=a*10000+b*100+c;mitCsv=fassungZahl>=170;listenBauen();angabenMalen()}
+listenBauen();angabenMalen()
 get('kopf').insertAdjacentHTML('beforeend',drawing(D.t,...palettes[D.t]));document.documentElement.style.setProperty('--mist',palettes[D.t][1])
 get('weg').innerHTML=D.weg.map((w,i)=>'<button class="schritt" aria-pressed="'+!i+'" style="--h:'+(i*137.5+150)%360+'">'+w[0]+'<small>'+w[1]+'</small></button>').join('')
 const erkl=i=>get('erklaert').innerHTML='<strong>'+D.weg[i][0]+'</strong><p>'+D.weg[i][2]+'</p>';erkl(0)
